@@ -1,5 +1,5 @@
 /* GameSaveCloudDisk 前端 SPA：Vue3 + Element Plus（暗色主题） */
-const { createApp, computed } = Vue;
+const { createApp, computed, h } = Vue;
 const { ElMessage, ElMessageBox, ElNotification } = ElementPlus;
 
 /* ================= 工具 ================= */
@@ -85,7 +85,6 @@ const AppRoot = {
       arEnabled: false,
       arInterval: '00:05:00',
       fileScans: {},
-      dlgFileChanges: { visible: false, result: null },
       appVersion: '—',
       dlgDonate: { visible: false },
       donateQrUrl: '',
@@ -304,10 +303,32 @@ const AppRoot = {
       this.scanning = true;
       try {
         const r = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/file-states/refresh`);
-        this.dlgFileChanges = { visible: true, result: r };
-        if (r.stamp_refreshed) {
-          ElMessage.warning('检测到本地文件变化，一致性标记已刷新');
+        // 结果以右上角通知展示（不自动关闭，由用户手动关闭），不再弹对话框
+        if (r.baseline) {
+          ElNotification({
+            title: '基线已建立', type: 'info', duration: 0,
+            message: `已记录当前 ${r.total} 个文件的状态。今后文件有变化时，刷新状态即可检出并自动刷新一致性标记。`,
+          });
+        } else if (r.stamp_refreshed) {
           this.consistency = { baidu: null, quark: null }; // 一致性状态已失效，待重新校验
+          const listV = (items, label) => h('div', { style: 'margin-top:8px;' }, [
+            h('div', { style: 'font-weight:700;margin-bottom:4px;' }, `${label}（${items.length}）`),
+            ...items.slice(0, 8).map((n) => h('div', { style: 'font-size:12px;line-height:1.7;word-break:break-all;' }, n)),
+            items.length > 8 ? h('div', { style: 'font-size:12px;color:#909399;margin-top:2px;' }, `…等共 ${items.length} 项`) : null,
+          ]);
+          ElNotification({
+            title: '检测到本地文件变化，一致性标记已刷新', type: 'warning', duration: 0, width: 460,
+            message: h('div', {}, [
+              h('div', {}, '云端数据已落后于本地：请到备份目标目录点击「同步文件」选择 本地覆盖网盘，或直接立即备份。'),
+              (r.changed || []).length ? listV(r.changed, '变化 / 新增文件') : null,
+              (r.removed || []).length ? listV(r.removed, '已删除文件') : null,
+            ]),
+          });
+        } else {
+          ElNotification({
+            title: '无变化', type: 'success', duration: 0,
+            message: `共 ${r.total} 个文件，与上次记录完全一致。`,
+          });
         }
       } catch (e) {
         ElMessage.error(e.message);

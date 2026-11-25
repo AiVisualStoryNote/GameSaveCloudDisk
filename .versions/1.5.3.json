@@ -1,0 +1,16 @@
+{
+  "version": "1.5.3",
+  "date": "2026-11-25",
+  "title": "刷新文件状态结果改为右上角通知（不自动关闭）",
+  "summary": "刷新文件状态的结果（无变化 / 检测到变化 / 基线已建立）不再弹出模态对话框，改为右上角 ElNotification 通知：不自动关闭（duration=0），由用户看完手动点 X 关闭；检测到变化的通知中直接列出变化/新增与已删除文件清单（超过 8 项折叠显示总数）。原对话框及其数据结构已移除。",
+  "changes": [
+    { "type": "refactor", "desc": "refreshFileStates 结果展示由 dlgFileChanges 模态对话框改为 ElNotification 通知（info 基线已建立 / warning 检测到变化含文件清单 / success 无变化），duration=0 不自动关闭，有变化的通知加宽至 460px 便于看清文件路径" },
+    { "type": "refactor", "desc": "移除 dlgFileChanges 对话框模板与 data 定义；stamp_refreshed 时不再重复弹 ElMessage.warning（通知已完整表达）" },
+    { "type": "test", "desc": "浏览器 6 步验证：修改+新增文件后刷新 → warning 通知含 save.txt 与新增文件清单、无模态框 → 8 秒后通知仍在 → X 手动关闭 → 再次刷新 → success 无变化通知 → 控制台无错误" }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/app.js",
+    ".versions/1.5.3.json"
+  ]
+}

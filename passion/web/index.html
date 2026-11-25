@@ -390,35 +390,6 @@
       </template>
     </el-dialog>
 
-    <!-- ============ 文件状态刷新结果对话框 ============ -->
-    <el-dialog v-model="dlgFileChanges.visible" title="文件状态刷新结果" width="560px" align-center>
-      <template v-if="dlgFileChanges.result">
-        <el-alert v-if="dlgFileChanges.result.baseline" type="info" :closable="false" show-icon style="margin-bottom:12px"
-                  title="基线已建立"
-                  :description="'已记录当前 ' + dlgFileChanges.result.total + ' 个文件的状态。今后文件有变化时，刷新状态即可检出并自动刷新一致性标记。'" />
-        <el-alert v-else-if="dlgFileChanges.result.stamp_refreshed" type="warning" :closable="false" show-icon style="margin-bottom:12px"
-                  title="检测到本地文件变化，一致性标记已刷新"
-                  description="云端数据已落后于本地。请到备份目标目录点击「同步文件」选择 本地覆盖网盘，或直接立即备份。" />
-        <el-alert v-else type="success" :closable="false" show-icon style="margin-bottom:12px"
-                  title="无变化" :description="'共 ' + dlgFileChanges.result.total + ' 个文件，与上次记录完全一致。'" />
-        <template v-if="(dlgFileChanges.result.changed || []).length">
-          <div class="lbl" style="margin:6px 0">变化 / 新增文件（{{ dlgFileChanges.result.changed.length }}）</div>
-          <el-table :data="dlgFileChanges.result.changed.map(n => ({name: n}))" size="small" max-height="180">
-            <el-table-column prop="name" label="文件" />
-          </el-table>
-        </template>
-        <template v-if="(dlgFileChanges.result.removed || []).length">
-          <div class="lbl" style="margin:10px 0 6px">已删除文件（{{ dlgFileChanges.result.removed.length }}）</div>
-          <el-table :data="dlgFileChanges.result.removed.map(n => ({name: n}))" size="small" max-height="180">
-            <el-table-column prop="name" label="文件" />
-          </el-table>
-        </template>
-      </template>
-      <template #footer>
-        <el-button type="primary" @click="dlgFileChanges.visible = false">知道了</el-button>
-      </template>
-    </el-dialog>
-
     <!-- ============ 本地资源管理器对话框 ============ -->
     <el-dialog v-model="dlgExplorer.visible" title="选择同步目录（文件或文件夹）" width="920px" top="6vh">
       <div class="dlg-toolbar">
