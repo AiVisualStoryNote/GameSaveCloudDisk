@@ -378,3 +378,8 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .restore-warn-list { line-height: 2; font-size: 13px; color: var(--el-color-error, #f56c6c); }
 .restore-warn-list .rw-red { color: #ff4d4f; font-weight: 700; }
 .restore-snap-meta { margin-top: 12px; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 10px; }
+
+/* 备份历史本地记录提示条 */
+.hist-local-alert { margin-bottom: 10px; }
+.hist-local-title { font-size: 13px; }
+.hist-local-desc { font-size: 12px; line-height: 1.8; word-break: break-all; }

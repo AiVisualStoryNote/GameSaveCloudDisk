@@ -198,9 +198,23 @@
                 </div>
               </div>
 
-              <!-- 备份历史 -->
+              <!-- 备份历史（本地记录 + 本地快照存档） -->
               <div class="card">
-                <div class="card-title"><el-icon><List /></el-icon>备份历史</div>
+                <div class="card-title">
+                  <el-icon><List /></el-icon>备份历史
+                  <el-tag size="small" type="info" effect="plain" style="margin-left:8px">本地记录</el-tag>
+                </div>
+                <el-alert v-if="(projectDetail.clouds[c].history || []).length" type="info" :closable="false" show-icon class="hist-local-alert">
+                  <template #title>
+                    <span>备份历史为<b>本地记录</b>（以本机为准，仅保留最近 20 条），对应的备份快照文件存放在<b>本地当前项目文件夹</b>中</span>
+                  </template>
+                  <div v-if="projectDetail.snapshot_summary && projectDetail.snapshot_summary.count" class="hist-local-desc">
+                    快照目录：<b>{{ projectDetail.snapshot_summary.dir }}</b>（当前共 <b>{{ projectDetail.snapshot_summary.count }}</b> 份快照 · 占用 {{ fmtBytes(projectDetail.snapshot_summary.bytes) }}）
+                  </div>
+                  <div v-else class="hist-local-desc">
+                    快照目录：save_proj/{{ selectedName }}/备份历史/（旧版本备份没有生成快照存档，做一次新备份即会生成）
+                  </div>
+                </el-alert>
                 <el-table :data="projectDetail.clouds[c].history || []" size="small" empty-text="暂无备份记录">
                   <el-table-column prop="time" label="时间" width="170" />
                   <el-table-column prop="source" label="来源" width="76" />

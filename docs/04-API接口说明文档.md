@@ -141,6 +141,8 @@ History 条目（实测结构）：
 
 响应：`{"project": <Project对象>}`；不存在返回 404。
 
+响应中 `project.snapshot_summary` 为仅接口附加字段（不写入 project.json）：`{"count": <快照份数>, "bytes": <快照总字节>, "dir": "<快照根目录绝对路径>"}`，供前端备份历史区"本地记录"提示条展示。
+
 ### 1.5 `PATCH /api/projects/{name}/config` — 更新配置
 
 请求体（所有字段可选，按需携带）：

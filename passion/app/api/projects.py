@@ -86,7 +86,10 @@ def delete_project(name: str):
 @router.get("/projects/{name}")
 def get_project(name: str):
     try:
-        return {"project": project_store.load(name)}
+        data = project_store.load(name)
+        # 仅响应附加（不落盘）：本地备份快照汇总，供备份历史区提示条展示
+        data["snapshot_summary"] = project_store.snapshots_summary(name)
+        return {"project": data}
     except ProjectError as e:
         http_err(e)
 

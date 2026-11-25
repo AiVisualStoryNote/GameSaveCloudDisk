@@ -1,0 +1,20 @@
+{
+  "version": "1.5.1",
+  "date": "2026-11-25",
+  "title": "备份历史区标明本地记录属性与快照存放位置",
+  "summary": "备份历史卡片标题旁新增「本地记录」标签；存在备份历史时表格顶部显示蓝色信息提示条，明确说明备份历史是本地记录（以本机为准、仅保留最近 20 条）、对应的备份快照文件存放在本地当前项目文件夹中，并展示快照目录绝对路径、当前快照份数与磁盘占用（数据来自项目详情接口新增的 snapshot_summary 字段，仅响应附加不落盘）。",
+  "changes": [
+    { "type": "feature", "desc": "project_store：snapshots_summary 快照汇总（份数/总字节/快照根目录绝对路径）" },
+    { "type": "feature", "desc": "API：GET /projects/{name} 项目详情响应附加 snapshot_summary 字段（不写入 project.json）" },
+    { "type": "feature", "desc": "前端：备份历史卡片标题「本地记录」标签 + 表格顶部信息提示条（本地记录说明 + 快照目录/份数/占用；旧版本备份无快照时给出相应说明）" },
+    { "type": "test", "desc": "API 实测 snapshot_summary（count=3/bytes≈15MB/目录存在）；浏览器 UI 全 PASS（标签/蓝色横幅/路径与统计/表格与还原按钮正常），控制台无错误" }
+  ],
+  "files": [
+    "passion/app/core/project_store.py",
+    "passion/app/api/projects.py",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.5.1.json"
+  ]
+}

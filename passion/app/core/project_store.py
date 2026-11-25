@@ -348,6 +348,27 @@ def snapshot_restore_stamp(name: str, label: str) -> Optional[str]:
     return None
 
 
+def snapshots_summary(name: str) -> dict:
+    """本地快照汇总：份数、总字节、快照根目录绝对路径（详情页提示用）。"""
+    try:
+        root = project_path(name) / SNAP_DIR_NAME
+        count = 0
+        total = 0
+        if root.is_dir():
+            for d in root.iterdir():
+                if d.is_dir() and _SNAP_LABEL_RE.match(d.name):
+                    count += 1
+            for p in root.rglob("*"):
+                if p.is_file():
+                    try:
+                        total += p.stat().st_size
+                    except OSError:
+                        continue
+        return {"count": count, "bytes": total, "dir": str(root)}
+    except Exception:
+        return {"count": 0, "bytes": 0, "dir": ""}
+
+
 # ============ 文件状态基线（本地文件变化检测） ============
 
 def _states_file(name: str) -> Path:
