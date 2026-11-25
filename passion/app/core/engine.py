@@ -187,7 +187,12 @@ class BackupEngine:
 
         target_handle = cfg["target_dir"]
 
-        # ---------- 一致性预检：本地与云端完全一致 → 跳过本次备份（不删云端、不上传） ----------
+        # ---------- 第一步：刷新本地文件状态（统一备份逻辑，手动/定时一致） ----------
+        # 先扫描同步目录并与基线比对：有变化 → 重写本地一致性时间戳并更新基线，
+        # 保证第二步预检读到的时间戳一定反映本地最新状态；扫描失败不阻断备份。
+        self._refresh_local_states(job)
+
+        # ---------- 第二步：一致性预检：本地与云端完全一致 → 跳过本次备份（不删云端、不上传） ----------
         if self._precheck_consistent(job, data, cfg, provider, target_handle):
             job["status"] = "skipped"
             job["message"] = "网盘和本地文件完全一致，无需备份"
@@ -332,17 +337,39 @@ class BackupEngine:
         # 云端已与本地一致：后台重建文件状态基线（下次扫描从此刻算变化）
         self.refresh_baseline_async(project)
 
+    def _refresh_local_states(self, job: dict) -> None:
+        """备份第一步：刷新本地文件状态（手动/定时统一，替代独立自动刷新线程）。
+
+        扫描同步目录并与基线比对：有变化 → 重写本地一致性时间戳（TST_*）并更新基线；
+        无变化 → 时间戳与基线保持不变。失败仅记日志，不阻断备份（预检按现有时间戳校验）。
+        """
+        try:
+            scan = project_store.scan_file_states(job["project"])
+            if scan.get("baseline"):
+                self.log(job, "第一步·本地文件状态：首次扫描，基线已建立")
+            elif scan.get("changed") or scan.get("removed"):
+                self.log(
+                    job,
+                    f"第一步·本地文件状态：检出变化 {len(scan.get('changed') or [])} 项、"
+                    f"删除 {len(scan.get('removed') or [])} 项，一致性时间戳已刷新",
+                )
+            else:
+                self.log(job, "第一步·本地文件状态：无变化")
+        except project_store.ProjectError as e:
+            self.log(job, f"第一步·本地文件状态：跳过（{e.message}）")
+        except Exception as e:
+            self.log(job, f"第一步·本地文件状态：扫描失败（{e}），按现有时间戳继续校验一致性")
+
     def _precheck_consistent(
         self, job: dict, data: dict, cfg: dict, provider: CloudProvider, target_handle: str
     ) -> bool:
-        """备份预检：判断本地与云端是否完全一致，一致则跳过备份。
+        """备份预检（第二步）：判断本地与云端是否完全一致，一致则跳过备份。
 
-        同时满足以下条件才判定"完全一致"：
+        调用前 _refresh_local_states 已完成本地变化检出并刷新时间戳。同时满足以下条件才判定"完全一致"：
         ① 目录项目（单文件项目无一致性凭证，照常备份）；
         ② 本地存在一致性时间戳（首次备份/旧版本备份过 → 照常备份）；
         ③ 云端时间戳与本地一致（云端没有上次备份内容 → 照常备份）；
-        ④ 本地文件与上次备份基线完全一致
-          （时间戳只在备份时写入，若本地已改动但尚未执行"刷新文件状态"，预检须能检出，绝不漏备）。
+        ④ 本地文件与基线逐项一致（兜底：第一步扫描失败时仍能拦住漏备）。
 
         任一环节无法确认（预检接口失败、无基线等）都按"不一致"处理，照常备份。
         """

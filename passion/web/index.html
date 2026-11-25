@@ -68,12 +68,6 @@
             <el-button size="small" :loading="scanning" @click="refreshFileStates">
               <el-icon><Refresh /></el-icon>&nbsp;刷新文件状态
             </el-button>
-            <el-switch v-model="arEnabled" active-text="自动刷新" @change="v => saveAutoRefresh(v)" />
-            <el-input v-model="arInterval" :disabled="arEnabled" style="width:230px" placeholder="00:05:00"
-                      @focus="_arFocus = true" @blur="_arFocus = false"
-                      @change="saveAutoRefresh(false, true)">
-              <template #append>时:分:秒</template>
-            </el-input>
             <span class="dlg-footer-hint">{{ fileScanHint() }}</span>
           </div>
         </div>

@@ -108,9 +108,7 @@ def schedule_stop(name: str, cloud: str):
 
 @router.get("/backup/tasks")
 def tasks():
-    """进行中任务 + 调度状态 + 文件监控状态（前端自适应轮询）。"""
-    from ..core.file_monitor import file_monitor
-
+    """进行中任务 + 调度状态 + 文件扫描信息（前端自适应轮询）。"""
     schedules = []
     file_scans = {}
     for p in project_store.list_projects():
@@ -126,11 +124,7 @@ def tasks():
                     "interval": cfg.get("interval"),
                 }
             )
-        file_scans[p["name"]] = {
-            "last_scan": p.get("last_file_scan"),
-            "auto_refresh": p.get("auto_refresh") or {},
-            "monitor_running": file_monitor.is_running(p["name"]),
-        }
+        file_scans[p["name"]] = {"last_scan": p.get("last_file_scan")}
     jobs = [j for j in engine.jobs.values() if j["status"] == "running"]
     # 近期结束任务（15 秒内）：前端据此做一次性结果提示（如"完全一致，无需备份"）
     now = time.time()

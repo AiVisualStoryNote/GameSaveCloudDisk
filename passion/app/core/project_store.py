@@ -481,19 +481,6 @@ def _note_scan(project: str, info: dict) -> None:
             pass
 
 
-def set_auto_refresh(project: str, enabled: bool, interval: Optional[str] = None) -> dict:
-    """项目级自动刷新开关与间隔（调度线程生命周期由 file_monitor 管理）。"""
-    with _LOCK:
-        data = load(project)
-        ar = data.get("auto_refresh") or {"enabled": False, "interval": "00:05:00"}
-        ar["enabled"] = bool(enabled)
-        if interval:
-            ar["interval"] = interval
-        data["auto_refresh"] = ar
-        save(project, data)
-        return ar
-
-
 def delete(name: str) -> None:
     with _LOCK:
         pdir = save_proj_dir() / name

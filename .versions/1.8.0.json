@@ -1,0 +1,23 @@
+{
+  "version": "1.8.0",
+  "date": "2026-11-25",
+  "title": "备份统一逻辑：第一步自动刷新本地文件状态，第二步一致性预检；移除独立自动刷新",
+  "summary": "凡进入备份流程（手动立即备份/同步文件上传/定时备份）统一两步走：第一步先扫描同步目录并刷新本地文件状态（有变化自动重写一致性时间戳并更新基线），第二步再校验云端一致性，只有版本不一致才执行覆盖备份，完全一致则 Toast「网盘和本地文件完全一致，无需备份」。独立自动刷新线程、开关与接口已移除（扫描能力内置进备份流程，手动刷新按钮保留）。",
+  "changes": [
+    { "type": "feature", "desc": "备份第一步：engine._refresh_local_states 在每次备份（手动/定时统一）执行前自动扫描本地文件状态，检出变化即重写本地一致性时间戳并更新基线，任务日志记「第一步·本地文件状态：检出变化 X 项/无变化/基线已建立」" },
+    { "type": "feature", "desc": "第二步一致性预检：基于刷新后的最新时间戳校验云端，完全一致才跳过（skipped/历史「无变化」/Toast 提示），预检基线比对保留作为扫描失败时的兜底防漏备" },
+    { "type": "refactor", "desc": "移除独立自动刷新：删除 file_monitor.py 监控线程与 boot_restore、PATCH /auto-refresh 接口、project_store.set_auto_refresh；/backup/tasks 的 file_scans 仅返回 last_scan" },
+    { "type": "refactor", "desc": "前端同步目录卡移除「自动刷新」开关与间隔输入框，文件状态行保留手动「刷新文件状态」按钮并提示每次备份前会自动扫描；备份确认文案注明先刷新本地文件状态再校验一致性" }
+  ],
+  "files": [
+    "passion/app/core/engine.py",
+    "passion/app/core/project_store.py",
+    "passion/app/api/projects.py",
+    "passion/app/api/backup.py",
+    "passion/app/main.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.8.0.json"
+  ]
+}

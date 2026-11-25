@@ -84,10 +84,6 @@ const AppRoot = {
       dlgRestore: { visible: false, busy: false, label: '', time: '', info: null },
       _snapLastJob: null,          // 快照还原任务最后一次运行状态（结束后取 message 提示）
       scanning: false,
-      arEnabled: false,
-      arInterval: '00:05:00',
-      _arSaving: false,            // 自动刷新保存请求进行中（轮询暂不同步，防视觉回弹）
-      _arFocus: false,             // 间隔输入框聚焦中（轮询不覆盖用户正在编辑的草稿）
       fileScans: {},
       appVersion: '—',
       dlgDonate: { visible: false },
@@ -151,9 +147,6 @@ const AppRoot = {
       const j = await api('GET', '/api/projects/' + encodeURIComponent(this.selectedName));
       this.projectDetail = j.project;
       this.consistency = { baidu: null, quark: null };
-      const ar = this.projectDetail.auto_refresh || {};
-      this.arEnabled = !!ar.enabled;
-      this.arInterval = ar.interval || '00:05:00';
       const c = this.activeCloud;
       if (this.projectDetail.clouds[c]) this.intervalDraft[c] = this.fmtInterval(this.projectDetail.clouds[c].interval || '00:05:00');
       this.loadCookies(this.activeCloud);
@@ -299,7 +292,7 @@ const AppRoot = {
       return this.jobs[this.selectedName + '::' + cloud] || null;
     },
     async backupNow(cloud) {
-      const tip = `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：网盘备份目标目录内的同名文件/文件夹会先删除、再上传最新内容。\n开始前会先校验云端与本地一致性：完全一致时自动跳过备份。确认开始同步？`;
+      const tip = `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：网盘备份目标目录内的同名文件/文件夹会先删除、再上传最新内容。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过备份。确认开始同步？`;
       try {
         await ElMessageBox.confirm(tip, '立即备份', { confirmButtonText: '开始备份', cancelButtonText: '取消', type: 'warning' });
       } catch (_) { return; }
@@ -349,43 +342,17 @@ const AppRoot = {
         this.scanning = false;
       }
     },
-    async saveAutoRefresh(enabled, fromInterval) {
-      // 开关切换与间隔编辑分开提示；间隔输入框始终显示，仅在开关关闭时可编辑（运行中禁用）
-      if (!this.selectedName) return;
-      const interval = (this.arInterval || '').trim() || '00:05:00';
-      this._arSaving = true;  // 请求进行中：轮询暂不同步服务端开关状态，避免视觉回弹
-      try {
-        const r = await api('PATCH', `/api/projects/${encodeURIComponent(this.selectedName)}/auto-refresh`, { enabled, interval });
-        this.arEnabled = enabled;
-        this.arInterval = interval;
-        if (enabled && r.auto_refresh && r.auto_refresh.already_running) {
-          ElMessage.info(`自动刷新已在运行中（可能已在其他页面开启），保持运行，间隔按服务端配置为准`);
-        } else if (!enabled && r.auto_refresh && r.auto_refresh.already_stopped && !fromInterval) {
-          ElMessage.info('自动刷新本就未开启（可能已在其他页面关闭），无需重复关闭');
-        } else {
-          ElMessage.success(enabled
-            ? `自动刷新已开启（每 ${interval} 扫描一次），间隔已锁定；如需修改请先关闭开关`
-            : (fromInterval ? `刷新间隔已保存：${interval}（开启自动刷新后按此间隔扫描）` : '自动刷新已关闭'));
-        }
-      } catch (e) {
-        ElMessage.error(e.message);
-        await this.loadProject(); // 失败回滚到服务端权威状态
-      } finally {
-        this._arSaving = false;
-      }
-    },
     fileScanHint() {
       const s = (this.fileScans || {})[this.selectedName];
-      if (!s) return '记录本地文件变化，检出后自动刷新一致性标记';
+      if (!s) return '每次备份（手动/定时）前会自动扫描本地文件状态';
       const ls = s.last_scan;
-      if (!ls) return s.monitor_running ? '自动监控运行中，等待首次扫描' : '尚未扫描过';
+      if (!ls) return '尚未扫描过（每次备份前会自动扫描）';
       const bits = [`上次扫描 ${ls.at.slice(-8)}`];
       if (ls.baseline) bits.push('基线已建立');
       else {
         if (ls.changed) bits.push(`变化 ${ls.changed}`);
         if (ls.removed) bits.push(`删除 ${ls.removed}`);
       }
-      if (s.monitor_running) bits.push('自动监控中');
       return bits.join(' · ');
     },
 
@@ -427,7 +394,7 @@ const AppRoot = {
     async syncToCloud(cloud) {
       try {
         await ElMessageBox.confirm(
-          '即将以【覆盖模式】上传本地内容到网盘：网盘备份目标目录内的同名文件/文件夹会先删除、再上传。\n开始前会先校验云端与本地一致性：完全一致时自动跳过上传。确认继续？',
+          '即将以【覆盖模式】上传本地内容到网盘：网盘备份目标目录内的同名文件/文件夹会先删除、再上传。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过上传。确认继续？',
           '本地覆盖网盘',
           { confirmButtonText: '开始上传', cancelButtonText: '取消', type: 'warning' }
         );
@@ -878,17 +845,6 @@ const AppRoot = {
         (j.schedules || []).forEach((s) => { states[s.project + '::' + s.cloud] = s.run_state; });
         this.schedStates = states;
         this.fileScans = j.file_scans || this.fileScans;
-        // 多页签一致性：另一页面改了自动刷新开关/间隔时，本页轮询自动跟上（后端为权威）。
-        // 本页保存请求进行中（防视觉回弹）或用户正在输入框编辑间隔时跳过同步
-        const fs = this.selectedName ? (this.fileScans || {})[this.selectedName] : null;
-        if (fs && fs.auto_refresh && !this._arSaving) {
-          const srv = fs.auto_refresh;
-          if (!!srv.enabled !== this.arEnabled) this.arEnabled = !!srv.enabled;
-          if (!this._arFocus) {
-            const srvInterval = srv.interval || '00:05:00';
-            if ((this.arInterval || '') !== srvInterval) this.arInterval = srvInterval;
-          }
-        }
         const jobs = {};
         let changed = false;
         (j.jobs || []).forEach((job) => {
@@ -938,7 +894,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261125c 加载：备份预检跳过 + 网盘文件夹删除/新建同名');
+console.log('[GSCD] app.js v20261125d 加载：备份第一步自动扫描本地文件状态 + 移除自动刷新');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

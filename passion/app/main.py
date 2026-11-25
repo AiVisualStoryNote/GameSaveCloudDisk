@@ -7,7 +7,6 @@ from . import config
 from .api import backup, cloud, cookies, explorer, misc, projects
 from .core.project_store import ProjectError
 from .core.scheduler import scheduler
-from .core.file_monitor import file_monitor
 from .providers.base import ProviderError
 
 app = FastAPI(
@@ -52,8 +51,7 @@ def on_startup():
         print(f"[启动] 已恢复调度任务：{', '.join(result['restored'])}")
     if result["skipped"]:
         print(f"[启动] 调度任务恢复失败（已置为停止）：{'; '.join(result['skipped'])}")
-    # 恢复文件状态自动监控（默认关闭，仅用户开启过的项目）
-    file_monitor.boot_restore()
+    # 文件状态刷新已并入备份流程（备份第一步自动扫描），独立自动监控已移除
 
 
 # 前端静态资源（放在最后，避免覆盖 /api）
