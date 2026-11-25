@@ -1,0 +1,14 @@
+{
+  "version": "1.9.2",
+  "date": "2026-11-25",
+  "title": "捐助按钮图标下方增加渐变「捐助」小字",
+  "summary": "左栏品牌区右上角爱心捐赠按钮：圆形渐变图标下方新增「捐助」两个小字（10px，与图标同款粉紫渐变文字），点击图标或文字均可打开「支持开发者」对话框。",
+  "changes": [
+    { "type": "style", "desc": "donate-btn 拆分为 donate-icon（圆形渐变）与 donate-label（10px 渐变小字，background-clip:text），hover 仅缩放圆圈，整体结构纵向排列" }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/style.css",
+    ".versions/1.9.2.json"
+  ]
+}

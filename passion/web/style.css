@@ -79,19 +79,29 @@ body {
 .aside-actions { padding: 14px 18px 6px; }
 .aside-actions .el-button { width: 100%; }
 
-/* 圆形爱心捐赠按钮：品牌区右上角 */
+/* 圆形爱心捐赠按钮：品牌区右上角，圆圈下方带「捐助」渐变小字 */
 .donate-btn {
-  position: absolute; top: 16px; right: 14px;
+  position: absolute; top: 12px; right: 10px;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  cursor: pointer; user-select: none;
+}
+.donate-btn .donate-icon {
   width: 32px; height: 32px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  color: #fff; cursor: pointer;
-  font-size: 17px;
+  color: #fff; font-size: 17px;
   background: linear-gradient(135deg, #ff6b9d, #a56bf7);
   box-shadow: 0 2px 8px rgba(255, 107, 157, .35);
   transition: transform .15s, box-shadow .15s;
 }
-.donate-btn svg { width: 1em; height: 1em; }
-.donate-btn:hover { transform: scale(1.12); box-shadow: 0 4px 12px rgba(165, 107, 247, .45); }
+.donate-btn .donate-icon svg { width: 1em; height: 1em; }
+.donate-btn .donate-label {
+  font-size: 10px; line-height: 1; font-weight: 600; letter-spacing: 2px;
+  text-indent: 2px;  /* 抵消末字间距，视觉居中 */
+  background: linear-gradient(135deg, #ff6b9d, #a56bf7);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+}
+.donate-btn:hover .donate-icon { transform: scale(1.12); box-shadow: 0 4px 12px rgba(165, 107, 247, .45); }
 
 /* ===== 全局斜向水印（置于内容层之下：面板外清晰可见，面板内仅微透 10%，不干扰阅读） ===== */
 .watermark-layer {
