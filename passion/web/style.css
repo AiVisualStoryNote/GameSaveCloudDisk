@@ -129,7 +129,8 @@ body {
   30% { transform: scale(1.12); filter: brightness(1.28); box-shadow: 0 6px 22px rgba(180, 120, 240, .55); }
   40% { transform: scale(1); filter: brightness(1); box-shadow: 0 4px 14px rgba(255, 107, 157, .35); }
 }
-.donate-icon {
+/* 支持开发者对话框内的大爱心（专属类名 donate-heart，保留心跳动画；不得与顶部静态按钮类名冲突） */
+.donate-heart {
   width: 52px; height: 52px; margin: 0 auto 12px;
   border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
@@ -140,7 +141,7 @@ body {
   animation: heartbeat 1.8s ease-in-out infinite;
   will-change: transform;
 }
-.donate-icon svg { width: 1em; height: 1em; }
+.donate-heart svg { width: 1em; height: 1em; }
 /* 暖色调文案：主文案金橙→珊瑚渐变亮字，副文案柔和暖杏色 */
 .donate-line1 {
   font-size: 13.5px; line-height: 1.8; margin: 0 0 8px; font-weight: 600;

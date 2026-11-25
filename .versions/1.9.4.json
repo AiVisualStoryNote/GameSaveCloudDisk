@@ -1,0 +1,14 @@
+{
+  "version": "1.9.4",
+  "date": "2026-11-25",
+  "title": "修复顶部捐助按钮类名冲突导致的心跳动画",
+  "summary": "v1.9.2 重构顶部捐助按钮时，内部图标类名 donate-icon 与「支持开发者」对话框大爱心的心跳动画类名（animation: heartbeat）撞车，导致顶部按钮被误加动画。现将对话框爱心改为专属类名 donate-heart（心跳动画保留在对话框内），顶部按钮恢复完全静态。",
+  "changes": [
+    { "type": "fix", "desc": "对话框大爱心类名 donate-icon → donate-heart（style.css 与 index.html 同步改名），消除与顶部静态按钮的类名冲突；顶部按钮 computed animation=none，对话框内 heartbeat 1.8s 保留" }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/style.css",
+    ".versions/1.9.4.json"
+  ]
+}
