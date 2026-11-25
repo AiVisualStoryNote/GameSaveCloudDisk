@@ -1,0 +1,21 @@
+{
+  "version": "1.2.2",
+  "date": "2026-11-25",
+  "title": "启动脚本更名为 一键启动.bat",
+  "summary": "工程根目录启动脚本由 一键启动点.bat 更名为 一键启动.bat，同步更新启动器 EXE、打包脚本与文档引用，功能不受影响。",
+  "changes": [
+    { "type": "refactor", "desc": "一键启动点.bat → 一键启动.bat（git mv 保留历史），bat 内容不变" },
+    { "type": "fix", "desc": "launcher/launcher.py 同步更新目标文件名并重建 启动游戏存档云备份.exe（否则发布包 EXE 找不到改名后的 bat 会弹防呆提示）" },
+    { "type": "chore", "desc": "pack_release.py 打包含清单同步更新" },
+    { "type": "docs", "desc": "AGENTS.md 与 docs/05-发布打包方案.md 引用同步" }
+  ],
+  "files": [
+    "一键启动.bat",
+    "launcher/launcher.py",
+    "启动游戏存档云备份.exe",
+    "pack_release.py",
+    "AGENTS.md",
+    "docs/05-发布打包方案.md",
+    ".versions/1.2.2.json"
+  ]
+}

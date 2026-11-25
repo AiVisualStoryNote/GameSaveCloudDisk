@@ -6,7 +6,7 @@
 
 - **项目**：游戏存档云备份管理器（GameSaveCloudDisk）——把本地游戏存档备份到百度/夸克网盘
 - **技术栈**：Python 3.13 便携版（`python/`）+ FastAPI + Uvicorn（127.0.0.1:8765）；前端 Vue 3 + Element Plus（vendored，运行时模板编译）
-- **启动**：双击工程根目录 `一键启动点.bat`（启动服务并自动打开浏览器）
+- **启动**：双击工程根目录 `一键启动.bat`（启动服务并自动打开浏览器）
 - **后端入口**：`passion/app/main.py`；API 路由在 `passion/app/api/`；核心逻辑在 `passion/app/core/`
 - **前端**：`passion/web/`（index.html 模板 + app.js + style.css），静态资源已加 no-cache 与版本参数
 

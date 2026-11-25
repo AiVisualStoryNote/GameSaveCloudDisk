@@ -1,4 +1,4 @@
-"""发布包启动器：双击后在自身所在目录调用 一键启动点.bat 启动服务。
+"""发布包启动器：双击后在自身所在目录调用 一键启动.bat 启动服务。
 
 构建（在临时 venv 中执行，避免污染便携运行时）：
     python -m PyInstaller --onefile --noconsole --name GameSaveCloudDisk launcher.py
@@ -22,11 +22,11 @@ def _alert(text: str) -> None:
 def main() -> int:
     # PyInstaller onefile 模式下 exe 自身路径 = 用户双击的文件路径
     base = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
-    bat = os.path.join(base, "一键启动点.bat")
+    bat = os.path.join(base, "一键启动.bat")
 
     if not os.path.exists(bat):
         _alert(
-            "未找到 一键启动点.bat。\n\n"
+            "未找到 一键启动.bat。\n\n"
             "请先把压缩包完整解压到电脑上任意文件夹（不要在压缩软件里直接双击运行），"
             "然后再双击本程序。"
         )

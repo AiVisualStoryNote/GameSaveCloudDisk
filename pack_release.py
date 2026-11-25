@@ -21,7 +21,7 @@ EXE_NAME = "启动游戏存档云备份.exe"
 
 # 发布包顶层包含项（与 .gitignore 无关，发布专用清单）
 COPY_TOP = [
-    "一键启动点.bat",
+    "一键启动.bat",
     "python",
     "passion",
     "help",
