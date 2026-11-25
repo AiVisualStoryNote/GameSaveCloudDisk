@@ -411,6 +411,23 @@ History 条目（实测结构）：
 
 ### 5.4 `GET /api/backup/tasks` — 任务与调度状态（前端自适应轮询：忙碌 1.5s / 空闲 5s）
 
+响应在 `jobs`/`schedules` 之外还包含 `file_scans`（项目 → 文件状态监控信息）：
+`{ "<项目名>": { "last_scan": {"at","changed","removed","total","baseline"}, "auto_refresh": {"enabled","interval"}, "monitor_running": bool } }`
+
+### 5.5 `POST /api/projects/{name}/file-states/refresh` — 刷新文件状态（本地变化检测）
+
+扫描同步目录全部文件（size+mtime 指纹，排除 `.GameSaveCloudDisk`），与项目基线 `save_proj/<项目名>/file_states.json` 比对：
+
+- 首次扫描建立基线：返回 `{baseline: true, total, changed: [], removed: [], stamp_refreshed: false}`
+- 检出变化（新增/修改/删除）：自动**重写本地一致性时间戳**（删旧 `TST_*`、写 `TST_<now>`）并更新基线，返回 `{baseline: false, changed: [...], removed: [...], stamp_refreshed: true}`
+- 备份/恢复任务成功完成后基线会自动重建（此刻云端已与本地一致）
+
+### 5.6 `PATCH /api/projects/{name}/auto-refresh` — 文件状态自动刷新开关
+
+请求体：`{"enabled": true/false, "interval": "00:05:00"}`（间隔 时:分:秒，最小 10 秒；开关默认关闭，间隔默认 5 分钟）。
+
+开启后由后台监控线程按间隔自动执行 5.5 的扫描（备份/恢复进行中时本轮跳过），服务重启自动恢复。
+
 响应（实测结构）：
 
 ```json

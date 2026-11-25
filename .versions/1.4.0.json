@@ -1,0 +1,27 @@
+{
+  "version": "1.4.0",
+  "date": "2026-11-25",
+  "title": "文件状态监控：本地变化检测 + 一致性标记自动刷新",
+  "summary": "解决『本地文件已修改但一致性检查仍显示一致』的问题：项目级文件状态基线（save_proj/<项目名>/file_states.json，size+mtime 指纹）+ 同步目录卡「刷新文件状态」按钮 + 自动刷新开关（默认关闭，间隔默认 00:05:00）。检出任何变化即自动重写本地一致性时间戳，使一致性检查真实反映云端落后；备份/恢复完成后基线自动重建形成闭环。",
+  "changes": [
+    { "type": "feature", "desc": "project_store：文件状态基线存储与扫描比对（file_states.json）、refresh_tstamp 一致性标记重写、update_baseline（备份/恢复后静默重建）、set_auto_refresh 项目级配置" },
+    { "type": "feature", "desc": "core/file_monitor：后台监控线程（与定时调度同模式），按间隔自动扫描，备份/恢复运行中跳过本轮，服务启动 boot_restore 自动恢复" },
+    { "type": "feature", "desc": "engine：备份与恢复任务成功完成后后台重建基线（云端已与本地一致，下次扫描从此刻算变化）" },
+    { "type": "feature", "desc": "API：POST /projects/{name}/file-states/refresh、PATCH /projects/{name}/auto-refresh；GET /backup/tasks 新增 file_scans 状态" },
+    { "type": "feature", "desc": "前端：同步目录卡新增「文件状态」行（刷新按钮 + 自动刷新开关 + 间隔输入 时:分:秒 默认 00:05:00 + 状态提示）；刷新结果对话框（基线建立/无变化/检出变化三种视图 + 变化文件列表 + 后续引导）" },
+    { "type": "fix", "desc": "监控线程 engine 单例引用错误导致每轮保守跳过扫描（BackupEngine.instance() 不存在）→ 改用模块级 engine 单例；关闭开关时不保存间隔 → stop 补 interval 参数" },
+    { "type": "test", "desc": "端到端：基线建立→改文件→手动刷新检出+TST刷新→一致性转不一致；自动刷新 10s 间隔检出遗留变化；备份完成→云端同步+基线重建→再扫描无变化；开关/间隔保存/恢复全通；浏览器 UI 全 PASS" }
+  ],
+  "files": [
+    "passion/app/core/project_store.py",
+    "passion/app/core/file_monitor.py",
+    "passion/app/core/engine.py",
+    "passion/app/api/projects.py",
+    "passion/app/api/backup.py",
+    "passion/app/main.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.4.0.json"
+  ]
+}

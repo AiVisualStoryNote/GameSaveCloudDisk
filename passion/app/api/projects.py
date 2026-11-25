@@ -118,6 +118,35 @@ def patch_config(name: str, body: ConfigPatch):
         http_err(e)
 
 
+@router.post("/projects/{name}/file-states/refresh")
+def refresh_file_states(name: str):
+    """手动刷新文件状态：扫描同步目录并与基线比对，有变化则刷新一致性时间戳。"""
+    try:
+        return project_store.scan_file_states(name)
+    except ProjectError as e:
+        http_err(e)
+
+
+@router.patch("/projects/{name}/auto-refresh")
+def auto_refresh_config(name: str, body: dict):
+    """自动刷新文件状态开关（默认关闭，间隔默认 00:05:00）。"""
+    from ..core.file_monitor import file_monitor
+    from ..core.scheduler import parse_interval
+
+    enabled = bool(body.get("enabled"))
+    interval = body.get("interval")
+    try:
+        if interval:
+            parse_interval(interval)  # 校验格式
+    except Exception as e:
+        raise HTTPException(status_code=400, detail={"code": "BAD_INTERVAL", "message": str(e)})
+    try:
+        cfg = file_monitor.start(name, interval) if enabled else file_monitor.stop(name, interval)
+        return {"auto_refresh": cfg}
+    except ProjectError as e:
+        http_err(e)
+
+
 @router.post("/projects/{name}/cloud-sync-target")
 def cloud_sync_target(name: str, body: CloudSyncTarget):
     """把当前页签的备份目标目录结构同步到另一个网盘：

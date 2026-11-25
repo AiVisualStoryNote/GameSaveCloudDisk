@@ -80,8 +80,11 @@ def schedule_stop(name: str, cloud: str):
 
 @router.get("/backup/tasks")
 def tasks():
-    """进行中任务 + 全部项目调度状态（前端 2s 轮询）。"""
+    """进行中任务 + 调度状态 + 文件监控状态（前端自适应轮询）。"""
+    from ..core.file_monitor import file_monitor
+
     schedules = []
+    file_scans = {}
     for p in project_store.list_projects():
         for cloud, cfg in p.get("clouds", {}).items():
             running = scheduler.is_running(p["name"], cloud)
@@ -95,8 +98,13 @@ def tasks():
                     "interval": cfg.get("interval"),
                 }
             )
+        file_scans[p["name"]] = {
+            "last_scan": p.get("last_file_scan"),
+            "auto_refresh": p.get("auto_refresh") or {},
+            "monitor_running": file_monitor.is_running(p["name"]),
+        }
     jobs = [j for j in engine.jobs.values() if j["status"] == "running"]
-    return {"jobs": jobs, "schedules": schedules}
+    return {"jobs": jobs, "schedules": schedules, "file_scans": file_scans}
 
 
 @router.get("/projects/{name}/backup/history")

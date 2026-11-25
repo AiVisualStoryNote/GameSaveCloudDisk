@@ -240,6 +240,117 @@ def local_stamp(sync_path: str) -> Optional[str]:
         return None
 
 
+# ============ 文件状态基线（本地文件变化检测） ============
+
+def _states_file(name: str) -> Path:
+    return save_proj_dir() / name / "file_states.json"
+
+
+def _scan_current(sync_path: Path) -> dict:
+    """扫描同步目录全部文件（排除时间戳文件夹）：rel → {size, mtime}。"""
+    out = {}
+    for p in sync_path.rglob("*"):
+        rel_parts = p.relative_to(sync_path).parts
+        if p.is_file() and rel_parts[0] != STAMP_DIR_NAME:
+            try:
+                st = p.stat()
+                out[p.relative_to(sync_path).as_posix()] = {"size": st.st_size, "mtime": st.st_mtime}
+            except OSError:
+                continue
+    return out
+
+
+def refresh_tstamp(project: str, reason: str = "local_changed") -> Optional[str]:
+    """重写本地一致性时间戳：删旧 TST_*、写新 TST_<now>（文件名即凭证）。"""
+    data = load(project)
+    sp = data.get("sync_path")
+    if not sp or data.get("is_file"):
+        return None
+    sd = Path(sp) / STAMP_DIR_NAME
+    sd.mkdir(exist_ok=True)
+    for old in sd.glob(f"{STAMP_FILE_PREFIX}*"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    stamp = STAMP_FILE_PREFIX + _ts()
+    (sd / stamp).write_text(
+        json.dumps({"project": project, "refreshed_at": time.strftime("%Y-%m-%d %H:%M:%S"), "reason": reason}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return stamp
+
+
+def scan_file_states(project: str) -> dict:
+    """扫描同步目录并与基线比对；有变化则刷新一致性时间戳并更新基线。
+
+    首次扫描建立基线（不判变化、不动时间戳）。
+    """
+    data = load(project)
+    sp = data.get("sync_path")
+    if not sp or data.get("is_file") or not Path(sp).is_dir():
+        raise ProjectError("同步目录不存在或为单个文件，无法扫描文件状态")
+    cur = _scan_current(Path(sp))
+    f = _states_file(project)
+    old: dict = {}
+    baseline = not f.exists()
+    if not baseline:
+        try:
+            old = json.loads(f.read_text(encoding="utf-8")).get("files", {}) or {}
+        except Exception:
+            baseline = True
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    if baseline:
+        _write(f, {"updated_at": now, "root": sp, "files": cur})
+        _note_scan(project, {"at": now, "changed": 0, "removed": 0, "total": len(cur), "baseline": True})
+        return {"baseline": True, "changed": [], "removed": [], "total": len(cur), "stamp_refreshed": False}
+    changed = sorted(
+        k for k in cur
+        if k not in old
+        or (old[k] or {}).get("size") != cur[k]["size"]
+        or (old[k] or {}).get("mtime") != cur[k]["mtime"]
+    )
+    removed = sorted(k for k in old if k not in cur)
+    stamp_refreshed = False
+    if changed or removed:
+        stamp_refreshed = bool(refresh_tstamp(project, "local_changed"))
+    _write(f, {"updated_at": now, "root": sp, "files": cur})
+    _note_scan(project, {"at": now, "changed": len(changed), "removed": len(removed), "total": len(cur), "baseline": False})
+    return {"baseline": False, "changed": changed, "removed": removed, "total": len(cur), "stamp_refreshed": stamp_refreshed}
+
+
+def update_baseline(project: str) -> None:
+    """备份/恢复完成后静默重建基线（此刻云端已与本地一致）。"""
+    data = load(project)
+    sp = data.get("sync_path")
+    if not sp or data.get("is_file") or not Path(sp).is_dir():
+        return
+    _write(_states_file(project), {"updated_at": time.strftime("%Y-%m-%d %H:%M:%S"), "root": sp, "files": _scan_current(Path(sp))})
+
+
+def _note_scan(project: str, info: dict) -> None:
+    with _LOCK:
+        try:
+            data = load(project)
+            data["last_file_scan"] = info
+            save(project, data)
+        except Exception:
+            pass
+
+
+def set_auto_refresh(project: str, enabled: bool, interval: Optional[str] = None) -> dict:
+    """项目级自动刷新开关与间隔（调度线程生命周期由 file_monitor 管理）。"""
+    with _LOCK:
+        data = load(project)
+        ar = data.get("auto_refresh") or {"enabled": False, "interval": "00:05:00"}
+        ar["enabled"] = bool(enabled)
+        if interval:
+            ar["interval"] = interval
+        data["auto_refresh"] = ar
+        save(project, data)
+        return ar
+
+
 def delete(name: str) -> None:
     with _LOCK:
         pdir = save_proj_dir() / name

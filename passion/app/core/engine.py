@@ -61,6 +61,19 @@ class BackupEngine:
         job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
         del job["logs"][:-200]
 
+    def active_for(self, project: str) -> bool:
+        """该项目是否存在运行中的任务（备份/恢复）。"""
+        return any(j["project"] == project and j["status"] == "running" for j in self.jobs.values())
+
+    def refresh_baseline_async(self, project: str):
+        """备份/恢复完成后在后台线程重建文件状态基线（失败静默）。"""
+        def _do():
+            try:
+                project_store.update_baseline(project)
+            except Exception:
+                pass
+        threading.Thread(target=_do, daemon=True).start()
+
     # ---------- 入口 ----------
     def start_backup(self, project: str, cloud: str, source: str = "manual") -> Optional[str]:
         """构建并启动备份线程；页签忙时 manual 返回 None，scheduled 等待。"""
@@ -278,6 +291,8 @@ class BackupEngine:
             job["status"] = "success"
             job["message"] = f"备份完成：{job['done_files']} 个文件{stamp_note}"
         self.log(job, job["message"])
+        # 云端已与本地一致：后台重建文件状态基线（下次扫描从此刻算变化）
+        self.refresh_baseline_async(project)
 
     def _run_download(self, job: dict):
         """网盘覆盖本地（下载恢复）：云端递归列目录 → 逐文件下载覆盖 → 清理本地多余 → 时间戳对齐。"""
@@ -407,6 +422,8 @@ class BackupEngine:
             extra = f"，清理本地多余 {removed} 个" if removed else ""
             job["message"] = f"恢复完成：{done} 个文件{extra}，已与网盘保持一致"
         self.log(job, job["message"])
+        # 恢复完成：本地已与云端一致，重建基线
+        self.refresh_baseline_async(project)
 
     def _ensure_dir(self, provider: CloudProvider, path: str) -> str:
         """按 / 分隔逐级创建目录（百度路径语义）。返回最终 handle。"""

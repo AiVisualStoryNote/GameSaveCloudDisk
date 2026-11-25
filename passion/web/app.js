@@ -79,6 +79,11 @@ const AppRoot = {
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
       consistency: { baidu: null, quark: null },
       dlgSync: { visible: false, busy: false, direction: '', cloud: '' },
+      scanning: false,
+      arEnabled: false,
+      arInterval: '00:05:00',
+      fileScans: {},
+      dlgFileChanges: { visible: false, result: null },
       appVersion: '—',
       dlgDonate: { visible: false },
       donateQrUrl: '',
@@ -141,6 +146,9 @@ const AppRoot = {
       const j = await api('GET', '/api/projects/' + encodeURIComponent(this.selectedName));
       this.projectDetail = j.project;
       this.consistency = { baidu: null, quark: null };
+      const ar = this.projectDetail.auto_refresh || {};
+      this.arEnabled = !!ar.enabled;
+      this.arInterval = ar.interval || '00:05:00';
       const c = this.activeCloud;
       if (this.projectDetail.clouds[c]) this.intervalDraft[c] = this.fmtInterval(this.projectDetail.clouds[c].interval || '00:05:00');
       this.loadCookies(this.activeCloud);
@@ -288,9 +296,53 @@ const AppRoot = {
       } catch (e) { ElMessage.error(e.message); }
     },
 
+    /* ---------- 文件状态监控（本地变化检测 → 一致性标记刷新） ---------- */
+    async refreshFileStates() {
+      if (!this.selectedName) return;
+      this.scanning = true;
+      try {
+        const r = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/file-states/refresh`);
+        this.dlgFileChanges = { visible: true, result: r };
+        if (r.stamp_refreshed) {
+          ElMessage.warning('检测到本地文件变化，一致性标记已刷新');
+          this.consistency = { baidu: null, quark: null }; // 一致性状态已失效，待重新校验
+        }
+      } catch (e) {
+        ElMessage.error(e.message);
+      } finally {
+        this.scanning = false;
+      }
+    },
+    async saveAutoRefresh(enabled) {
+      if (!this.selectedName) return;
+      const interval = (this.arInterval || '').trim() || '00:05:00';
+      try {
+        await api('PATCH', `/api/projects/${encodeURIComponent(this.selectedName)}/auto-refresh`, { enabled, interval });
+        this.arEnabled = enabled;
+        this.arInterval = interval;
+        ElMessage.success(enabled ? `自动刷新已开启（每 ${interval} 扫描一次）` : '自动刷新已关闭');
+      } catch (e) {
+        ElMessage.error(e.message);
+        this.arEnabled = !enabled; // 回滚开关
+      }
+    },
+    fileScanHint() {
+      const s = (this.fileScans || {})[this.selectedName];
+      if (!s) return '记录本地文件变化，检出后自动刷新一致性标记';
+      const ls = s.last_scan;
+      if (!ls) return s.monitor_running ? '自动监控运行中，等待首次扫描' : '尚未扫描过';
+      const bits = [`上次扫描 ${ls.at.slice(-8)}`];
+      if (ls.baseline) bits.push('基线已建立');
+      else {
+        if (ls.changed) bits.push(`变化 ${ls.changed}`);
+        if (ls.removed) bits.push(`删除 ${ls.removed}`);
+      }
+      if (s.monitor_running) bits.push('自动监控中');
+      return bits.join(' · ');
+    },
+
     /* ---------- 同步文件（一致性不一致时的双向同步） ---------- */
-    canSyncFiles(cloud) {
-      const r = this.consistency[cloud];
+    canSyncFiles(cloud) {      const r = this.consistency[cloud];
       if (!r) return false;
       // 明确不一致，或本地无时间戳而云端有（换机/凭证丢失场景，最需要下载恢复）
       return r.consistent === false || (r.consistent === null && !!r.cloud_stamp && !r.local_stamp);
@@ -709,6 +761,7 @@ const AppRoot = {
         const states = {};
         (j.schedules || []).forEach((s) => { states[s.project + '::' + s.cloud] = s.run_state; });
         this.schedStates = states;
+        this.fileScans = j.file_scans || this.fileScans;
         const jobs = {};
         let changed = false;
         (j.jobs || []).forEach((job) => {
