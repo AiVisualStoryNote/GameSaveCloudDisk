@@ -547,13 +547,20 @@ def set_run_state(name: str, cloud: str, state: str, started_at: Optional[str]) 
 
 
 def append_history(name: str, cloud: str, entry: dict) -> None:
-    """追加一条备份历史（保留最近 20 条）并更新 last_backup_*。"""
+    """追加一条备份历史并更新 last_backup_*。
+
+    裁剪规则：有效备份（成功/部分成功/失败等）保留最近 100 条；
+    「无变化」不占有效名额，另保留最近 20 条供回溯调度检查记录。
+    """
     with _LOCK:
         data = load(name)
         cfg = data["clouds"][cloud]
         hist: list = cfg.setdefault("history", [])
         hist.insert(0, entry)
-        del hist[20:]
+        valid_idx = [i for i, h in enumerate(hist) if h.get("result") != "无变化"]
+        skip_idx = [i for i, h in enumerate(hist) if h.get("result") == "无变化"]
+        keep = sorted(set(valid_idx[:100]) | set(skip_idx[:20]))
+        cfg["history"] = [hist[i] for i in keep]
         cfg["last_backup_at"] = entry.get("time")
         cfg["last_backup_status"] = entry.get("result")
         save(name, data)

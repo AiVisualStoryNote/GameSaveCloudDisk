@@ -144,6 +144,25 @@ class BackupEngine:
         t.start()
         return job_id
 
+    def precheck_snapshot_restore(self, project: str, snapshot: str) -> Optional[str]:
+        """快照还原预检（还原任务创建前）：先刷新本地文件状态，再比对本地与该次备份的一致性时间戳。
+
+        完全一致 → 返回提示文案（无需还原）；不一致或无法确认 → 返回 None，照常还原。
+        """
+        try:
+            project_store.scan_file_states(project)  # 第一步：刷新本地文件状态（失败不阻断）
+        except Exception:
+            pass
+        data = project_store.load(project)
+        sync_path = data.get("sync_path")
+        if not sync_path or data.get("is_file") or not Path(sync_path).is_dir():
+            return None
+        local_stamp = project_store.local_stamp(sync_path)
+        snap_stamp = project_store.snapshot_restore_stamp(project, snapshot)
+        if local_stamp and snap_stamp and local_stamp == snap_stamp:
+            return "备份历史与本地完全一致，无需还原"
+        return None
+
     def _worker(self, job: dict):
         lock = self.tab_lock(job["project"], job["cloud"])
         if not lock.acquire(blocking=False):

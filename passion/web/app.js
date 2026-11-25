@@ -1,6 +1,44 @@
 /* GameSaveCloudDisk 前端 SPA：Vue3 + Element Plus（暗色主题） */
 const { createApp, computed, h } = Vue;
-const { ElMessage, ElMessageBox, ElNotification } = ElementPlus;
+const RawMessage = ElementPlus.ElMessage;
+const RawNotification = ElementPlus.ElNotification;
+const TOAST_MS = 10000; // 通知停留时长（毫秒）：到期自动关闭，鼠标悬浮期间暂停
+
+/* 通知包装：10 秒自动消失 + 鼠标悬浮暂停（Element Plus 原生不支持悬浮暂停，自行接管计时） */
+function armToastTimer(inst, selector) {
+  setTimeout(() => {
+    const list = document.querySelectorAll(selector + ':not(.toast-armed)');
+    const el = list[list.length - 1];
+    if (!el) return;
+    el.classList.add('toast-armed');
+    let timer = setTimeout(() => { try { inst.close(); } catch (_) { } }, TOAST_MS);
+    el.addEventListener('mouseenter', () => clearTimeout(timer));
+    el.addEventListener('mouseleave', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { try { inst.close(); } catch (_) { } }, TOAST_MS);
+    });
+  }, 30);
+}
+
+function ElMessage(optionsOrString, extra) {
+  const options = typeof optionsOrString === 'string' ? { message: optionsOrString, ...(extra || {}) } : { ...(optionsOrString || {}) };
+  options.duration = 0; // 自动关闭由包装器接管（悬浮暂停）
+  const inst = RawMessage(options);
+  armToastTimer(inst, '.el-message');
+  return inst;
+}
+['success', 'warning', 'info', 'error'].forEach((k) => {
+  ElMessage[k] = (msg, extra) => ElMessage(typeof msg === 'string' ? { message: msg, ...(extra || {}) } : { ...msg, type: k, ...(extra || {}) });
+});
+
+function ElNotification(options) {
+  const opts = { ...(options || {}), duration: 0 }; // 自动关闭由包装器接管（悬浮暂停）
+  const inst = RawNotification(opts);
+  armToastTimer(inst, '.el-notification');
+  return inst;
+}
+
+const { ElMessageBox } = ElementPlus;
 
 /* ================= 工具 ================= */
 function fmtBytes(n) {
@@ -17,6 +55,21 @@ function fmtTime(ts) {
   if (isNaN(d.getTime())) return '—';
   const p = (x) => String(x).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+/* 一致性时间戳 → 可读时间：TST_20261125_093223_711 → 2026-11-25 09:32:23（无法解析返回空串） */
+function fmtStampTime(stamp) {
+  const m = /^TST_(\d{8})_(\d{6})/.exec(stamp || '');
+  if (!m) return '';
+  const d = m[1], t = m[2];
+  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)} ${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}`;
+}
+/* 比较两个一致性时间戳新旧（TST_ 前缀后的时间字典序即时间序）：a 较新返回 1，b 较新返回 -1，相等/无法比较返回 0 */
+function cmpStamp(a, b) {
+  if (!a && !b) return 0;
+  if (!a) return -1;
+  if (!b) return 1;
+  if (a === b) return 0;
+  return a > b ? 1 : -1;
 }
 async function api(method, url, body) {
   const opt = { method, headers: { 'Content-Type': 'application/json' } };
@@ -82,9 +135,13 @@ const AppRoot = {
       consistency: { baidu: null, quark: null },
       dlgSync: { visible: false, busy: false, direction: '', cloud: '' },
       dlgRestore: { visible: false, busy: false, label: '', time: '', info: null },
-      _snapLastJob: null,          // 快照还原任务最后一次运行状态（结束后取 message 提示）
       scanning: false,
       fileScans: {},
+      credOpen: { baidu: true, quark: true },  // 「凭据」卡片折叠状态（每页签独立，默认展开）
+      histDraft: { baidu: { start: null, end: null }, quark: { start: null, end: null } },  // 时间范围草稿（点查询才生效）
+      histApplied: { baidu: { start: null, end: null }, quark: { start: null, end: null } }, // 已应用的时间范围筛选
+      histPageNo: { baidu: 1, quark: 1 },      // 备份历史当前页码（每页签独立）
+      HIST_PAGE_SIZE: 20,
       appVersion: '—',
       dlgDonate: { visible: false },
       donateQrUrl: '',
@@ -420,7 +477,6 @@ const AppRoot = {
     /* ---------- 备份快照还原 ---------- */
     async openRestoreSnapshot(row) {
       this.dlgRestore = { visible: true, busy: false, label: row.snapshot, time: row.time, info: null };
-      this._snapLastJob = null;
       try {
         const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/snapshot-info?snapshot=${encodeURIComponent(row.snapshot)}`);
         // 防竞态：快速开关对话框后仅当标签仍匹配时才应用
@@ -436,23 +492,39 @@ const AppRoot = {
         );
       } catch (_) { return; }
       try {
-        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/snapshot-restore`, { snapshot: this.dlgRestore.label });
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/snapshot-restore`, { snapshot: this.dlgRestore.label });
+        if (j && j.skipped) {
+          // 本地与该次备份完全一致：无需还原（后端已先刷新本地文件状态再比对）
+          this.dlgRestore.visible = false;
+          ElMessage.success(j.message || '备份历史与本地完全一致，无需还原');
+          this.loadProject();
+          return;
+        }
         this.dlgRestore.busy = true;
         this.poll();
       } catch (e) { ElMessage.error(e.message); }
     },
     _restoreWatchDone() {
-      // 还原对话框进行中、快照任务已结束 → 收尾：按最终状态提示并刷新项目
+      // 还原对话框进行中、快照任务已结束 → 收尾关框（结果提示由 poll 的 recent 统一处理）
       if (!this.dlgRestore.busy) return;
       if (this.jobFor('snapshot')) return; // 仍在运行
-      const last = this._snapLastJob;
       this.dlgRestore.busy = false;
       this.dlgRestore.visible = false;
-      if (last && last.status === 'success') ElMessage.success('快照还原完成：本地已回滚到该次备份');
-      else if (last && last.status === 'partial') ElMessage.warning((last && last.message) || '快照还原部分完成');
-      else ElMessage.error((last && last.message) || '快照还原未完成');
-      this._snapLastJob = null;
       this.loadProject();
+    },
+    /* 任务失败：弹出错误详情对话框，提供一键复制（便于把完整错误反馈给开发者） */
+    showErrDialog(title, job) {
+      const logs = (job.logs || []).join('\n');
+      const text = (job.message || '未知错误') + (logs ? '\n\n---- 任务日志（最近 ' + (job.logs || []).length + ' 条）----\n' + logs : '');
+      ElMessageBox.alert(
+        text,
+        title,
+        { confirmButtonText: '复制错误信息', type: 'error', customStyle: { maxWidth: '640px' } }
+      ).then(() => {
+        navigator.clipboard.writeText(text)
+          .then(() => ElMessage.success('错误信息已复制，可直接粘贴反馈'))
+          .catch(() => ElMessage.warning('复制失败：请手动选择文本复制'));
+      }).catch(() => { /* 用户直接关闭 */ });
     },
 
     /* ---------- Cookie ---------- */
@@ -789,14 +861,14 @@ const AppRoot = {
     },
     async cloudChoose() {
       const d = this.dlgCloud;
-      const top = d.stack[d.stack.length - 1];
-      // 显示路径统一为 /段1/段2 形式（跨网盘目录同步依赖该格式）
-      const label = d.stack.length > 1
-        ? '/' + d.stack.slice(1).map((s) => s.name).join('/')
-        : '网盘根目录';
-      await this.saveCloudCfg(d.cloud, { target_dir: top.id, target_dir_label: label });
-      ElMessage.success(`备份目标已设置：${label}`);
+      const sel = d.selected;
+      if (!sel || !sel.is_dir) { ElMessage.warning('请先单击选中一个文件夹（文件夹行处于选中状态后才可确定）'); return; }
+      // 显示路径 = 面包屑路径 + 选中的文件夹名（跨网盘目录同步依赖 /段1/段2 格式）
+      const label = '/' + d.stack.slice(1).map((s) => s.name).concat(sel.name).join('/');
+      await this.saveCloudCfg(d.cloud, { target_dir: sel.id, target_dir_label: label });
+      ElMessage.success(`备份目标已设置：${label}，正在自动校验一致性…`);
       d.visible = false;
+      this.checkConsistency(d.cloud);  // 选定备份目标后自动执行一遍一致性检查
     },
     /* ---------- 同步到其他网盘 ---------- */
     async syncTargetToOther(cloud) {
@@ -836,6 +908,38 @@ const AppRoot = {
       return c.reason || '尚未校验';
     },
 
+    /* ---------- 备份历史：时间范围筛选（点查询才应用）+ 分页 ---------- */
+    histApplyQuery(c) {
+      const d = this.histDraft[c] || {};
+      this.histApplied[c] = { start: d.start || null, end: d.end || null };
+      this.histPageNo[c] = 1;
+    },
+    histResetQuery(c) {
+      this.histDraft[c] = { start: null, end: null };
+      this.histApplied[c] = { start: null, end: null };
+      this.histPageNo[c] = 1;
+    },
+    histFiltered(c) {
+      // 开始/结束都空 → 全部；仅开始 → >= 开始（含当天）；仅结束 → <= 结束（含当天）
+      const list = ((this.projectDetail && this.projectDetail.clouds[c]) || {}).history || [];
+      const f = this.histApplied[c] || {};
+      const start = f.start ? f.start + ' 00:00:00' : null;
+      const end = f.end ? f.end + ' 23:59:59' : null;
+      return list.filter((h) => {
+        const t = h.time || '';
+        if (start && t < start) return false;
+        if (end && t > end) return false;
+        return true;
+      });
+    },
+    histPage(c) {
+      const list = this.histFiltered(c);
+      const size = this.HIST_PAGE_SIZE;
+      const maxPage = Math.max(1, Math.ceil(list.length / size));
+      const pageNo = Math.min(this.histPageNo[c] || 1, maxPage);
+      return list.slice((pageNo - 1) * size, pageNo * size);
+    },
+
     /* ---------- 轮询 ---------- */
     async poll() {
       let j = null;
@@ -861,11 +965,14 @@ const AppRoot = {
         (j.recent || []).forEach((job) => {
           if (this._toastJobs[job.job_id]) return;
           this._toastJobs[job.job_id] = true;
-          if (job.status === 'skipped') ElMessage.success('网盘和本地文件完全一致，无需备份');
+          if (job.status === 'skipped') ElMessage.success(job.message || '网盘和本地文件完全一致，无需备份');
+          else if (job.status === 'failed' && job.direction !== 'snapshot') this.showErrDialog('备份失败', job);
+          else if (job.direction === 'snapshot') {
+            if (job.status === 'success') ElMessage.success(job.message || '快照还原完成：本地已回滚到该次备份');
+            else if (job.status === 'partial') ElMessage.warning(job.message || '快照还原部分完成');
+          }
         });
         if (Object.keys(this._toastJobs).length > 50) this._toastJobs = {};
-        const snapJob = this.selectedName ? jobs[this.selectedName + '::snapshot'] : null;
-        if (snapJob) this._snapLastJob = snapJob;
         if (changed && this.selectedName) {
           this.loadProject();
           if (this.dlgCookieMgr.visible) this.cmReload();
@@ -894,7 +1001,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261125d 加载：备份第一步自动扫描本地文件状态 + 移除自动刷新');
+console.log('[GSCD] app.js v20261125e 加载：凭据折叠/选中目标确定/历史分页筛选/还原预检/暂停式通知');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
@@ -902,6 +1009,8 @@ for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(na
    不挂载则表格作用域插槽内调用时抛 "xxx is not a function"，导致渲染崩溃 */
 app.config.globalProperties.fmtBytes = fmtBytes;
 app.config.globalProperties.fmtTime = fmtTime;
+app.config.globalProperties.fmtStampTime = fmtStampTime;
+app.config.globalProperties.cmpStamp = cmpStamp;
 /* 渲染错误兜底：记录日志并限频提示，避免静默级联崩溃 */
 let _lastErrKey = '';
 let _lastErrTs = 0;

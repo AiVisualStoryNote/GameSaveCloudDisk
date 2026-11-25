@@ -70,11 +70,20 @@ def snapshot_info(name: str, snapshot: str):
 
 @router.post("/projects/{name}/snapshot-restore")
 def snapshot_restore(name: str, body: dict):
-    """备份历史快照还原：把某次备份存档覆盖回本地同步目录（项目忙时 409）。"""
+    """备份历史快照还原：把某次备份存档覆盖回本地同步目录（项目忙时 409）。
+
+    预检：先刷新本地文件状态，再比对本地与该次备份的时间戳——完全一致时直接返回
+    {"skipped": true, "message": "备份历史与本地完全一致，无需还原"}，不创建还原任务。
+    """
     try:
         snapshot = (body.get("snapshot") or "").strip()
         if not snapshot:
             raise ProjectError("缺少 snapshot 参数")
+        if not project_store.snapshot_exists(name, snapshot):
+            raise ProjectError(f"备份快照不存在或已被删除：{snapshot}", "NOT_FOUND")
+        skip_msg = engine.precheck_snapshot_restore(name, snapshot)
+        if skip_msg:
+            return {"skipped": True, "message": skip_msg}
         job_id = engine.start_snapshot_restore(name, snapshot)
         if job_id is None:
             raise HTTPException(status_code=409, detail={"code": "BUSY", "message": "该项目已有任务进行中，请等待完成后再还原"})
@@ -137,6 +146,7 @@ def tasks():
             "source": j["source"],
             "status": j["status"],
             "message": j["message"],
+            "logs": (j.get("logs") or [])[-15:],  # 日志尾部：失败对话框一键复制用
         }
         for j in engine.jobs.values()
         if j["status"] != "running" and j.get("_done_ts") and now - j["_done_ts"] < 15

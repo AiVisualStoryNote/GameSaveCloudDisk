@@ -21,6 +21,10 @@ VERSIONS_DIR = ROOT_DIR / ".versions"
 HOST = "127.0.0.1"
 PORT = 8765
 
+# 打包标记：pack_release.py 打包时在产物根写入 .packaged 文件。
+# 打包（发布）模式 → 服务运行日志静默（仅保留 error 级别）；开发模式 → 正常输出 info 日志。
+PACKAGED = (ROOT_DIR / ".packaged").exists()
+
 CLOUD_IDS = ("baidu", "quark")
 CLOUD_NAMES = {"baidu": "百度网盘", "quark": "夸克网盘"}
 

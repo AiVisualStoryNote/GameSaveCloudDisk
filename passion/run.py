@@ -51,5 +51,6 @@ if __name__ == "__main__":
     threading.Thread(target=_open_browser, daemon=True).start()
     import uvicorn
 
+    # 发布（打包）模式：运行日志静默，仅保留 error；开发模式：正常 info 便于排查
     print(f"GameSaveCloudDisk 服务已启动：http://{config.HOST}:{config.PORT}/  （关闭本窗口即停止服务与定时备份）")
-    uvicorn.run("app.main:app", host=config.HOST, port=config.PORT, log_level="info")
+    uvicorn.run("app.main:app", host=config.HOST, port=config.PORT, log_level="error" if config.PACKAGED else "info")

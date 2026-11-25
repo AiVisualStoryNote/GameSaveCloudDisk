@@ -142,6 +142,9 @@ def main() -> int:
         encoding="utf-8-sig",
     )
 
+    # 发布模式标记：服务运行日志静默（仅保留 error），开发目录运行时不带此文件 → 正常输出日志
+    (pkg / ".packaged").write_text("packaged\n", encoding="utf-8")
+
     # 压缩
     OUT_DIR.mkdir(exist_ok=True)
     zip_path = OUT_DIR / f"GameSaveCloudDisk_v{vnum}.zip"

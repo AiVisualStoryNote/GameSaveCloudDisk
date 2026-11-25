@@ -81,9 +81,13 @@
             </template>
 
             <template v-if="projectDetail.clouds[c]">
-              <!-- Cookie 凭据 -->
-              <div class="card">
-                <div class="card-title"><el-icon><Key /></el-icon>Cookie 凭据</div>
+              <!-- 凭据（可折叠：默认展开，收起后仅显示组标题） -->
+              <div class="card card-collapsible">
+                <div class="card-title card-toggle" @click="credOpen[c] = !credOpen[c]">
+                  <el-icon><Key /></el-icon>凭据
+                  <el-icon class="fold-arrow" :class="{ collapsed: !credOpen[c] }"><ArrowDown /></el-icon>
+                </div>
+                <div v-show="credOpen[c]" class="card-body-indent">
                 <div class="row">
                   <span class="lbl">生效 Cookie</span>
                   <template v-if="effectiveCookieAlias(c)">
@@ -102,6 +106,7 @@
                     <el-tag type="danger" size="small">凭据失效</el-tag>
                   </el-tooltip>
                   <el-tag v-else-if="!hasCredential(c)" type="warning" size="small">未配置 Cookie</el-tag>
+                </div>
                 </div>
               </div>
 
@@ -199,7 +204,7 @@
                 </div>
                 <el-alert v-if="(projectDetail.clouds[c].history || []).length" type="info" :closable="false" show-icon class="hist-local-alert">
                   <template #title>
-                    <span>备份历史为<b>本地记录</b>（以本机为准，仅保留最近 20 条），对应的备份快照文件存放在<b>本地当前项目文件夹</b>中</span>
+                    <span>备份历史为<b>本地记录</b>（以本机为准，有效备份保留最近 100 条，「无变化」不计入名额），对应的备份快照文件存放在<b>本地当前项目文件夹</b>中</span>
                   </template>
                   <div v-if="projectDetail.snapshot_summary && projectDetail.snapshot_summary.count" class="hist-local-desc">
                     快照目录：<b>{{ projectDetail.snapshot_summary.dir }}</b>（当前共 <b>{{ projectDetail.snapshot_summary.count }}</b> 份快照 · 占用 {{ fmtBytes(projectDetail.snapshot_summary.bytes) }}）
@@ -208,7 +213,17 @@
                     快照目录：save_proj/{{ selectedName }}/备份历史/（旧版本备份没有生成快照存档，做一次新备份即会生成）
                   </div>
                 </el-alert>
-                <el-table :data="projectDetail.clouds[c].history || []" size="small" empty-text="暂无备份记录">
+                <!-- 时间范围筛选：点查询图标后才应用（默认全部） -->
+                <div class="hist-filter">
+                  <span class="lbl">时间范围</span>
+                  <el-date-picker v-model="histDraft[c].start" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" size="small" style="width:140px" :clearable="true" />
+                  <span class="hist-sep">—</span>
+                  <el-date-picker v-model="histDraft[c].end" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" size="small" style="width:140px" :clearable="true" />
+                  <el-button size="small" type="primary" plain @click="histApplyQuery(c)"><el-icon><Search /></el-icon>&nbsp;查询</el-button>
+                  <el-button v-if="histApplied[c].start || histApplied[c].end" size="small" @click="histResetQuery(c)">重置</el-button>
+                  <span class="dlg-footer-hint">开始/结束均为空时查询全部；仅填开始 → 该日期起；仅填结束 → 截止该日期</span>
+                </div>
+                <el-table :data="histPage(c)" size="small" empty-text="暂无备份记录">
                   <el-table-column prop="time" label="时间" width="170" />
                   <el-table-column prop="source" label="来源" width="76" />
                   <el-table-column prop="mode" label="模式" width="76" />
@@ -228,6 +243,11 @@
                     </template>
                   </el-table-column>
                 </el-table>
+                <div v-if="histFiltered(c).length" class="hist-pager">
+                  <el-pagination small background layout="total, prev, pager, next, jumper"
+                                :total="histFiltered(c).length" :page-size="HIST_PAGE_SIZE"
+                                :current-page="histPageNo[c]" @current-change="v => histPageNo[c] = v" />
+                </div>
               </div>
             </template>
           </el-tab-pane>
@@ -298,9 +318,32 @@
     <!-- ============ 同步文件对话框（一致性不一致时选择方向） ============ -->
     <el-dialog v-model="dlgSync.visible" :title="'同步文件 · ' + (dlgSync.cloud ? cloudNames[dlgSync.cloud] : '')" width="560px" align-center>
       <template v-if="!dlgSync.busy">
-        <el-alert type="warning" :closable="false" show-icon style="margin-bottom:14px"
-                  title="检测到本地与云端时间戳不一致"
-                  :description="'本地 ' + (consistency[dlgSync.cloud] && consistency[dlgSync.cloud].local_stamp || '无') + ' · 云端 ' + (consistency[dlgSync.cloud] && consistency[dlgSync.cloud].cloud_stamp || '无')" />
+        <div class="sync-warn-box">
+          <div class="sw-title"><el-icon><WarningFilled /></el-icon>检测到本地与云端时间戳不一致</div>
+          <div class="sw-grid">
+            <div class="sw-group">
+              <div class="sw-head">
+                <span>本地文件</span>
+                <el-tag size="small" :type="cmpStamp(consistency[dlgSync.cloud] && consistency[dlgSync.cloud].local_stamp, consistency[dlgSync.cloud] && consistency[dlgSync.cloud].cloud_stamp) === 1 ? 'success' : 'info'" effect="dark">
+                  {{ (cmpStamp(consistency[dlgSync.cloud] && consistency[dlgSync.cloud].local_stamp, consistency[dlgSync.cloud] && consistency[dlgSync.cloud].cloud_stamp) === 1) ? '较新' : '较旧' }}
+                </el-tag>
+              </div>
+              <div class="sw-stamp">{{ (consistency[dlgSync.cloud] && consistency[dlgSync.cloud].local_stamp) || '无时间戳记录' }}</div>
+              <div class="sw-time" v-if="consistency[dlgSync.cloud] && consistency[dlgSync.cloud].local_stamp">时间：{{ fmtStampTime(consistency[dlgSync.cloud].local_stamp) }}</div>
+            </div>
+            <div class="sw-group">
+              <div class="sw-head">
+                <span>云端文件</span>
+                <el-tag size="small" :type="cmpStamp(consistency[dlgSync.cloud] && consistency[dlgSync.cloud].local_stamp, consistency[dlgSync.cloud] && consistency[dlgSync.cloud].cloud_stamp) === -1 ? 'success' : 'info'" effect="dark">
+                  {{ (cmpStamp(consistency[dlgSync.cloud] && consistency[dlgSync.cloud].local_stamp, consistency[dlgSync.cloud] && consistency[dlgSync.cloud].cloud_stamp) === -1) ? '较新' : '较旧' }}
+                </el-tag>
+              </div>
+              <div class="sw-stamp">{{ (consistency[dlgSync.cloud] && consistency[dlgSync.cloud].cloud_stamp) || '无时间戳记录' }}</div>
+              <div class="sw-time" v-if="consistency[dlgSync.cloud] && consistency[dlgSync.cloud].cloud_stamp">时间：{{ fmtStampTime(consistency[dlgSync.cloud].cloud_stamp) }}</div>
+            </div>
+          </div>
+          <div class="sw-tip">「较新」一侧的内容是最新版本：可下载恢复到本地，也可上传覆盖网盘</div>
+        </div>
         <div class="sync-choice" @click="syncFromCloud(dlgSync.cloud)">
           <el-icon class="sc-icon"><Download /></el-icon>
           <div class="sc-main">
@@ -469,7 +512,7 @@
           <span class="crumb-seg" :class="{ current: i === dlgCloud.stack.length - 1 }" @click="dlgCloud.stack.length = i + 1; cloudLoad()">{{ seg.name }}</span>
         </template>
       </div>
-      <el-table :data="dlgCloud.nodes" size="small" v-loading="dlgCloud.loading" height="380" empty-text="此文件夹为空"
+      <el-table :data="dlgCloud.nodes" size="small" v-loading="dlgCloud.loading" height="380" empty-text="此文件夹为空" class="dlg-cloud-table"
                 highlight-current-row @current-change="dlgCloud.selected = $event"
                 @row-dblclick="row => cloudOpen(row)">
         <el-table-column label="名称" min-width="280">
@@ -492,10 +535,10 @@
       </el-table>
       <template #footer>
         <span class="dlg-footer-hint" style="float:left;line-height:32px">
-          当前目录：{{ dlgCloud.stack[dlgCloud.stack.length - 1].name }}（单击选中、双击文件夹进入；可新建文件夹、删除选中的文件夹）
+          {{ dlgCloud.selected && dlgCloud.selected.is_dir ? '已选中文件夹：' + dlgCloud.selected.name : '未选中文件夹（单击选中文件夹行 → 点「确定」；双击进入浏览）' }}
         </span>
         <el-button @click="dlgCloud.visible = false">取消</el-button>
-        <el-button type="primary" @click="cloudChoose">选择此文件夹为备份目标</el-button>
+        <el-button type="primary" :disabled="!dlgCloud.selected || !dlgCloud.selected.is_dir" @click="cloudChoose">确定</el-button>
       </template>
     </el-dialog>
 

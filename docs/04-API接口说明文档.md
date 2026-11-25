@@ -1,6 +1,6 @@
 # API 接口说明文档 — GameSaveCloudDisk
 
-> 版本：v1.6 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+> 版本：v1.7 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
 >
 > v1.4 变更：后台任务幂等加固——调度任务与自动刷新的启停全部幂等（重复启动/重复停止不重复创建、不报错），响应新增 `already_running`/`already_stopped` 标志；修复停止进行中被误判为运行中的竞态。
 >
@@ -101,7 +101,7 @@ Project 对象结构（存于 `save_proj/<项目名>/project.json`）：
       "run_started_at": null,
       "last_backup_at": "2026-11-25 01:12:30",
       "last_backup_status": "成功",
-      "history": [ <History条目>, ... ]      // 最近 20 条，新的在前
+      "history": [ <History条目>, ... ]      // 有效备份最近 100 条 + 「无变化」最近 20 条，新的在前（v1.9.0）
     },
     "quark": { ...同结构，target_dir 为 fid，target_dir_label 为显示路径... }
   }
@@ -440,6 +440,7 @@ History 条目（实测结构）：
 
 把某次备份的本地快照覆盖回同步目录（回滚旧存档），**危险操作**：
 
+0. **预检（v1.9.0）**：先刷新本地文件状态，再比对本地当前时间戳与该次备份记录的时间戳——完全一致时**不创建任务**，直接返回 `{"skipped": true, "message": "备份历史与本地完全一致，无需还原"}`；
 1. 快照内文件逐个复制覆盖本地同步目录（进度按文件数推进）；
 2. 删除本地多余文件（快照没有而本地有的，排除 `.GameSaveCloudDisk`）；
 3. 一致性时间戳回滚：从备份历史条目取该次备份的 `stamp` 写回本地（删旧 `TST_*`）；找不到记录时生成本地新时间戳兜底；
@@ -481,7 +482,7 @@ History 条目（实测结构）：
 - `file_scans`（项目 → 最近一次文件扫描信息，备份第一步与手动刷新都会更新）：
   `{ "<项目名>": { "last_scan": {"at","changed","removed","total","baseline"} } }`
   （v1.8.0：独立自动刷新已移除，原 `auto_refresh`/`monitor_running` 字段不再返回）
-- `recent`（v1.7.0 新增，近 15 秒内结束任务的摘要数组）：每项 `{job_id, project, cloud, direction, source, status, message}`，前端据此对每个任务做一次性结果提示（如 `status: "skipped"` → Toast「网盘和本地文件完全一致，无需备份」）。
+- `recent`（v1.7.0 新增，近 15 秒内结束任务的摘要数组）：每项 `{job_id, project, cloud, direction, source, status, message, logs}`（v1.9.0：`logs` 为任务日志最近 15 条，供前端失败错误对话框一键复制），前端据此对每个任务做一次性结果提示（`skipped` → Toast「网盘和本地文件完全一致，无需备份」；`failed` → 错误详情对话框；快照还原按真实结果提示）。
 
 ### 5.5 `POST /api/projects/{name}/file-states/refresh` — 刷新文件状态（本地变化检测）
 
