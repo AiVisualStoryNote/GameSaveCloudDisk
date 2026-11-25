@@ -68,6 +68,7 @@ const AppRoot = {
       accounts: { baidu: null, quark: null },
       accountError: { baidu: null, quark: null },
       schedStates: {},              // "project::cloud" -> running/stopped（后端权威）
+      schedBusy: { baidu: false, quark: false },  // 调度启停请求进行中（防连点）
       jobs: {},                     // "project::cloud" -> job（运行中）
       intervalDraft: { baidu: '', quark: '' },
       syncCheck: { path: null, exists: null, is_dir: null, checking: false },  // 当前项目同步目录存在性
@@ -84,6 +85,8 @@ const AppRoot = {
       scanning: false,
       arEnabled: false,
       arInterval: '00:05:00',
+      _arSaving: false,            // 自动刷新保存请求进行中（轮询暂不同步，防视觉回弹）
+      _arFocus: false,             // 间隔输入框聚焦中（轮询不覆盖用户正在编辑的草稿）
       fileScans: {},
       appVersion: '—',
       dlgDonate: { visible: false },
@@ -260,18 +263,30 @@ const AppRoot = {
       return this.schedStates[key] || (this.cfg && this.cfg.run_state) || 'stopped';
     },
     async startSchedule(cloud) {
+      if (this.schedBusy[cloud]) return;  // 请求进行中防连点
+      this.schedBusy[cloud] = true;
       try {
-        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/schedule/${cloud}/start`);
-        ElMessage.success('调度任务已启动（关闭网页不影响运行）');
-        this.poll();
+        const r = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/schedule/${cloud}/start`);
+        if (r.already_running) ElMessage.info(r.message);  // 其他页面已启动：后端幂等，未重复创建
+        else ElMessage.success(r.message || '调度任务已启动（关闭网页不影响运行）');
       } catch (e) { ElMessage.error(e.message); }
+      finally {
+        this.schedBusy[cloud] = false;
+        this.poll();  // 立即以后端权威状态刷新按钮
+      }
     },
     async stopSchedule(cloud) {
+      if (this.schedBusy[cloud]) return;
+      this.schedBusy[cloud] = true;
       try {
-        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/schedule/${cloud}/stop`);
-        ElMessage.success('调度任务已停止');
-        this.poll();
+        const r = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/schedule/${cloud}/stop`);
+        if (r.already_stopped) ElMessage.info(r.message);  // 本就未运行（可能已在其他页面停止）：无需重复停止
+        else ElMessage.success(r.message || '调度任务已停止');
       } catch (e) { ElMessage.error(e.message); }
+      finally {
+        this.schedBusy[cloud] = false;
+        this.poll();
+      }
     },
     async onEnabledChange(cloud, v) {
       await this.saveCloudCfg(cloud, { enabled: v });
@@ -340,16 +355,25 @@ const AppRoot = {
       // 开关切换与间隔编辑分开提示；间隔输入框始终显示，仅在开关关闭时可编辑（运行中禁用）
       if (!this.selectedName) return;
       const interval = (this.arInterval || '').trim() || '00:05:00';
+      this._arSaving = true;  // 请求进行中：轮询暂不同步服务端开关状态，避免视觉回弹
       try {
-        await api('PATCH', `/api/projects/${encodeURIComponent(this.selectedName)}/auto-refresh`, { enabled, interval });
+        const r = await api('PATCH', `/api/projects/${encodeURIComponent(this.selectedName)}/auto-refresh`, { enabled, interval });
         this.arEnabled = enabled;
         this.arInterval = interval;
-        ElMessage.success(enabled
-          ? `自动刷新已开启（每 ${interval} 扫描一次），间隔已锁定；如需修改请先关闭开关`
-          : (fromInterval ? `刷新间隔已保存：${interval}（开启自动刷新后按此间隔扫描）` : '自动刷新已关闭'));
+        if (enabled && r.auto_refresh && r.auto_refresh.already_running) {
+          ElMessage.info(`自动刷新已在运行中（可能已在其他页面开启），保持运行，间隔按服务端配置为准`);
+        } else if (!enabled && r.auto_refresh && r.auto_refresh.already_stopped && !fromInterval) {
+          ElMessage.info('自动刷新本就未开启（可能已在其他页面关闭），无需重复关闭');
+        } else {
+          ElMessage.success(enabled
+            ? `自动刷新已开启（每 ${interval} 扫描一次），间隔已锁定；如需修改请先关闭开关`
+            : (fromInterval ? `刷新间隔已保存：${interval}（开启自动刷新后按此间隔扫描）` : '自动刷新已关闭'));
+        }
       } catch (e) {
         ElMessage.error(e.message);
         await this.loadProject(); // 失败回滚到服务端权威状态
+      } finally {
+        this._arSaving = false;
       }
     },
     fileScanHint() {
@@ -826,6 +850,17 @@ const AppRoot = {
         (j.schedules || []).forEach((s) => { states[s.project + '::' + s.cloud] = s.run_state; });
         this.schedStates = states;
         this.fileScans = j.file_scans || this.fileScans;
+        // 多页签一致性：另一页面改了自动刷新开关/间隔时，本页轮询自动跟上（后端为权威）。
+        // 本页保存请求进行中（防视觉回弹）或用户正在输入框编辑间隔时跳过同步
+        const fs = this.selectedName ? (this.fileScans || {})[this.selectedName] : null;
+        if (fs && fs.auto_refresh && !this._arSaving) {
+          const srv = fs.auto_refresh;
+          if (!!srv.enabled !== this.arEnabled) this.arEnabled = !!srv.enabled;
+          if (!this._arFocus) {
+            const srvInterval = srv.interval || '00:05:00';
+            if ((this.arInterval || '') !== srvInterval) this.arInterval = srvInterval;
+          }
+        }
         const jobs = {};
         let changed = false;
         (j.jobs || []).forEach((job) => {

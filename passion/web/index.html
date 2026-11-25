@@ -70,6 +70,7 @@
             </el-button>
             <el-switch v-model="arEnabled" active-text="自动刷新" @change="v => saveAutoRefresh(v)" />
             <el-input v-model="arInterval" :disabled="arEnabled" style="width:230px" placeholder="00:05:00"
+                      @focus="_arFocus = true" @blur="_arFocus = false"
                       @change="saveAutoRefresh(false, true)">
               <template #append>时:分:秒</template>
             </el-input>
@@ -149,16 +150,18 @@
                 <div class="row">
                   <el-switch v-model="projectDetail.clouds[c].enabled" active-text="定时备份启用"
                              @change="v => onEnabledChange(c, v)" />
-                  <el-button v-if="schedState(c) !== 'running'" type="primary" :disabled="!projectDetail.clouds[c].enabled"
+                  <el-button v-if="schedState(c) !== 'running'" type="primary" :loading="schedBusy[c]"
+                             :disabled="!projectDetail.clouds[c].enabled"
                              @click="startSchedule(c)">
                     <el-icon><VideoPlay /></el-icon>&nbsp;启动任务
                   </el-button>
-                  <el-button v-else type="danger" @click="stopSchedule(c)">
+                  <el-button v-else type="danger" :loading="schedBusy[c]" @click="stopSchedule(c)">
                     <el-icon><VideoPause /></el-icon>&nbsp;停止任务
                   </el-button>
                   <el-tag :type="schedState(c) === 'running' ? 'success' : 'info'" effect="dark" round>
                     <span v-if="schedState(c) === 'running'" class="dot"></span>{{ schedState(c) === 'running' ? '运行中' : '已停止' }}
                   </el-tag>
+                  <span class="dlg-footer-hint">多页面共用后端任务：已在运行时重复启动无效，已停止时重复停止亦无效</span>
                   <span class="next-run">
                     间隔 {{ fmtInterval(projectDetail.clouds[c].interval) }} · 上次备份 {{ projectDetail.clouds[c].last_backup_at || '—' }}
                     <template v-if="projectDetail.clouds[c].last_backup_status">（{{ projectDetail.clouds[c].last_backup_status }}）</template>

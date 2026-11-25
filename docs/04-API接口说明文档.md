@@ -1,6 +1,8 @@
 # API 接口说明文档 — GameSaveCloudDisk
 
-> 版本：v1.3 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+> 版本：v1.4 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+>
+> v1.4 变更：后台任务幂等加固——调度任务与自动刷新的启停全部幂等（重复启动/重复停止不重复创建、不报错），响应新增 `already_running`/`already_stopped` 标志；修复停止进行中被误判为运行中的竞态。
 >
 > v1.3 变更：移除追加备份模式，统一覆盖上传——创建项目不再传 `mode`（携带也会被忽略）、`MODE_LOCKED` 错误码删除、Project 对象 `mode` 字段转为历史遗留（不再写入新值）、备份流程一律先删除云端同名旧内容再上传。
 >
@@ -440,13 +442,17 @@ History 条目（实测结构）：
 3. 项目已选同步目录；
 4. 该页签存在可用 Cookie（项目级 alias 或网盘当前选用，仅检查存在性）。
 
-响应：`{"run_state": "running", "message": "调度任务已启动"}`；已在运行中时幂等返回 `{"run_state": "running", "message": "任务已在运行中"}`。
+**幂等语义**（多浏览器页签共用后端任务）：任务已在运行时重复启动无效——不创建第二个线程，返回 200 + `already_running: true`；正常启动返回 `already_running: false`。每个网盘页签任务相互独立（百度/夸克各自启停）。
+
+响应：`{"run_state": "running", "message": "调度任务已启动", "already_running": false}`；重复启动返回 `{"run_state": "running", "message": "任务已在运行中（可能由其他页面启动），未重复创建", "already_running": true}`。
 
 调度行为：启动后**立即执行首轮备份**，随后按 `interval`（时:分:秒，最小 10 秒）循环；运行状态持久化到 project.json（关网页不停，关终端/进程才停）。
 
 ### 5.3 `POST /api/projects/{name}/schedule/{cloud}/stop` — 停止定时调度
 
-响应：`{"run_state": "stopped", "message": "调度任务已停止"}`（幂等，未运行也返回同样结构）
+**幂等语义**：任务未在运行时重复停止无效——不报错，返回 200 + `already_stopped: true`；真实停止返回 `already_stopped: false`。停止期间（join 中）的并发启动请求会在锁上排队，看到的一定是停止完成后的干净状态。
+
+响应：`{"run_state": "stopped", "message": "调度任务已停止", "already_stopped": false}`；重复停止返回 `{"run_state": "stopped", "message": "任务未在运行（可能已在其他页面停止），无需重复停止", "already_stopped": true}`。
 
 ### 5.4 `GET /api/backup/tasks` — 任务与调度状态（前端自适应轮询：忙碌 1.5s / 空闲 5s）
 
@@ -464,6 +470,8 @@ History 条目（实测结构）：
 ### 5.6 `PATCH /api/projects/{name}/auto-refresh` — 文件状态自动刷新开关
 
 请求体：`{"enabled": true/false, "interval": "00:05:00"}`（间隔 时:分:秒，最小 10 秒；开关默认关闭，间隔默认 5 分钟）。
+
+**幂等语义**（项目级唯一监控线程，不随网盘页签分裂）：已在运行时重复开启无效——不重复创建线程，仅更新间隔配置，响应 `auto_refresh.already_running: true`；本就未运行时重复关闭不报错，响应 `auto_refresh.already_stopped: true`。
 
 开启后由后台监控线程按间隔自动执行 5.5 的扫描（备份/恢复进行中时本轮跳过），服务重启自动恢复。
 

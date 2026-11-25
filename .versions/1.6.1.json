@@ -1,0 +1,40 @@
+{
+  "version": "1.6.1",
+  "date": "2026-11-25",
+  "title": "后台任务幂等加固与多页签状态一致性",
+  "summary": "Web UI 可同时开多个浏览器页签，而后台任务（定时备份调度、自动刷新文件状态）由后端单实例执行。本轮把全部启停操作改为幂等：已在运行时重复启动无效（绝不创建第二个线程）、已停止时重复停止无效（不报错），响应携带 already_running/already_stopped 标志与准确提示；修复停止进行中被误判为运行中的竞态；前端按钮防连点、按响应给出准确文案，轮询自动同步其他页签的自动刷新开关状态（后端为唯一权威）。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "scheduler.stop 竞态修复：检查/置停止事件/join/清理全程持锁——原先 join 在锁外，停止进行中另一页面的启动请求会因线程仍存活而误判「已在运行中」"
+    },
+    {
+      "type": "feature",
+      "desc": "调度任务启停幂等语义：start 已运行时返回 already_running=true 与提示「任务已在运行中（可能由其他页面启动），未重复创建」，绝不创建第二个线程；stop 已停止时返回 already_stopped=true 与提示「任务未在运行（可能已在其他页面停止），无需重复停止」，不报错。每网盘页签任务相互独立（百度/夸克各自启停）"
+    },
+    {
+      "type": "feature",
+      "desc": "自动刷新文件状态幂等（项目级唯一监控线程，不随网盘页签分裂）：重复开启返回 already_running=true（仅更新间隔配置），重复关闭返回 already_stopped=true 不报错"
+    },
+    {
+      "type": "feature",
+      "desc": "前端多页签一致性：启动/停止按钮请求进行中 loading 防连点；按后端响应的 already 标志展示准确提示；轮询把 file_scans 中自动刷新的开关/间隔同步到本页（另一页面的改动约 5 秒内自动跟上；本页保存进行中防视觉回弹、输入框聚焦中不覆盖编辑草稿）"
+    },
+    {
+      "type": "docs",
+      "desc": "API 文档更新至 v1.4：5.2/5.3 调度启停幂等语义与 already 字段、5.6 自动刷新 already 字段"
+    },
+    {
+      "type": "test",
+      "desc": "幂等冒烟 9 项全过：首次启动/重复启动（already_running）/首次停止/重复停止（already_stopped）/自动刷新重复开启与关闭/持久化与内存态一致；浏览器验证调度卡片提示与按钮 loading、启停流程、自动刷新开关与间隔输入框、控制台无错误"
+    }
+  ],
+  "files": [
+    "passion/app/core/scheduler.py",
+    "passion/app/core/file_monitor.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.6.1.json"
+  ]
+}

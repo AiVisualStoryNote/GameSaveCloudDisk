@@ -26,24 +26,30 @@ class FileMonitor:
             return {p: t.is_alive() for p, t in self._threads.items() if t}
 
     def start(self, project: str, interval: str | None = None) -> dict:
+        """开启自动刷新（幂等）：项目级唯一监控线程，已运行时仅更新配置，绝不重复创建。"""
         cfg = project_store.set_auto_refresh(project, enabled=True, interval=interval)
         with self._lock:
             if self.is_running(project):
-                return cfg  # 已在跑：仅更新间隔配置
+                cfg["already_running"] = True  # 已在跑（可能由其他页面开启）：仅更新间隔配置
+                return cfg
             stop = threading.Event()
             t = threading.Thread(target=self._worker, args=(project, stop), daemon=True)
             self._threads[project] = t
             self._stops[project] = stop
             t.start()
+        cfg["already_running"] = False
         return cfg
 
     def stop(self, project: str, interval: str | None = None) -> dict:
+        """关闭自动刷新（幂等）：本就未运行时返回提示而不报错。"""
         cfg = project_store.set_auto_refresh(project, enabled=False, interval=interval)
         with self._lock:
             stop = self._stops.pop(project, None)
             self._threads.pop(project, None)
+        was_running = stop is not None
         if stop:
             stop.set()
+        cfg["already_stopped"] = not was_running
         return cfg
 
     def stop_for_project(self, project: str):

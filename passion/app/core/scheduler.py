@@ -54,6 +54,10 @@ class Scheduler:
 
     # ---------- 启停 ----------
     def start(self, project: str, cloud: str) -> dict:
+        """启动定时备份（幂等）：已在运行时直接返回，绝不创建第二个线程。
+
+        多浏览器页签场景：另一页面可能已启动本任务，重复启动视为无效操作而非错误。
+        """
         cfg = project_store.cloud_cfg(project, cloud)
         if not cfg.get("enabled"):
             raise ScheduleError("请先开启该网盘页签的定时备份开关")
@@ -67,7 +71,11 @@ class Scheduler:
         key = (project, cloud)
         with self._guard:
             if self.is_running(project, cloud):
-                return {"run_state": "running", "message": "任务已在运行中"}
+                return {
+                    "run_state": "running",
+                    "message": "任务已在运行中（可能由其他页面启动），未重复创建",
+                    "already_running": True,
+                }
             stop = threading.Event()
             t = threading.Thread(target=self._worker, args=(project, cloud, stop), daemon=True)
             self._threads[key] = t
@@ -76,22 +84,35 @@ class Scheduler:
         project_store.set_run_state(
             project, cloud, "running", time.strftime("%Y-%m-%d %H:%M:%S")
         )
-        return {"run_state": "running", "message": "调度任务已启动"}
+        return {"run_state": "running", "message": "调度任务已启动", "already_running": False}
 
     def stop(self, project: str, cloud: str) -> dict:
+        """停止定时备份（幂等）：已停止时返回提示而不报错，绝不误伤其他状态。
+
+        检查 / 置停止事件 / join / 清理全程持锁，消除竞态：
+        否则 stop 的 join 期间另一页面 start 会因线程仍存活而误判"已在运行中"。
+        """
         key = (project, cloud)
+        was_running = False
         with self._guard:
             stop = self._stops.get(key)
             t = self._threads.get(key)
-        if stop:
-            stop.set()
-        if t and t.is_alive():
-            t.join(timeout=5)
-        with self._guard:
+            was_running = bool(t and t.is_alive())
+            if stop:
+                stop.set()
+            # join 放锁内：join 完成前其他启停请求在锁上排队，看到的一定是干净状态
+            if t and t.is_alive():
+                t.join(timeout=5)
             self._threads.pop(key, None)
             self._stops.pop(key, None)
         project_store.set_run_state(project, cloud, "stopped", None)
-        return {"run_state": "stopped", "message": "调度任务已停止"}
+        if was_running:
+            return {"run_state": "stopped", "message": "调度任务已停止", "already_stopped": False}
+        return {
+            "run_state": "stopped",
+            "message": "任务未在运行（可能已在其他页面停止），无需重复停止",
+            "already_stopped": True,
+        }
 
     def stop_for_project(self, project: str):
         """删除项目前停止其全部页签任务。"""
