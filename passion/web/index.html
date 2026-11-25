@@ -69,8 +69,8 @@
               <el-icon><Refresh /></el-icon>&nbsp;刷新文件状态
             </el-button>
             <el-switch v-model="arEnabled" active-text="自动刷新" @change="v => saveAutoRefresh(v)" />
-            <el-input v-model="arInterval" v-if="arEnabled" style="width:150px" placeholder="00:05:00"
-                      @change="saveAutoRefresh(true)">
+            <el-input v-model="arInterval" :disabled="arEnabled" style="width:230px" placeholder="00:05:00"
+                      @change="saveAutoRefresh(false, true)">
               <template #append>时:分:秒</template>
             </el-input>
             <span class="dlg-footer-hint">{{ fileScanHint() }}</span>
@@ -179,11 +179,11 @@
                 </div>
                 <div class="row">
                   <span class="lbl">定时间隔</span>
-                  <el-input v-model="intervalDraft[c]" style="width:200px" placeholder="00:05:00"
+                  <el-input v-model="intervalDraft[c]" :disabled="schedState(c) === 'running'" style="width:200px" placeholder="00:05:00"
                             @change="saveInterval(c)">
                     <template #append>时:分:秒</template>
                   </el-input>
-                  <span class="dlg-footer-hint">两次自动备份的间隔（10 秒即 00:00:10），修改后立即生效</span>
+                  <span class="dlg-footer-hint">{{ schedState(c) === 'running' ? '调度任务运行中，间隔不可修改；请先停止定时备份' : '两次自动备份的间隔（10 秒即 00:00:10），修改后立即生效' }}</span>
                 </div>
                 <div class="row">
                   <span class="lbl">立即执行</span>

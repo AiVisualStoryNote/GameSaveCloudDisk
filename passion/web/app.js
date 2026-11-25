@@ -315,17 +315,20 @@ const AppRoot = {
         this.scanning = false;
       }
     },
-    async saveAutoRefresh(enabled) {
+    async saveAutoRefresh(enabled, fromInterval) {
+      // 开关切换与间隔编辑分开提示；间隔输入框始终显示，仅在开关关闭时可编辑（运行中禁用）
       if (!this.selectedName) return;
       const interval = (this.arInterval || '').trim() || '00:05:00';
       try {
         await api('PATCH', `/api/projects/${encodeURIComponent(this.selectedName)}/auto-refresh`, { enabled, interval });
         this.arEnabled = enabled;
         this.arInterval = interval;
-        ElMessage.success(enabled ? `自动刷新已开启（每 ${interval} 扫描一次）` : '自动刷新已关闭');
+        ElMessage.success(enabled
+          ? `自动刷新已开启（每 ${interval} 扫描一次），间隔已锁定；如需修改请先关闭开关`
+          : (fromInterval ? `刷新间隔已保存：${interval}（开启自动刷新后按此间隔扫描）` : '自动刷新已关闭'));
       } catch (e) {
         ElMessage.error(e.message);
-        this.arEnabled = !enabled; // 回滚开关
+        await this.loadProject(); // 失败回滚到服务端权威状态
       }
     },
     fileScanHint() {
