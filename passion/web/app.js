@@ -1,0 +1,674 @@
+/* GameSaveCloudDisk 前端 SPA：Vue3 + Element Plus（暗色主题） */
+const { createApp, computed } = Vue;
+const { ElMessage, ElMessageBox, ElNotification } = ElementPlus;
+
+/* ================= 工具 ================= */
+function fmtBytes(n) {
+  if (n === null || n === undefined) return '—';
+  if (n < 1024) return n + ' B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  for (const u of units) { v /= 1024; if (v < 1024) return v.toFixed(v < 10 ? 1 : 0) + ' ' + u; }
+  return v.toFixed(0) + ' PB';
+}
+function fmtTime(ts) {
+  if (!ts) return '—';
+  const d = ts > 1e11 ? new Date(Number(ts)) : new Date(Number(ts) * 1000);
+  if (isNaN(d.getTime())) return '—';
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+async function api(method, url, body) {
+  const opt = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body !== undefined) opt.body = JSON.stringify(body);
+  const r = await fetch(url, opt);
+  let j = {};
+  try { j = await r.json(); } catch (e) { /* ignore */ }
+  if (!r.ok) {
+    const msg = (j.detail && j.detail.message) || j.message || ('HTTP ' + r.status);
+    const err = new Error(msg);
+    err.code = (j.detail && j.detail.code) || j.code || '';
+    err.status = r.status;
+    throw err;
+  }
+  return j;
+}
+const KEY_FIELDS = {
+  baidu: { required: ['BDUSS'], optional: ['STOKEN', 'PTOKEN'] },
+  quark: { required: ['__pus', '__puus', '__kp'], optional: ['kps', 'sign', 'vcode'] },
+};
+function maskVal(v) {
+  if (!v) return '(空)';
+  if (v.length <= 10) return v.slice(0, 2) + '***';
+  return v.slice(0, 4) + '***' + v.slice(-4);
+}
+function parseCookieFields(raw) {
+  const fields = {};
+  (raw || '').split(';').forEach((part) => {
+    part = part.trim();
+    if (!part || !part.includes('=')) return;
+    const i = part.indexOf('=');
+    const name = part.slice(0, i).trim();
+    if (name) fields[name] = part.slice(i + 1).trim();
+  });
+  return fields;
+}
+
+/* ================= 根组件 ================= */
+const AppRoot = {
+  data() {
+    return {
+      projects: [],
+      projectDetail: null,
+      selectedName: null,
+      activeCloud: 'baidu',
+      cloudNames: { baidu: '百度网盘', quark: '夸克网盘' },
+      caps: {},                     // cloud -> capabilities
+      cookies: { baidu: null, quark: null },     // {list, current}
+      accounts: { baidu: null, quark: null },
+      accountError: { baidu: null, quark: null },
+      schedStates: {},              // "project::cloud" -> running/stopped（后端权威）
+      jobs: {},                     // "project::cloud" -> job（运行中）
+      intervalDraft: { baidu: '', quark: '' },
+      syncCheck: { path: null, exists: null, is_dir: null, checking: false },  // 当前项目同步目录存在性
+      /* 对话框 */
+      dlgCreate: { visible: false, name: '', mode: 'overwrite' },
+      dlgExplorer: { visible: false, path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false },
+      dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '' },
+      dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
+      dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
+      consistency: { baidu: null, quark: null },        // 一致性校验结果
+      consistencyChecking: { baidu: false, quark: false },
+    };
+  },
+  computed: {
+    cfg() {
+      if (!this.projectDetail) return null;
+      return this.projectDetail.clouds[this.activeCloud] || {};
+    },
+    /* 同步目录已配置但本地不存在 → 警告并禁用网盘区 */
+    syncMissing() {
+      return !!(this.projectDetail && this.projectDetail.sync_path && this.syncCheck.exists === false);
+    },
+    /* 本地资源管理器：关键字即时过滤当前目录（回车仍触发递归搜索） */
+    expFiltered() {
+      const d = this.dlgExplorer;
+      const kw = (d.keyword || '').trim().toLowerCase();
+      if (d.searching || !kw) return d.entries;
+      return d.entries.filter((e) => e.name.toLowerCase().includes(kw));
+    },
+    /* Cookie 编辑器：解析字段列表 */
+    editorFields() {
+      const d = this.dlgCookieEditor;
+      const fields = parseCookieFields(d.raw);
+      const spec = KEY_FIELDS[d.cloud] || { required: [], optional: [] };
+      const names = Object.keys(fields);
+      const order = [...spec.required, ...spec.optional.filter((x) => names.includes(x)), ...names.filter((n) => !spec.required.includes(n) && !spec.optional.includes(n))];
+      return order.map((name) => ({
+        name,
+        masked: maskVal(fields[name]),
+        kind: spec.required.includes(name) ? '必需' : spec.optional.includes(name) ? '可选' : null,
+      }));
+    },
+    editorMissing() {
+      const d = this.dlgCookieEditor;
+      const spec = KEY_FIELDS[d.cloud] || { required: [] };
+      const fields = parseCookieFields(d.raw);
+      return spec.required.filter((k) => !(k in fields));
+    },
+  },
+  methods: {
+    /* ---------- 项目 ---------- */
+    async loadProjects() {
+      const j = await api('GET', '/api/projects');
+      this.projects = j.projects;
+      if (this.selectedName && !this.projects.find((p) => p.name === this.selectedName)) {
+        this.selectedName = null;
+        this.projectDetail = null;
+      }
+    },
+    async selectProject(name) {
+      this.selectedName = name;
+      await this.loadProject();
+    },
+    async loadProject() {
+      if (!this.selectedName) return;
+      const j = await api('GET', '/api/projects/' + encodeURIComponent(this.selectedName));
+      this.projectDetail = j.project;
+      this.consistency = { baidu: null, quark: null };
+      const c = this.activeCloud;
+      if (this.projectDetail.clouds[c]) this.intervalDraft[c] = this.fmtInterval(this.projectDetail.clouds[c].interval || '00:05:00');
+      this.loadCookies(this.activeCloud);
+      this.loadAccount(this.activeCloud);
+      this.checkSyncPath();
+    },
+    /* 校验同步目录本地是否存在（误删除/移动/改名后给出警告并禁用网盘区） */
+    async checkSyncPath() {
+      const p = this.projectDetail && this.projectDetail.sync_path;
+      if (!p) { this.syncCheck = { path: null, exists: null, is_dir: null, checking: false }; return; }
+      this.syncCheck.checking = true;
+      try {
+        const j = await api('GET', '/api/local/exists?path=' + encodeURIComponent(p));
+        // 防竞态：快速切换项目后仅当路径仍匹配时才应用结果
+        if (this.projectDetail && this.projectDetail.sync_path === p) {
+          this.syncCheck = { path: p, exists: !!j.exists, is_dir: !!j.is_dir, checking: false };
+        }
+      } catch (e) {
+        if (this.projectDetail && this.projectDetail.sync_path === p) {
+          this.syncCheck = { path: p, exists: null, is_dir: null, checking: false };
+        }
+      }
+    },
+    openCreateProject() {
+      this.dlgCreate.name = '';
+      this.dlgCreate.visible = true;
+    },
+    async doCreateProject() {
+      const name = this.dlgCreate.name.trim();
+      if (!name) { ElMessage.warning('请输入项目名称'); return; }
+      try {
+        await api('POST', '/api/projects', { name, mode: this.dlgCreate.mode });
+        this.dlgCreate.visible = false;
+        await this.loadProjects();
+        this.selectProject(name);
+        ElMessage.success(`项目创建成功（备份模式：${this.dlgCreate.mode === 'overwrite' ? '覆盖' : '追加'}，创建后不可修改）`);
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async delProject(name) {
+      try {
+        await ElMessageBox.confirm(`确定删除项目「${name}」吗？其 save_proj 下的数据目录将一并删除。`, '删除项目', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' });
+      } catch (e) { return; }
+      try {
+        await api('DELETE', '/api/projects/' + encodeURIComponent(name));
+        ElMessage.success('项目已删除');
+        this.loadProjects();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+
+    /* ---------- 配置保存 ---------- */
+    async saveCloudCfg(cloud, patch) {
+      if (!this.selectedName) return;
+      try {
+        await api('PATCH', '/api/projects/' + encodeURIComponent(this.selectedName) + '/config', {
+          cloud,
+          cloud_patch: patch,
+        });
+        await this.loadProject();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    fmtInterval(v) {
+      // 统一显示为 时:分:秒；兼容存量两段格式（05:00 -> 00:05:00）
+      const s = (v || '').trim();
+      if (/^\d{1,3}:\d{2}:\d{2}$/.test(s)) return s;
+      if (/^\d{1,2}:\d{2}$/.test(s)) return '00:' + s.padStart(5, '0');
+      return s || '—';
+    },
+    async saveInterval(cloud) {
+      const rollback = () => {
+        this.intervalDraft[cloud] = this.fmtInterval((this.projectDetail.clouds[cloud] || {}).interval);
+      };
+      const raw = (this.intervalDraft[cloud] || '').trim();
+      // 兼容直接输入 分:秒，自动补齐时位
+      const v = /^\d{1,2}:\d{2}$/.test(raw) ? '00:' + raw.padStart(5, '0') : raw;
+      if (!/^\d{1,3}:\d{2}:\d{2}$/.test(v)) {
+        ElMessage.warning('间隔格式应为 时:分:秒，如 00:05:00；10 秒即 00:00:10');
+        rollback();
+        return;
+      }
+      const [hh, mm, ss] = v.split(':').map(Number);
+      const sec = hh * 3600 + mm * 60 + ss;
+      if (mm > 59 || ss > 59 || sec > 86400) {
+        ElMessage.warning('分/秒不能超过 59，间隔最大 24:00:00');
+        rollback();
+        return;
+      }
+      if (sec < 10) {
+        ElMessage.warning('间隔至少 10 秒（00:00:10）');
+        rollback();
+        return;
+      }
+      await this.saveCloudCfg(cloud, { interval: v });
+      this.intervalDraft[cloud] = v;
+      ElMessage.success('定时间隔已保存：' + v);
+    },
+
+    /* ---------- 调度任务 ---------- */
+    schedState(cloud) {
+      const key = this.selectedName + '::' + cloud;
+      return this.schedStates[key] || (this.cfg && this.cfg.run_state) || 'stopped';
+    },
+    async startSchedule(cloud) {
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/schedule/${cloud}/start`);
+        ElMessage.success('调度任务已启动（关闭网页不影响运行）');
+        this.poll();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async stopSchedule(cloud) {
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/schedule/${cloud}/stop`);
+        ElMessage.success('调度任务已停止');
+        this.poll();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async onEnabledChange(cloud, v) {
+      await this.saveCloudCfg(cloud, { enabled: v });
+      if (!v) ElMessage.info('定时备份已关闭，运行中的任务已停止');
+    },
+
+    /* ---------- 立即备份 ---------- */
+    jobFor(cloud) {
+      return this.jobs[this.selectedName + '::' + cloud] || null;
+    },
+    async backupNow(cloud) {
+      const mode = ((this.projectDetail && this.projectDetail.clouds[cloud]) || {}).mode || 'overwrite';
+      const tip = mode === 'overwrite'
+        ? `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：网盘备份目标目录内的同名文件/文件夹会先删除、再上传最新内容。确认开始同步？`
+        : `即将以【追加模式】同步到${this.cloudNames[cloud]}：本次内容将以「名称_时间戳」形式追加保留。确认开始同步？`;
+      try {
+        await ElMessageBox.confirm(tip, '立即备份', { confirmButtonText: '开始备份', cancelButtonText: '取消', type: 'warning' });
+      } catch (_) { return; }
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/backup`, { cloud });
+        ElMessage.info('备份任务已提交');
+        this.poll();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+
+    /* ---------- Cookie ---------- */
+    hasCredential(cloud) {
+      const list = (this.cookies[cloud] && this.cookies[cloud].list) || [];
+      const cfg = this.projectDetail && this.projectDetail.clouds[cloud];
+      if (cfg && cfg.credential_alias && list.find((c) => c.alias === cfg.credential_alias)) return true;
+      return !!(this.cookies[cloud] && this.cookies[cloud].current);
+    },
+    async loadCookies(cloud) {
+      try {
+        const j = await api('GET', `/api/cloud/${cloud}/cookies`);
+        this.cookies[cloud] = j;
+      } catch (e) { this.cookies[cloud] = null; }
+    },
+    async loadAccount(cloud) {
+      this.accountError[cloud] = null;
+      if (!this.hasCredential(cloud)) { this.accounts[cloud] = null; return; }
+      try {
+        const j = await api('GET', `/api/cloud/${cloud}/account`);
+        this.accounts[cloud] = j.account;
+      } catch (e) {
+        this.accounts[cloud] = null;
+        if (e.code === 'CREDENTIAL_EXPIRED') this.accountError[cloud] = 'Cookie 已失效，请在 Cookie 管理中更新';
+      }
+    },
+    openCookieManager(cloud) {
+      this.dlgCookieMgr.cloud = cloud;
+      this.dlgCookieMgr.visible = true;
+      this.cmReload();
+    },
+    async cmReload() {
+      const cloud = this.dlgCookieMgr.cloud;
+      try {
+        const j = await api('GET', `/api/cloud/${cloud}/cookies`);
+        this.dlgCookieMgr.list = j.cookies;
+        this.dlgCookieMgr.current = j.current;
+        this.cookies[cloud] = j;
+        this.loadAccount(cloud);
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async cmSelect(rec) {
+      try {
+        await api('POST', `/api/cloud/${this.dlgCookieMgr.cloud}/cookies/${encodeURIComponent(rec.alias)}/select`);
+        ElMessage.success(`已选用「${rec.alias}」`);
+        this.cmReload();
+        this.loadProject();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async cmCheck(rec) {
+      this.dlgCookieMgr.checking = rec.alias;
+      try {
+        const j = await api('POST', `/api/cloud/${this.dlgCookieMgr.cloud}/cookies/${encodeURIComponent(rec.alias)}/check`);
+        if (j.ok) {
+          const a = j.account;
+          ElMessage.success(`Cookie 有效${a && a.total ? `（容量 ${fmtBytes(a.used)} / ${fmtBytes(a.total)}）` : ''}`);
+        } else {
+          ElNotification({ title: 'Cookie 检测失败', message: j.message, type: 'error', duration: 6000 });
+        }
+      } catch (e) {
+        ElNotification({ title: 'Cookie 检测失败', message: e.message, type: 'error', duration: 6000 });
+      } finally { this.dlgCookieMgr.checking = null; }
+    },
+    async cmDelete(rec) {
+      try {
+        await ElMessageBox.confirm(`确定删除 Cookie「${rec.alias}」吗？${rec.is_current ? '该记录当前为选用状态，相关调度任务将停止。' : ''}`, '删除 Cookie', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' });
+      } catch (e) { return; }
+      try {
+        await api('DELETE', `/api/cloud/${this.dlgCookieMgr.cloud}/cookies/${encodeURIComponent(rec.alias)}`);
+        ElMessage.success('Cookie 已删除');
+        this.cmReload();
+        this.loadProject();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    cmAdd() {
+      const d = this.dlgCookieEditor;
+      d.cloud = this.dlgCookieMgr.cloud;
+      d.editing = null;
+      d.alias = '';
+      d.raw = '';
+      d.visible = true;
+    },
+    cmEdit(rec) {
+      const d = this.dlgCookieEditor;
+      d.cloud = this.dlgCookieMgr.cloud;
+      d.editing = rec.alias;
+      d.alias = rec.alias;
+      d.raw = rec.raw;
+      d.visible = true;
+    },
+    async saveCookie() {
+      const d = this.dlgCookieEditor;
+      if (!d.alias.trim()) { ElMessage.warning('请输入 Cookie 别名'); return; }
+      if (!d.raw.trim()) { ElMessage.warning('请粘贴完整 Cookie 字符串'); return; }
+      d.saving = true;
+      try {
+        if (d.editing) {
+          await api('PUT', `/api/cloud/${d.cloud}/cookies/${encodeURIComponent(d.editing)}`, { alias: d.alias.trim(), raw: d.raw.trim() });
+        } else {
+          await api('POST', `/api/cloud/${d.cloud}/cookies`, { alias: d.alias.trim(), raw: d.raw.trim() });
+        }
+        ElMessage.success('Cookie 已保存');
+        d.visible = false;
+        this.cmReload();
+        this.loadAccount(d.cloud);
+      } catch (e) { ElMessage.error(e.message); } finally { d.saving = false; }
+    },
+
+    /* ---------- 本地资源管理器 ---------- */
+    async openExplorer() {
+      const d = this.dlgExplorer;
+      d.visible = true;
+      d.selected = null;
+      d.keyword = '';
+      d.searching = false;
+      if (!d.drives.length) {
+        try {
+          const j = await api('GET', '/api/local/drives');
+          d.drives = j.drives;
+          d.userDirs = j.user_dirs;
+        } catch (e) { ElMessage.error(e.message); }
+      }
+      if (!d.path) this.expHome();
+      else this.expList(d.path);
+    },
+    expHome() {
+      const d = this.dlgExplorer;
+      d.path = null;
+      d.entries = [];
+      d.selected = null;
+      d.searching = false;
+    },
+    async expList(path) {
+      const d = this.dlgExplorer;
+      d.loading = true;
+      try {
+        const j = await api('GET', '/api/local/list?path=' + encodeURIComponent(path));
+        d.path = j.path;
+        d.entries = j.entries;
+        d.selected = null;
+        d.searching = false;
+        d.keyword = '';
+      } catch (e) { ElMessage.error(e.message); } finally { d.loading = false; }
+    },
+    expOpen(entry) {
+      if (entry.is_dir) this.expList(entry.path);
+      else this.dlgExplorer.selected = entry;
+    },
+    expCrumbSegments() {
+      const p = this.dlgExplorer.path;
+      if (!p) return [];
+      const segs = [{ label: p.slice(0, 3), path: p.slice(0, 3) }];
+      const rest = p.slice(3);
+      if (rest) {
+        const parts = rest.split('\\').filter(Boolean);
+        let acc = p.slice(0, 3);
+        for (const part of parts) {
+          acc = acc.endsWith('\\') ? acc + part : acc + '\\' + part;
+          segs.push({ label: part, path: acc });
+        }
+      }
+      return segs;
+    },
+    expUp() {
+      const d = this.dlgExplorer;
+      if (!d.path) return;
+      const parent = d.path.slice(0, 3) === d.path ? null : d.path.replace(/\\[^\\]+\\?$/, '');
+      if (!parent || parent.length < 3) this.expHome();
+      else this.expList(parent);
+    },
+    async expMkdir() {
+      const d = this.dlgExplorer;
+      if (!d.path) { ElMessage.warning('请先进入一个目录'); return; }
+      try {
+        const { value } = await ElMessageBox.prompt('输入新文件夹名称', '新建文件夹', { inputValue: '新建文件夹', confirmButtonText: '创建', cancelButtonText: '取消' });
+        if (!value) return;
+        await api('POST', '/api/local/mkdir', { parent: d.path, name: value.trim() });
+        ElMessage.success('文件夹已创建');
+        this.expList(d.path);
+      } catch (e) { if (e !== 'cancel' && e.message) ElMessage.error(e.message); }
+    },
+    async expDelete() {
+      const d = this.dlgExplorer;
+      if (!d.selected) { ElMessage.warning('请先选中文件或文件夹'); return; }
+      try {
+        await ElMessageBox.confirm(`确定删除「${d.selected.name}」吗？此操作不可恢复。`, '删除', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' });
+      } catch (e) { return; }
+      try {
+        await api('POST', '/api/local/delete', { path: d.selected.path });
+        ElMessage.success('已删除');
+        this.expList(d.path);
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async expSearch() {
+      const d = this.dlgExplorer;
+      const kw = d.keyword.trim();
+      if (!kw) { d.searching = false; if (d.path) this.expList(d.path); return; }
+      if (!d.path) { ElMessage.warning('请先进入一个目录再搜索'); return; }
+      d.loading = true;
+      try {
+        const j = await api('GET', `/api/local/search?root=${encodeURIComponent(d.path)}&keyword=${encodeURIComponent(kw)}`);
+        d.entries = j.entries;
+        d.selected = null;
+        d.searching = true;
+      } catch (e) { ElMessage.error(e.message); } finally { d.loading = false; }
+    },
+    async expConfirm() {
+      const d = this.dlgExplorer;
+      if (!d.selected) { ElMessage.warning('请先选中一个文件或文件夹'); return; }
+      const patch = { sync_path: d.selected.path, is_file: !d.selected.is_dir };
+      try {
+        try {
+          await api('PATCH', '/api/projects/' + encodeURIComponent(this.selectedName) + '/config', patch);
+        } catch (e) {
+          if (e.code !== 'STAMP_CONFLICT') throw e;
+          try {
+            await ElMessageBox.confirm(
+              e.message + '\n是否将其改名为 .GameSaveCloudDisk_replaced_时间戳，并创建一致性时间戳文件夹？',
+              '检测到命名冲突', { confirmButtonText: '改名并继续', cancelButtonText: '取消', type: 'warning' }
+            );
+          } catch (_) { return; }
+          await api('PATCH', '/api/projects/' + encodeURIComponent(this.selectedName) + '/config', { ...patch, rename_conflict: true });
+        }
+        ElMessage.success('同步目录已设置，一致性时间戳文件夹已就绪');
+        d.visible = false;
+        this.loadProject();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+
+    /* ---------- 网盘目录浏览器 ---------- */
+    async loadCaps(cloud) {
+      if (this.caps[cloud]) return;
+      try {
+        const j = await api('GET', `/api/cloud/${cloud}/capabilities`);
+        this.caps[cloud] = j.capabilities;
+      } catch (e) { this.caps[cloud] = { search: 'none' }; }
+    },
+    async openCloudBrowser(cloud) {
+      await this.loadCaps(cloud);
+      const d = this.dlgCloud;
+      d.cloud = cloud;
+      d.stack = [{ id: '', name: '网盘根目录' }];
+      d.keyword = '';
+      d.visible = true;
+      this.cloudLoad();
+    },
+    async cloudLoad() {
+      const d = this.dlgCloud;
+      d.loading = true;
+      try {
+        const top = d.stack[d.stack.length - 1];
+        const kw = d.keyword.trim();
+        const capSearch = this.caps[d.cloud] && this.caps[d.cloud].search;
+        let nodes;
+        if (kw && capSearch === 'server') {
+          nodes = (await api('GET', `/api/cloud/${d.cloud}/search?dir=${encodeURIComponent(top.id)}&keyword=${encodeURIComponent(kw)}`)).nodes;
+        } else {
+          nodes = (await api('GET', `/api/cloud/${d.cloud}/nodes?dir=${encodeURIComponent(top.id)}`)).nodes;
+          if (kw && capSearch === 'client') nodes = nodes.filter((n) => n.name.toLowerCase().includes(kw.toLowerCase()));
+        }
+        // 过滤一致性时间戳隐藏文件夹，避免被选为备份目标
+        d.nodes = nodes.filter((n) => n.name !== '.GameSaveCloudDisk');
+      } catch (e) {
+        ElMessage.error(e.message);
+        if (e.code === 'NEED_CREDENTIAL') d.visible = false;
+      } finally { d.loading = false; }
+    },
+    cloudOpen(node) {
+      const d = this.dlgCloud;
+      if (node.is_dir) {
+        d.stack.push({ id: node.id, name: node.name });
+        d.keyword = '';
+        this.cloudLoad();
+      }
+    },
+    cloudUp() {
+      const d = this.dlgCloud;
+      if (d.stack.length > 1) {
+        d.stack.pop();
+        d.keyword = '';
+        this.cloudLoad();
+      }
+    },
+    async cloudMkdir() {
+      const d = this.dlgCloud;
+      const top = d.stack[d.stack.length - 1];
+      try {
+        const { value } = await ElMessageBox.prompt('在当前网盘目录下新建文件夹', '新建文件夹', { inputValue: '新建文件夹', confirmButtonText: '创建', cancelButtonText: '取消' });
+        if (!value) return;
+        await api('POST', `/api/cloud/${d.cloud}/mkdir`, { parent: top.id, name: value.trim() });
+        ElMessage.success('文件夹已创建');
+        this.cloudLoad();
+      } catch (e) { if (e !== 'cancel' && e.message) ElMessage.error(e.message); }
+    },
+    async cloudChoose() {
+      const d = this.dlgCloud;
+      const top = d.stack[d.stack.length - 1];
+      // 显示路径统一为 /段1/段2 形式（跨网盘目录同步依赖该格式）
+      const label = d.stack.length > 1
+        ? '/' + d.stack.slice(1).map((s) => s.name).join('/')
+        : '网盘根目录';
+      await this.saveCloudCfg(d.cloud, { target_dir: top.id, target_dir_label: label });
+      ElMessage.success(`备份目标已设置：${label}`);
+      d.visible = false;
+    },
+    /* ---------- 同步到其他网盘 ---------- */
+    async syncTargetToOther(cloud) {
+      const label = (this.cfg && this.cfg.target_dir_label) || this.cfg.target_dir || '';
+      const other = cloud === 'baidu' ? '夸克网盘' : '百度网盘';
+      try {
+        await ElMessageBox.confirm(
+          `是否将当前备份目标目录“${label}”同步到${other}？\n在该网盘逐级检查同名文件夹：已存在则复用不做任何改动，缺失则自动新建；完成后${other}页签的备份目标将自动指向该目录。仅同步文件夹结构，不复制存档内容。`,
+          '同步到其他网盘',
+          { confirmButtonText: '开始同步', cancelButtonText: '取消', type: 'info' }
+        );
+      } catch (e) { return; }
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/cloud-sync-target`, { cloud });
+        if (j.already) ElMessage.info(`${other}已存在同名目录，未做任何改动`);
+        else ElMessage.success(`同步完成：${other} 新建 ${j.created.length} 级目录（${j.created.join(' / ')}），备份目标已指向该目录`);
+        this.loadProject();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    /* ---------- 一致性校验 ---------- */
+    async checkConsistency(cloud) {
+      if (!this.selectedName) return;
+      this.consistencyChecking[cloud] = true;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/consistency?cloud=${cloud}`);
+        this.consistency[cloud] = j;
+        if (j.consistent === true) ElMessage.success(`一致性校验通过：${j.local_stamp}`);
+        else if (j.consistent === false) ElMessage.error(`不一致：本地 ${j.local_stamp} / 云端 ${j.cloud_stamp}`);
+      } catch (e) { ElMessage.error(e.message); }
+      finally { this.consistencyChecking[cloud] = false; }
+    },
+    consistencyHint(cloud) {
+      const c = this.consistency[cloud];
+      if (!c) return '';
+      if (c.consistent === true) return `本地与云端时间戳一致（${c.cloud_stamp}）`;
+      if (c.consistent === false) return `本地 ${c.local_stamp || '无'} / 云端 ${c.cloud_stamp || '无'} — ${c.reason}`;
+      return c.reason || '尚未校验';
+    },
+
+    /* ---------- 轮询 ---------- */
+    async poll() {
+      let j;
+      try { j = await api('GET', '/api/backup/tasks'); } catch (e) { return; }
+      const states = {};
+      (j.schedules || []).forEach((s) => { states[s.project + '::' + s.cloud] = s.run_state; });
+      this.schedStates = states;
+      const jobs = {};
+      let changed = false;
+      (j.jobs || []).forEach((job) => {
+        const key = job.project + '::' + job.cloud;
+        jobs[key] = job;
+        if (!this.jobs[key]) changed = true; // 新任务出现
+      });
+      // 任务结束检测：之前运行、现在不在 jobs 中 → 刷新项目（历史/状态）
+      Object.keys(this.jobs).forEach((key) => {
+        if (!jobs[key]) changed = true;
+      });
+      this.jobs = jobs;
+      if (changed && this.selectedName) {
+        this.loadProject();
+        if (this.dlgCookieMgr.visible) this.cmReload();
+      }
+    },
+  },
+  mounted() {
+    this.loadProjects();
+    this.poll();
+    setInterval(() => this.poll(), 2000);
+  },
+  template: '#tpl-root',
+};
+
+const app = createApp(AppRoot);
+console.log('[GSCD] app.js v20261125b 加载：fmtBytes/fmtTime 已注册 globalProperties');
+app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
+for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
+/* 模板中的全局工具函数必须挂到 globalProperties：
+   Vue 3 运行时编译会把非白名单裸标识符编译为 _ctx.xxx（实例属性），
+   不挂载则表格作用域插槽内调用时抛 "xxx is not a function"，导致渲染崩溃 */
+app.config.globalProperties.fmtBytes = fmtBytes;
+app.config.globalProperties.fmtTime = fmtTime;
+/* 渲染错误兜底：记录日志并限频提示，避免静默级联崩溃 */
+let _lastErrKey = '';
+let _lastErrTs = 0;
+app.config.errorHandler = (err, instance, info) => {
+  console.error('[Vue 渲染错误]', info, err);
+  const key = (err && err.message) + '|' + info;
+  const now = Date.now();
+  if (key !== _lastErrKey || now - _lastErrTs > 10000) {
+    _lastErrKey = key;
+    _lastErrTs = now;
+    try { ElMessage.error('页面渲染异常：' + ((err && err.message) || info)); } catch (e) { /* ignore */ }
+  }
+};
+app.mount('#app');

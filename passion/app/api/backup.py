@@ -1,0 +1,91 @@
+"""备份 API：立即备份 / 调度启停 / 任务进度 / 历史。"""
+from fastapi import APIRouter, HTTPException
+
+from ..core import project_store
+from ..core.engine import engine
+from ..core.project_store import ProjectError
+from ..core.registry import get_provider
+from ..core.scheduler import ScheduleError, scheduler
+from ..providers.base import ProviderError
+
+router = APIRouter(tags=["backup"])
+
+
+def _err(e: Exception):
+    code = getattr(e, "code", getattr(e, "code", "API_ERROR"))
+    status = getattr(e, "status", None)
+    if status is None:
+        if code in ("NEED_CREDENTIAL", "CREDENTIAL_EXPIRED"):
+            status = 401
+        elif code == "NOT_FOUND":
+            status = 404
+        else:
+            status = 400
+    raise HTTPException(status_code=status, detail={"code": code, "message": getattr(e, "message", str(e))})
+
+
+@router.post("/projects/{name}/backup")
+def backup_now(name: str, body: dict):
+    try:
+        cloud = body.get("cloud", "")
+        if cloud not in ("baidu", "quark"):
+            raise ProjectError("cloud 参数必须为 baidu 或 quark")
+        job_id = engine.start_backup(name, cloud, source="manual")
+        if job_id is None:
+            raise HTTPException(status_code=409, detail={"code": "BUSY", "message": "该页签已有备份任务进行中"})
+        return {"job_id": job_id}
+    except ProviderError as e:
+        _err(e)
+    except ProjectError as e:
+        _err(e)
+
+
+@router.post("/projects/{name}/schedule/{cloud}/start")
+def schedule_start(name: str, cloud: str):
+    try:
+        return scheduler.start(name, cloud)
+    except ScheduleError as e:
+        _err(e)
+    except ProviderError as e:
+        _err(e)
+    except ProjectError as e:
+        _err(e)
+
+
+@router.post("/projects/{name}/schedule/{cloud}/stop")
+def schedule_stop(name: str, cloud: str):
+    try:
+        project_store.cloud_cfg(name, cloud)
+    except ProjectError as e:
+        _err(e)
+    return scheduler.stop(name, cloud)
+
+
+@router.get("/backup/tasks")
+def tasks():
+    """进行中任务 + 全部项目调度状态（前端 2s 轮询）。"""
+    schedules = []
+    for p in project_store.list_projects():
+        for cloud, cfg in p.get("clouds", {}).items():
+            running = scheduler.is_running(p["name"], cloud)
+            schedules.append(
+                {
+                    "project": p["name"],
+                    "cloud": cloud,
+                    "run_state": "running" if running else "stopped",
+                    "persisted_state": cfg.get("run_state"),
+                    "enabled": cfg.get("enabled"),
+                    "interval": cfg.get("interval"),
+                }
+            )
+    jobs = [j for j in engine.jobs.values() if j["status"] == "running"]
+    return {"jobs": jobs, "schedules": schedules}
+
+
+@router.get("/projects/{name}/backup/history")
+def history(name: str, cloud: str):
+    try:
+        cfg = project_store.cloud_cfg(name, cloud)
+        return {"history": cfg.get("history", [])}
+    except ProjectError as e:
+        _err(e)

@@ -1,0 +1,470 @@
+<!doctype html>
+<html class="dark" lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>游戏存档云备份管理器</title>
+  <link rel="stylesheet" href="/assets/element-plus.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app" v-cloak></div>
+
+  <script type="text/x-template" id="tpl-root">
+  <el-container class="layout">
+    <!-- ============ 左侧项目栏 ============ -->
+    <el-aside width="300px">
+      <div class="brand">
+        <div class="t"><el-icon><Cpu /></el-icon>游戏存档云备份管理器</div>
+        <div class="s">GameSaveCloudDisk · save_proj 项目库</div>
+      </div>
+      <div class="aside-actions">
+        <el-button type="primary" @click="openCreateProject"><el-icon><Plus /></el-icon>&nbsp;新建项目</el-button>
+      </div>
+      <div class="project-list">
+        <div v-for="p in projects" :key="p.name" class="project-item" :class="{ active: p.name === selectedName }" @click="selectProject(p.name)">
+          <el-icon style="color: var(--primary)"><FolderOpened /></el-icon>
+          <div class="pi-main">
+            <div class="pi-name">{{ p.name }}</div>
+            <div class="pi-path">{{ p.sync_path || '未选择同步目录' }}</div>
+          </div>
+          <el-icon class="pi-del" @click.stop="delProject(p.name)"><Delete /></el-icon>
+        </div>
+        <div v-if="!projects.length" style="text-align:center;color:var(--text-faint);padding:30px 10px;font-size:12px;">
+          暂无项目<br>点击上方「新建项目」开始
+        </div>
+      </div>
+      <div class="aside-footer">项目存放于工程 save_proj/ 目录 · {{ projects.length }} 个项目</div>
+    </el-aside>
+
+    <!-- ============ 右侧内容面板 ============ -->
+    <el-main>
+      <template v-if="selectedName && projectDetail">
+        <!-- 同步目录卡 -->
+        <div class="card">
+          <div class="card-title"><el-icon><FolderChecked /></el-icon>同步目录</div>
+          <el-alert v-if="syncMissing" type="error" :closable="false" show-icon style="margin-bottom:12px"
+                    title="同步目录不存在（可能已被移动、重命名或删除）"
+                    description="请重新选择有效的同步目录；在此之前，下方网盘备份功能已全部禁用。" />
+          <div class="row">
+            <el-icon class="sync-icon"><Document /></el-icon>
+            <span class="sync-path">{{ projectDetail.sync_path || '尚未选择同步目录' }}</span>
+            <el-tag v-if="projectDetail.sync_path" size="small" type="info">{{ projectDetail.is_file ? '文件' : '文件夹' }}</el-tag>
+            <div class="flex-sp"></div>
+            <el-button type="primary" plain @click="openExplorer">
+              <el-icon><FolderAdd /></el-icon>&nbsp;{{ projectDetail.sync_path ? '更改同步目录' : '选择同步目录' }}
+            </el-button>
+          </div>
+        </div>
+
+        <!-- 网盘页签（同步目录缺失时内容区整区禁用，仅页签头可切换查看） -->
+        <div class="cloud-zone" :class="{ disabled: syncMissing }">
+        <el-tabs v-model="activeCloud" class="cloud-tabs" @tab-change="loadCookies(activeCloud)">
+          <el-tab-pane v-for="c in ['baidu','quark']" :key="c" :name="c">
+            <template #label>
+              <span class="tab-label"><el-icon><Coin /></el-icon>{{ cloudNames[c] }}</span>
+            </template>
+
+            <template v-if="projectDetail.clouds[c]">
+              <!-- Cookie 凭据 -->
+              <div class="card">
+                <div class="card-title"><el-icon><Key /></el-icon>Cookie 凭据</div>
+                <div class="row">
+                  <span class="lbl">生效 Cookie</span>
+                  <el-select v-model="projectDetail.clouds[c].credential_alias" style="width:240px"
+                             placeholder="未指定（使用默认选用）" clearable
+                             @change="v => saveCloudCfg(c, { credential_alias: v })">
+                    <el-option v-for="ck in (cookies[c] && cookies[c].list || [])" :key="ck.alias" :label="ck.alias" :value="ck.alias">
+                      <span style="float:left">{{ ck.alias }}</span>
+                      <el-tag v-if="ck.is_current" size="small" type="success" style="float:right;margin-left:10px">默认</el-tag>
+                    </el-option>
+                  </el-select>
+                  <el-button @click="openCookieManager(c)"><el-icon><Setting /></el-icon>&nbsp;管理 Cookie</el-button>
+                  <div class="flex-sp"></div>
+                  <span v-if="accounts[c]" class="account-info">
+                    <el-icon style="vertical-align:-2px"><User /></el-icon>
+                    {{ accounts[c].name || '已登录' }} · 已用 {{ fmtBytes(accounts[c].used) }} / {{ fmtBytes(accounts[c].total) }}
+                  </span>
+                  <el-tooltip v-else-if="accountError[c]" :content="accountError[c]" placement="top">
+                    <el-tag type="danger" size="small">凭据失效</el-tag>
+                  </el-tooltip>
+                  <el-tag v-else-if="!hasCredential(c)" type="warning" size="small">未配置 Cookie</el-tag>
+                </div>
+              </div>
+
+              <!-- 备份目标 -->
+              <div class="card">
+                <div class="card-title"><el-icon><Aim /></el-icon>备份目标目录</div>
+                <div class="row">
+                  <el-icon class="sync-icon"><FolderOpened /></el-icon>
+                  <span class="target-path">{{ projectDetail.clouds[c].target_dir_label || projectDetail.clouds[c].target_dir || '尚未选择网盘目录' }}</span>
+                  <div class="flex-sp"></div>
+                  <el-button plain @click="syncTargetToOther(c)" :disabled="!projectDetail.clouds[c].target_dir">
+                    <el-icon><CopyDocument /></el-icon>&nbsp;同步到其他网盘
+                  </el-button>
+                  <el-button type="primary" plain @click="openCloudBrowser(c)">
+                    <el-icon><Compass /></el-icon>&nbsp;浏览网盘并选择
+                  </el-button>
+                </div>
+                <div class="row" style="align-items:center">
+                  <span class="lbl">一致性</span>
+                  <template v-if="consistency[c]">
+                    <el-tag v-if="consistency[c].consistent === true" type="success" size="small">一致 {{ consistency[c].local_stamp }}</el-tag>
+                    <el-tag v-else-if="consistency[c].consistent === false" type="danger" size="small">不一致</el-tag>
+                    <el-tag v-else type="info" size="small">无法校验</el-tag>
+                    <span class="dlg-footer-hint" style="margin-left:8px">{{ consistencyHint(c) }}</span>
+                  </template>
+                  <span v-else class="dlg-footer-hint">时间戳校验可确认云端与本地内容一致</span>
+                  <div class="flex-sp"></div>
+                  <el-button size="small" :loading="consistencyChecking[c]" @click="checkConsistency(c)">
+                    <el-icon><Search /></el-icon>&nbsp;检查一致性
+                  </el-button>
+                </div>
+              </div>
+
+              <!-- 定时备份（调度任务） -->
+              <div class="card">
+                <div class="card-title"><el-icon><Timer /></el-icon>定时备份 · 调度任务</div>
+                <div class="row">
+                  <el-switch v-model="projectDetail.clouds[c].enabled" active-text="定时备份启用"
+                             @change="v => onEnabledChange(c, v)" />
+                  <el-button v-if="schedState(c) !== 'running'" type="primary" :disabled="!projectDetail.clouds[c].enabled"
+                             @click="startSchedule(c)">
+                    <el-icon><VideoPlay /></el-icon>&nbsp;启动任务
+                  </el-button>
+                  <el-button v-else type="danger" @click="stopSchedule(c)">
+                    <el-icon><VideoPause /></el-icon>&nbsp;停止任务
+                  </el-button>
+                  <el-tag :type="schedState(c) === 'running' ? 'success' : 'info'" effect="dark" round>
+                    <span v-if="schedState(c) === 'running'" class="dot"></span>{{ schedState(c) === 'running' ? '运行中' : '已停止' }}
+                  </el-tag>
+                  <span class="next-run">
+                    间隔 {{ fmtInterval(projectDetail.clouds[c].interval) }} · 上次备份 {{ projectDetail.clouds[c].last_backup_at || '—' }}
+                    <template v-if="projectDetail.clouds[c].last_backup_status">（{{ projectDetail.clouds[c].last_backup_status }}）</template>
+                  </span>
+                </div>
+              </div>
+
+              <!-- 备份设置 -->
+              <div class="card">
+                <div class="card-title"><el-icon><Operation /></el-icon>备份设置</div>
+                <div class="row">
+                  <span class="lbl">备份模式</span>
+                  <el-radio-group :model-value="projectDetail.clouds[c].mode" disabled>
+                    <el-radio-button value="overwrite">覆盖模式</el-radio-button>
+                    <el-radio-button value="append">追加模式</el-radio-button>
+                  </el-radio-group>
+                  <span class="dlg-footer-hint">备份模式在新建项目时选定，创建后不可修改。覆盖模式：删除网盘同名项后上传最新内容；追加模式：以 名称_时间戳 保留历史版本</span>
+                </div>
+                <div class="row">
+                  <span class="lbl">定时间隔</span>
+                  <el-input v-model="intervalDraft[c]" style="width:200px" placeholder="00:05:00"
+                            @change="saveInterval(c)">
+                    <template #append>时:分:秒</template>
+                  </el-input>
+                  <span class="dlg-footer-hint">两次自动备份的间隔（10 秒即 00:00:10），修改后立即生效</span>
+                </div>
+                <div class="row">
+                  <span class="lbl">立即执行</span>
+                  <el-button type="primary" @click="backupNow(c)" :disabled="!!jobFor(c)">
+                    <el-icon><UploadFilled /></el-icon>&nbsp;立即备份
+                  </el-button>
+                  <span v-if="jobFor(c)" class="progress-inline">
+                    <el-progress :percentage="jobFor(c).progress" style="width:220px" />
+                    <span>{{ jobFor(c).current_file || '上传中…' }}</span>
+                  </span>
+                  <span v-if="jobFor(c)" class="dlg-footer-hint">{{ jobFor(c).done_files }}/{{ jobFor(c).total_files }} 文件</span>
+                </div>
+              </div>
+
+              <!-- 备份历史 -->
+              <div class="card">
+                <div class="card-title"><el-icon><List /></el-icon>备份历史</div>
+                <el-table :data="projectDetail.clouds[c].history || []" size="small" empty-text="暂无备份记录">
+                  <el-table-column prop="time" label="时间" width="170" />
+                  <el-table-column prop="source" label="来源" width="76" />
+                  <el-table-column prop="mode" label="模式" width="76" />
+                  <el-table-column prop="result" label="结果" width="96">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="row.result === '成功' ? 'success' : row.result === '失败' ? 'danger' : 'warning'">{{ row.result }}</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="files" label="文件" width="70" />
+                  <el-table-column prop="duration_s" label="耗时(s)" width="80" />
+                  <el-table-column prop="message" label="详情" min-width="200" show-overflow-tooltip />
+                </el-table>
+              </div>
+            </template>
+          </el-tab-pane>
+        </el-tabs>
+          <div v-if="syncMissing" class="cloud-disabled-overlay">
+            <el-icon><WarningFilled /></el-icon>
+            <div>同步目录不存在 · 网盘备份功能已禁用</div>
+            <div class="sub">请先在上方重新选择有效的同步目录</div>
+          </div>
+        </div>
+      </template>
+
+      <div v-else class="empty-state">
+        <el-icon><Folder /></el-icon>
+        <div>在左侧创建并选中一个项目开始使用</div>
+        <div style="margin-top:6px;font-size:12px">每个项目对应 save_proj/ 下的一个子文件夹，绑定一个本地同步目录与各网盘备份配置</div>
+      </div>
+    </el-main>
+
+    <!-- ============ 新建项目对话框 ============ -->
+    <el-dialog v-model="dlgCreate.visible" title="新建项目" width="560px">
+      <div>
+        <!-- 分组一：基本信息 -->
+        <div class="dlg-group">
+          <div class="dlg-group-title"><el-icon><Document /></el-icon>基本信息</div>
+          <div class="dlg-group-desc">项目名称将作为 save_proj/ 下的唯一文件夹名，创建后不可修改</div>
+          <el-input v-model="dlgCreate.name" placeholder="输入唯一的项目名称，如：艾尔登法环存档" @keyup.enter="doCreateProject" />
+          <div class="dlg-field-hint">名称必须唯一，不允许包含 \ / : * ? " &lt; &gt; | 字符</div>
+        </div>
+        <!-- 分组二：备份模式 -->
+        <div class="dlg-group">
+          <div class="dlg-group-title">
+            <el-icon><Operation /></el-icon>备份模式
+            <el-tag size="small" type="warning" effect="plain">创建后不可修改</el-tag>
+          </div>
+          <el-radio-group v-model="dlgCreate.mode" class="mode-group">
+            <div class="mode-option" :class="{ active: dlgCreate.mode === 'overwrite' }" @click="dlgCreate.mode = 'overwrite'">
+              <el-radio value="overwrite">
+                <div class="mode-text">
+                  <div class="mode-name">覆盖模式</div>
+                  <div class="mode-desc">每次备份用本地最新内容覆盖网盘上的同名备份；网盘始终只保留最新版本，旧的同名文件会被替换（仅限备份目标目录内）</div>
+                </div>
+              </el-radio>
+            </div>
+            <div class="mode-option" :class="{ active: dlgCreate.mode === 'append' }" @click="dlgCreate.mode = 'append'">
+              <el-radio value="append">
+                <div class="mode-text">
+                  <div class="mode-name">追加模式</div>
+                  <div class="mode-desc">每次备份在网盘上新建带毫秒时间戳的独立文件夹（名称_YYYYMMDD_HHMMSS_mmm），保留全部历史版本，不改动网盘已有文件</div>
+                </div>
+              </el-radio>
+            </div>
+          </el-radio-group>
+          <div class="dlg-field-hint">选定后将在项目的两个网盘页签同时生效，且在备份设置中锁定为只读，不可切换</div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="dlgCreate.visible = false">取消</el-button>
+        <el-button type="primary" @click="doCreateProject">确认创建</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 本地资源管理器对话框 ============ -->
+    <el-dialog v-model="dlgExplorer.visible" title="选择同步目录（文件或文件夹）" width="920px" top="6vh">
+      <div class="dlg-toolbar">
+        <el-button size="small" :disabled="!dlgExplorer.path" @click="expUp"><el-icon><Back /></el-icon></el-button>
+        <el-button size="small" @click="dlgExplorer.path && expList(dlgExplorer.path)"><el-icon><Refresh /></el-icon></el-button>
+        <el-button size="small" type="primary" plain :disabled="!dlgExplorer.path" @click="expMkdir"><el-icon><FolderAdd /></el-icon>&nbsp;新建文件夹</el-button>
+        <el-button size="small" type="danger" plain :disabled="!dlgExplorer.selected" @click="expDelete"><el-icon><Delete /></el-icon>&nbsp;删除</el-button>
+        <div class="flex-sp"></div>
+        <el-input v-model="dlgExplorer.keyword" size="small" style="width:220px" placeholder="搜索当前目录（含子目录）"
+                  clearable @keyup.enter="expSearch" @clear="expSearch">
+          <template #append><el-button @click="expSearch"><el-icon><Search /></el-icon></el-button></template>
+        </el-input>
+      </div>
+      <div class="exp-body">
+        <div class="exp-side">
+          <div class="side-group-title">此电脑</div>
+          <div v-for="dv in dlgExplorer.drives" :key="dv.letter" class="side-item"
+               :class="{ active: dlgExplorer.path === dv.path }" @click="expList(dv.path)" :title="dv.path">
+            <el-icon class="drive"><Monitor /></el-icon>
+            <span>{{ dv.label ? dv.label + ' (' + dv.letter + ')' : dv.letter }}</span>
+            <span style="color:var(--text-faint);font-size:10px;margin-left:auto">{{ dv.type }}</span>
+          </div>
+          <div class="side-group-title" style="margin-top:10px">用户目录</div>
+          <div v-for="ud in dlgExplorer.userDirs" :key="ud.path" class="side-item"
+               :class="{ active: dlgExplorer.path === ud.path }" @click="expList(ud.path)" :title="ud.path">
+            <el-icon><HomeFilled /></el-icon>
+            <span>{{ ud.name }}</span>
+          </div>
+        </div>
+        <div class="exp-main">
+          <div class="breadcrumb">
+            <template v-if="!dlgExplorer.path"><span class="crumb-seg current">此电脑</span></template>
+            <template v-else-if="dlgExplorer.searching">
+              <span class="crumb-seg current">「{{ dlgExplorer.keyword }}」的搜索结果（{{ dlgExplorer.entries.length }}）</span>
+              <el-button link type="primary" size="small" style="margin-left:auto" @click="expList(dlgExplorer.path)">返回目录</el-button>
+            </template>
+            <template v-else>
+              <span class="crumb-seg" @click="expHome">此电脑</span>
+              <template v-for="(seg, i) in expCrumbSegments()" :key="seg.path">
+                <span class="crumb-sep">›</span>
+                <span class="crumb-seg" :class="{ current: i === expCrumbSegments().length - 1 }" @click="expList(seg.path)">{{ seg.label }}</span>
+              </template>
+            </template>
+          </div>
+          <el-table :data="expFiltered" size="small" class="exp-table" v-loading="dlgExplorer.loading"
+                    highlight-current-row height="352" :empty-text="dlgExplorer.keyword && !dlgExplorer.searching ? '无匹配项' : '此文件夹为空'"
+                    @current-change="dlgExplorer.selected = $event"
+                    @row-dblclick="expOpen">
+            <el-table-column label="名称" min-width="240">
+              <template #default="{ row }">
+                <div class="file-name-cell">
+                  <el-icon :class="{ 'is-file': !row.is_dir }"><Folder v-if="row.is_dir" /><Document v-else /></el-icon>
+                  <span>{{ row.name }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" width="90">
+              <template #default="{ row }">{{ row.is_dir ? '文件夹' : '文件' }}</template>
+            </el-table-column>
+            <el-table-column label="大小" width="110">
+              <template #default="{ row }">{{ row.is_dir ? '—' : fmtBytes(row.size) }}</template>
+            </el-table-column>
+            <el-table-column label="修改时间" width="150">
+              <template #default="{ row }">{{ fmtTime(row.mtime) }}</template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </div>
+      <template #footer>
+        <span class="dlg-footer-hint" style="float:left;line-height:32px">
+          {{ dlgExplorer.selected ? '已选中：' + dlgExplorer.selected.path : '未选中（单击选择，双击文件夹进入）' }}
+        </span>
+        <el-button @click="dlgExplorer.visible = false">取消</el-button>
+        <el-button type="primary" :disabled="!dlgExplorer.selected" @click="expConfirm">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 网盘目录浏览器对话框 ============ -->
+    <el-dialog v-model="dlgCloud.visible" :title="'浏览 ' + (dlgCloud.cloud ? cloudNames[dlgCloud.cloud] : '') + ' · 选择备份目标文件夹'" width="820px" top="6vh">
+      <div class="dlg-toolbar">
+        <el-button size="small" :disabled="dlgCloud.stack.length <= 1" @click="cloudUp"><el-icon><Back /></el-icon></el-button>
+        <el-button size="small" @click="cloudLoad"><el-icon><Refresh /></el-icon></el-button>
+        <el-button size="small" type="primary" plain @click="cloudMkdir"><el-icon><FolderAdd /></el-icon>&nbsp;新建文件夹</el-button>
+        <div class="flex-sp"></div>
+        <el-input v-model="dlgCloud.keyword" size="small" style="width:220px" placeholder="搜索当前目录" clearable @keyup.enter="cloudLoad" @clear="cloudLoad">
+          <template #append><el-button @click="cloudLoad"><el-icon><Search /></el-icon></el-button></template>
+        </el-input>
+      </div>
+      <div class="breadcrumb">
+        <template v-for="(seg, i) in dlgCloud.stack" :key="i">
+          <span v-if="i" class="crumb-sep">›</span>
+          <span class="crumb-seg" :class="{ current: i === dlgCloud.stack.length - 1 }" @click="dlgCloud.stack.length = i + 1; cloudLoad()">{{ seg.name }}</span>
+        </template>
+      </div>
+      <el-table :data="dlgCloud.nodes" size="small" v-loading="dlgCloud.loading" height="380" empty-text="此文件夹为空"
+                @row-dblclick="row => cloudOpen(row)">
+        <el-table-column label="名称" min-width="280">
+          <template #default="{ row }">
+            <div class="file-name-cell">
+              <el-icon :class="{ 'is-file': !row.is_dir }"><Folder v-if="row.is_dir" /><Document v-else /></el-icon>
+              <span>{{ row.name }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="90">
+          <template #default="{ row }">{{ row.is_dir ? '文件夹' : '文件' }}</template>
+        </el-table-column>
+        <el-table-column label="大小" width="110">
+          <template #default="{ row }">{{ row.is_dir ? '—' : fmtBytes(row.size) }}</template>
+        </el-table-column>
+        <el-table-column label="修改时间" width="150">
+          <template #default="{ row }">{{ fmtTime(row.mtime) }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <span class="dlg-footer-hint" style="float:left;line-height:32px">
+          当前目录：{{ dlgCloud.stack[dlgCloud.stack.length - 1].name }}（双击文件夹进入，也可新建文件夹）
+        </span>
+        <el-button @click="dlgCloud.visible = false">取消</el-button>
+        <el-button type="primary" @click="cloudChoose">选择此文件夹为备份目标</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ Cookie 管理对话框 ============ -->
+    <el-dialog v-model="dlgCookieMgr.visible" :title="'Cookie 管理 · ' + (dlgCookieMgr.cloud ? cloudNames[dlgCookieMgr.cloud] : '')" width="760px">
+      <div class="dlg-toolbar">
+        <el-button type="primary" size="small" @click="cmAdd"><el-icon><Plus /></el-icon>&nbsp;新增 Cookie</el-button>
+        <div class="flex-sp"></div>
+        <span class="dlg-footer-hint">
+          粘贴自网页版 F12 的完整 Cookie；「选用」决定各项目未单独指定时默认使用的凭据
+        </span>
+      </div>
+      <el-table :data="dlgCookieMgr.list" size="small" empty-text="暂无 Cookie 记录，点击「新增 Cookie」添加">
+        <el-table-column prop="alias" label="别名" min-width="140" />
+        <el-table-column label="关键字段" min-width="220">
+          <template #default="{ row }">
+            <div class="cookie-preview">
+              <span v-for="(v, k) in (row.key_fields || {})" :key="k" style="margin-right:10px">{{ k }}={{ v }}</span>
+              <el-tag v-if="(row.missing_required || []).length" size="small" type="danger">缺 {{ (row.missing_required || []).join('/') }}</el-tag>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag v-if="row.is_current" size="small" type="success">选用中</el-tag>
+            <el-tag v-else size="small" type="info">未选用</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="updated_at" label="更新时间" width="160" />
+        <el-table-column label="操作" width="210" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" :disabled="row.is_current" @click="cmSelect(row)">选用</el-button>
+            <el-button link type="primary" size="small" :loading="dlgCookieMgr.checking === row.alias" @click="cmCheck(row)">检测</el-button>
+            <el-button link size="small" @click="cmEdit(row)">编辑</el-button>
+            <el-button link type="danger" size="small" @click="cmDelete(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="dlgCookieMgr.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ Cookie 编辑对话框（新增/编辑共用） ============ -->
+    <el-dialog v-model="dlgCookieEditor.visible" :title="(dlgCookieEditor.editing ? '编辑' : '新增') + ' Cookie · ' + (dlgCookieEditor.cloud ? cloudNames[dlgCookieEditor.cloud] : '')" width="680px">
+      <div style="padding:2px">
+        <div style="margin-bottom:14px">
+          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">Cookie 别名（同网盘内唯一）</div>
+          <el-input v-model="dlgCookieEditor.alias" placeholder="如：主账号 / 小号" />
+        </div>
+        <div style="margin-bottom:14px">
+          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">
+            完整 Cookie 字符串（浏览器登录网页版 → F12 → Network 任选请求 → 复制请求头 Cookie）
+          </div>
+          <el-input v-model="dlgCookieEditor.raw" type="textarea" :rows="6" class="cookie-editor-raw"
+                    placeholder="BDUSS=xxx; STOKEN=xxx    或    __pus=xxx; __puus=xxx; __kp=xxx; ..." />
+        </div>
+        <div>
+          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">自动解析的关键字段（实时）</div>
+          <el-alert v-if="dlgCookieEditor.raw && editorMissing.length" type="warning" :closable="false" show-icon
+                    :title="'缺少必需字段：' + editorMissing.join('、')" style="margin-bottom:10px" />
+          <el-alert v-else-if="dlgCookieEditor.raw && !editorFields.length" type="info" :closable="false" show-icon
+                    title="未能解析出任何字段，请检查粘贴内容" style="margin-bottom:10px" />
+          <el-table :data="editorFields" size="small" class="field-table" height="200" empty-text="在上方粘贴 Cookie 后自动解析">
+            <el-table-column prop="name" label="字段名" width="180" />
+            <el-table-column label="值（掩码）" min-width="200">
+              <template #default="{ row }"><span class="cookie-preview">{{ row.masked }}</span></template>
+            </el-table-column>
+            <el-table-column label="说明" width="120">
+              <template #default="{ row }">
+                <el-tag v-if="row.kind === '必需'" size="small" type="danger">必需</el-tag>
+                <el-tag v-else-if="row.kind === '可选'" size="small" type="info">可选</el-tag>
+                <el-tag v-else size="small" type="info" plain>其他</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="dlgCookieEditor.visible = false">取消</el-button>
+        <el-button type="primary" :loading="dlgCookieEditor.saving" @click="saveCookie">保存</el-button>
+      </template>
+    </el-dialog>
+  </el-container>
+  </script>
+
+  <script src="/assets/vue.global.prod.js"></script>
+  <script src="/assets/element-plus.full.min.js"></script>
+  <script src="/assets/element-icons.js"></script>
+  <script src="/assets/element-locale-zh-cn.min.js"></script>
+  <script src="/app.js?v=20261125b"></script>
+</body>
+</html>

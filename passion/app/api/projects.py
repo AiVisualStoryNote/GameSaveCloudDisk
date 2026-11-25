@@ -1,0 +1,235 @@
+"""项目 CRUD 与配置更新 API（含跨网盘目录同步、一致性检查）。"""
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from ..core import project_store
+from ..core.project_store import ProjectError
+from ..core.registry import get_provider
+from ..core.scheduler import scheduler
+from ..providers.base import ProviderError
+
+router = APIRouter(tags=["projects"])
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    mode: str = "overwrite"  # 备份模式在创建时选定，之后不可修改
+
+
+class CloudPatch(BaseModel):
+    enabled: bool | None = None
+    credential_alias: str | None = None
+    target_dir: str | None = None
+    target_dir_label: str | None = None  # Pydantic 未声明的字段会被静默丢弃，必须显式声明
+    mode: str | None = None
+    interval: str | None = None
+
+
+class ConfigPatch(BaseModel):
+    sync_path: str | None = None
+    is_file: bool | None = None
+    rename_conflict: bool = False  # 时间戳文件夹同名冲突时，用户确认改名后重试
+    cloud: str | None = None
+    cloud_patch: CloudPatch | None = None
+
+
+class CloudSyncTarget(BaseModel):
+    cloud: str  # 源页签（把该页签的备份目标目录同步到另一个网盘）
+
+
+def http_err(e: Exception):
+    raise HTTPException(
+        status_code=getattr(e, "status", 400),
+        detail={"code": getattr(e, "code", "PROJECT_ERROR"), "message": getattr(e, "message", str(e))},
+    )
+
+
+def _provider_err(e: ProviderError):
+    raise HTTPException(
+        status_code=502,
+        detail={"code": getattr(e, "code", "API_ERROR"), "message": getattr(e, "message", str(e))},
+    )
+
+
+@router.get("/projects")
+def list_projects():
+    return {"projects": project_store.list_projects()}
+
+
+@router.post("/projects")
+def create_project(body: ProjectCreate):
+    try:
+        return {"project": project_store.create(body.name, body.mode)}
+    except ProjectError as e:
+        http_err(e)
+
+
+@router.delete("/projects/{name}")
+def delete_project(name: str):
+    try:
+        scheduler.stop_for_project(name)
+        project_store.delete(name)
+        return {"ok": True}
+    except ProjectError as e:
+        http_err(e)
+
+
+@router.get("/projects/{name}")
+def get_project(name: str):
+    try:
+        return {"project": project_store.load(name)}
+    except ProjectError as e:
+        http_err(e)
+
+
+@router.patch("/projects/{name}/config")
+def patch_config(name: str, body: ConfigPatch):
+    try:
+        if body.sync_path is not None:
+            # 冲突检测：同步目录下 .GameSaveCloudDisk 被文件占用 → 409，待前端确认改名后重试
+            project_store.set_sync_path(name, body.sync_path, bool(body.is_file), body.rename_conflict)
+            result = {"project": project_store.load(name)}
+        else:
+            data = project_store.load(name)
+            if body.is_file is not None:
+                data["is_file"] = body.is_file
+            project_store.save(name, data)
+            result = {"project": project_store.load(name)}
+        if body.cloud and body.cloud_patch:
+            patch = {k: v for k, v in body.cloud_patch.model_dump().items() if v is not None}
+            if "mode" in patch:
+                raise ProjectError("备份模式在新建项目时选定，不可修改", code="MODE_LOCKED")
+            cfg = project_store.update_cloud_cfg(name, body.cloud, patch)
+            # 关闭定时开关 → 联动停止调度任务
+            if patch.get("enabled") is False:
+                scheduler.on_enabled_changed(name, body.cloud, False)
+            result["cloud_cfg"] = cfg
+        return result
+    except ProjectError as e:
+        http_err(e)
+
+
+@router.post("/projects/{name}/cloud-sync-target")
+def cloud_sync_target(name: str, body: CloudSyncTarget):
+    """把当前页签的备份目标目录结构同步到另一个网盘：
+
+    按显示路径逐级检查，已存在同名文件夹则复用（不做任何改动），缺失则自动新建；
+    完成后自动把另一网盘页签的备份目标设置为该目录。
+    """
+    try:
+        data = project_store.load(name)
+        src = data["clouds"].get(body.cloud)
+        if not src:
+            raise ProjectError(f"未知网盘 {body.cloud}")
+        other = "quark" if body.cloud == "baidu" else "baidu"
+        src_label = (src.get("target_dir_label") or "").strip()
+        if not src_label and body.cloud == "baidu" and src.get("target_dir"):
+            src_label = src["target_dir"]  # 百度路径可直接作为显示路径回退
+        if not src_label:
+            raise ProjectError("当前页签备份目标缺少显示名称，请先重新浏览选择一次备份目标目录")
+        if src_label == "网盘根目录":
+            raise ProjectError("备份目标为网盘根目录，无法同步目录结构")
+
+        other_cfg = data["clouds"][other]
+        if other_cfg.get("target_dir_label") == src_label and other_cfg.get("target_dir"):
+            return {
+                "cloud": other,
+                "target_dir": other_cfg["target_dir"],
+                "target_dir_label": src_label,
+                "created": [],
+                "already": True,
+            }
+        try:
+            provider = get_provider(other, other_cfg.get("credential_alias"))
+            handle, created = _ensure_remote_path(provider, src_label)
+        except ProviderError as e:
+            _provider_err(e)
+        cfg = project_store.update_cloud_cfg(
+            name, other, {"target_dir": handle, "target_dir_label": src_label}
+        )
+        return {
+            "cloud": other,
+            "target_dir": handle,
+            "target_dir_label": src_label,
+            "created": created,
+            "already": False,
+            "cloud_cfg": cfg,
+        }
+    except ProjectError as e:
+        http_err(e)
+
+
+def _ensure_remote_path(provider, path: str):
+    """在网盘上按路径逐级确保目录存在（同名复用、缺失新建）。返回 (handle, created 段列表)。"""
+    parts = [p for p in path.split("/") if p]
+    cur = "/" if provider.cloud == "baidu" else "0"
+    created = []
+    for part in parts:
+        found = None
+        for n in provider.list_dir(cur):
+            if n["name"] == part and n["is_dir"]:
+                found = n["id"]
+                break
+        if found is None:
+            created.append(part)
+            cur = provider.mkdir(cur, part)
+        else:
+            cur = found
+    return cur, created
+
+
+@router.get("/projects/{name}/consistency")
+def consistency(name: str, cloud: str):
+    """校验本地与云端一致性时间戳（TST_ 文件名相同即一致）。"""
+    try:
+        data = project_store.load(name)
+        cfg = data["clouds"].get(cloud)
+        if not cfg:
+            raise ProjectError(f"未知网盘 {cloud}")
+        out = {
+            "cloud": cloud,
+            "local_stamp": None,
+            "cloud_stamp": None,
+            "consistent": None,
+            "reason": "",
+        }
+        sp = data.get("sync_path")
+        if not sp or data.get("is_file") or not Path(sp).is_dir():
+            out["reason"] = "同步目录不存在或为单个文件，无法校验时间戳"
+            return out
+        out["local_stamp"] = project_store.local_stamp(sp)
+        td = cfg.get("target_dir")
+        if td is None:
+            out["reason"] = "尚未设置该网盘的备份目标目录"
+            return out
+        try:
+            provider = get_provider(cloud, cfg.get("credential_alias"))
+            stamp_handle = None
+            for n in provider.list_dir(td):
+                if n["name"] == project_store.STAMP_DIR_NAME and n["is_dir"]:
+                    stamp_handle = n["id"]
+                    break
+            if stamp_handle is None:
+                out["reason"] = "云端备份目标内无时间戳记录（尚未用当前版本备份过）"
+                return out
+            names = [
+                n["name"]
+                for n in provider.list_dir(stamp_handle)
+                if n["name"].startswith(project_store.STAMP_FILE_PREFIX)
+            ]
+            out["cloud_stamp"] = max(names) if names else None
+            if not out["cloud_stamp"]:
+                out["reason"] = "云端时间戳文件夹为空"
+            elif out["local_stamp"] is None:
+                out["reason"] = "本地无时间戳记录"
+            else:
+                out["consistent"] = out["local_stamp"] == out["cloud_stamp"]
+                if not out["consistent"]:
+                    out["reason"] = "本地与云端时间戳不一致"
+        except ProviderError as e:
+            _provider_err(e)
+        return out
+    except ProjectError as e:
+        http_err(e)

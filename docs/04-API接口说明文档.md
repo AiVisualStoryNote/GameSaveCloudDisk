@@ -1,0 +1,461 @@
+# API 接口说明文档 — GameSaveCloudDisk
+
+> 版本：v1.1 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+>
+> v1.1 变更：新增跨网盘目录同步（1.6）、一致性时间戳校验（1.7，含 TST 机制说明）、本地路径存在性检查（2.6）；创建项目支持选定备份模式且创建后锁定（1.2/1.5）；History 条目与任务对象新增 `stamp` 字段。
+>
+> Swagger 在线调试：服务启动后访问 `http://127.0.0.1:8765/docs`
+
+---
+
+## 0. 启动与通用约定
+
+### 0.1 启动方式
+
+```
+# 工作目录：d:\workspaceComfyui\GameSaveCloudDisk
+python\python.exe passion\run.py
+```
+
+- 监听 `http://127.0.0.1:8765`，启动后自动打开浏览器进入 Web UI；
+- Swagger：`http://127.0.0.1:8765/docs`；
+- 启动时执行 `scheduler.boot_restore()`：自动恢复上次运行中（run_state=running）的调度任务；开关已关闭或凭据缺失的任务置为停止并在控制台提示。
+
+### 0.2 通用约定
+
+| 项 | 说明 |
+|----|------|
+| Base URL | `http://127.0.0.1:8765/api` |
+| 内容类型 | 请求/响应均为 JSON（`PUT /cookies/{alias}` 等表单类接口除外） |
+| cloud 参数 | 路径中的 `{cloud}` 取值 `baidu` 或 `quark`；非法值返回 400 |
+| 凭据隔离 | 每个网盘独立 Cookie 库；项目页签可用 `credential_alias` 覆盖该网盘"当前选用"的 Cookie |
+| 目录标识 handle | 前端不感知差异：百度传网盘绝对路径（如 `/游戏存档`），夸克传 fid（根目录传 `0` 或空串） |
+
+### 0.3 错误响应结构
+
+两类形态并存：
+
+1. **API 层 HTTPException**（大部分接口）：`HTTP <状态码>` + `{"detail": {"code": "<错误码>", "message": "<面向用户的中文提示>"}}`
+2. **全局异常处理器**（ProviderError / ProjectError 直接冒泡时）：`HTTP <状态码>` + `{"code": "...", "message": "..."}`
+
+状态码映射：
+
+| 状态码 | 触发条件 | 错误码示例 |
+|--------|---------|-----------|
+| 400 | 参数非法 / 业务规则不满足 | `PROJECT_ERROR`、`CREDENTIAL_ERROR`、`EXPLORER_ERROR`、`BAD_REQUEST`、`MODE_LOCKED`（修改备份模式） |
+| 401 | Cookie 缺失或失效 | `NEED_CREDENTIAL`、`CREDENTIAL_EXPIRED` |
+| 404 | 项目 / Cookie / 目录不存在 | `NOT_FOUND` |
+| 409 | 该页签已有备份任务进行中；同步目录下 `.GameSaveCloudDisk` 被同名文件占用 | `BUSY`、`STAMP_CONFLICT` |
+| 502 | 网盘接口调用失败 | `API_ERROR` |
+
+---
+
+## 1. 项目管理（api/projects.py）
+
+### 1.1 `GET /api/projects` — 项目列表
+
+响应：
+
+```json
+{"projects": [ <Project对象>, ... ]}
+```
+
+**save_proj 目录布局与注册表**（用户数据统一根目录，整体被 .gitignore 忽略）：
+
+```
+save_proj/
+├── registry.json            # 项目注册表：项目列表只列出登记在册的文件夹（create 登记 / delete 移除；缺失时启动自愈收编已有项目目录）
+├── <项目名>/project.json    # 各项目记录
+├── data/                    # 运行时敏感数据（自 passion/data 迁入，启动时自动迁移旧布局）
+│   ├── secret.key           # Fernet 密钥
+│   ├── credentials.bin      # Cookie 密文
+│   └── logs/
+└── Cookie备份/              # 用户手动备份的 Cookie 文档
+```
+
+Project 对象结构（存于 `save_proj/<项目名>/project.json`）：
+
+```json
+{
+  "name": "备份自测",
+  "created_at": "2026-11-25 00:30:12",
+  "sync_path": "D:\\Saves\\MySaveDir",     // 本地同步目录/文件，未选择时为 null
+  "is_file": false,                         // true 表示 sync_path 是单个文件
+  "clouds": {
+    "baidu": {
+      "enabled": false,                     // 定时备份开关
+      "credential_alias": "主账号",          // 项目级 Cookie 覆盖；null=用网盘当前选用
+      "target_dir": "/游戏存档/_备份测试",    // 百度：网盘绝对路径；未选择时 null
+      "target_dir_label": "/游戏存档/_备份测试",
+      "mode": "overwrite",                  // overwrite 覆盖 | append 追加
+      "interval": "00:05:00",               // 时:分:秒（兼容旧 MM:SS 存量值），最小 10 秒
+      "run_state": "stopped",               // running | stopped（调度状态机持久化）
+      "run_started_at": null,
+      "last_backup_at": "2026-11-25 01:12:30",
+      "last_backup_status": "成功",
+      "history": [ <History条目>, ... ]      // 最近 20 条，新的在前
+    },
+    "quark": { ...同结构，target_dir 为 fid，target_dir_label 为显示路径... }
+  }
+}
+```
+
+History 条目（实测结构）：
+
+```json
+{
+  "time": "2026-11-25 01:12:30",
+  "source": "手动",            // 手动 | 定时
+  "mode": "覆盖",              // 覆盖 | 追加
+  "result": "成功",            // 成功 | 部分成功 | 失败
+  "message": "备份完成：3 个文件",
+  "duration_s": 70.8,
+  "files": 3,
+  "stamp": "TST_20261125_093223_711"   // 本次备份写入的一致性时间戳文件名；时间戳凭证缺失时为 null
+}
+```
+
+### 1.2 `POST /api/projects` — 创建项目
+
+请求体：`{"name": "我的存档", "mode": "overwrite"}`
+
+- 名称规则：非空、≤64 字符、不含 `\ / : * ? " < > |`、不可为 `.`/`..`、全库唯一（重名返回 400）；
+- `mode`（可选，默认 `overwrite`）：备份模式在**创建时选定**，取值 `overwrite`（覆盖）/ `append`（追加），选定后写入两个网盘页签并在备份设置中锁定为只读，**创建后不可修改**（见 1.5，修改返回 400 `MODE_LOCKED`）；
+- 项目以 `save_proj/<名称>/` 目录形式存在，**创建后不可改名**。
+
+响应：`{"project": <Project对象>}`
+
+### 1.3 `DELETE /api/projects/{name}` — 删除项目
+
+- 删除前自动停止该项目全部页签的调度任务；
+- 仅删除 `save_proj` 一级子目录（安全兜底），**不影响网盘文件**。
+
+响应：`{"ok": true}`
+
+### 1.4 `GET /api/projects/{name}` — 项目详情
+
+响应：`{"project": <Project对象>}`；不存在返回 404。
+
+### 1.5 `PATCH /api/projects/{name}/config` — 更新配置
+
+请求体（所有字段可选，按需携带）：
+
+```json
+{
+  "sync_path": "D:\\Saves\\MySaveDir",   // 更新本地同步路径
+  "is_file": false,                       // sync_path 是否为单文件
+  "rename_conflict": false,               // .GameSaveCloudDisk 冲突时用户已确认改名（见下方说明）
+  "cloud": "quark",                       // 携带时必须同时携带 cloud_patch
+  "cloud_patch": {
+    "enabled": true,                      // 关闭(false)时联动停止该页签调度任务
+    "credential_alias": "备用账号",        // 项目级 Cookie 覆盖
+    "target_dir": "deb2d324b89e4d5eb7c59ad6ddfdc4ef",
+    "target_dir_label": "/游戏存档/_备份测试",
+    "interval": "00:10:00"                // 时:分:秒 格式（兼容 MM:SS 输入），最小 10 秒
+  }
+}
+```
+
+- **备份模式锁定**：`cloud_patch.mode` 已移除可写支持——携带 `mode` 一律返回 400 `MODE_LOCKED`（"备份模式在新建项目时选定，不可修改"），前端备份设置中的模式单选框同样锁定为只读；
+- **一致性时间戳文件夹**：目录项目的 `sync_path` 更新时自动在同步目录下创建隐藏文件夹 `.GameSaveCloudDisk`（Windows 下 attrib +h）。若该名称被一个**文件**占用：
+  - `rename_conflict=false`（默认）→ 不保存任何变更，返回 409 `STAMP_CONFLICT`（前端弹确认框询问是否改名）；
+  - `rename_conflict=true` → 将占用文件改名为 `.GameSaveCloudDisk_replaced_<时间戳>`，再创建隐藏文件夹；
+  - 若同名路径已是目录则直接复用，不视为冲突。
+
+响应：`{"project": <更新后的Project对象>, "cloud_cfg": <更新后的页签配置>}`（cloud_cfg 仅在携带 cloud+cloud_patch 时返回）
+
+### 1.6 `POST /api/projects/{name}/cloud-sync-target` — 同步目录到其他网盘
+
+把当前页签的备份目标目录**结构**同步到另一个网盘（只同步文件夹层级，不复制任何文件内容）：
+
+- 按显示路径（`target_dir_label`，`/段1/段2` 格式）在另一网盘**逐级检查**：已存在同名文件夹则复用、不做任何改动；缺失则自动新建；
+- 目标是保证每个网盘的备份目标目录层级保持一致；
+- 同步完成后自动把另一网盘页签的 `target_dir`/`target_dir_label` 设置为该目录；
+- 两页签已指向同一显示路径时幂等返回 `already=true`，不做任何操作；
+- 源页签未设置目标目录、或目标为网盘根目录时返回 400；另一网盘凭据缺失/失效时返回 401，调用失败返回 502。
+
+请求体：`{"cloud": "baidu"}`（源页签；目标自动取另一网盘）
+
+响应（实测）：
+
+```json
+{
+  "cloud": "quark",
+  "target_dir": "deb2d324b89e4d5eb7c59ad6ddfdc4ef",
+  "target_dir_label": "/游戏存档/_备份测试",
+  "created": ["游戏存档", "_备份测试"],   // 本次新建的层级的名称；全部复用时为 []
+  "already": false,
+  "cloud_cfg": { ...更新后的另一页签配置... }
+}
+```
+
+### 1.7 `GET /api/projects/{name}/consistency?cloud=baidu` — 一致性时间戳校验
+
+校验本地与云端备份内容是否来自同一次备份（时间戳完全相同才算一致）。
+
+**TST 时间戳机制**（实现于 project_store.py / engine.py）：
+
+1. 目录项目设置同步目录时，自动在其下创建隐藏文件夹 `.GameSaveCloudDisk`；
+2. 每次备份（立即/定时）**开始前**：删除本地 `.GameSaveCloudDisk` 内旧 `TST_*` 文件，新建 `TST_<YYYYMMDD_HHMMSS_mmm>`（文件名即时间戳，无需读取内容）；
+3. 文件上传完成后：把该 TST 文件上传到网盘备份目标目录内的 `.GameSaveCloudDisk` 文件夹（云端无则创建；覆盖模式随目标目录整体删除重建，追加模式清理云端旧 `TST_*`）；
+4. 一致性判定：本地与云端 `.GameSaveCloudDisk` 内字典序最大的 `TST_*` 文件名相同 → 一致。
+
+响应字段：
+
+```json
+{
+  "cloud": "baidu",
+  "local_stamp": "TST_20261125_093223_711",   // 本地最新时间戳文件名，无则 null
+  "cloud_stamp": "TST_20261125_093223_711",   // 云端最新时间戳文件名，无则 null
+  "consistent": true,                          // true 一致 | false 不一致 | null 无法校验
+  "reason": ""                                 // 无法校验或不一致时的中文说明
+}
+```
+
+网盘接口调用失败返回 502；TST 上传失败不中断备份（任务标记部分成功并在 message 中提示"时间戳上传失败，一致性凭证缺失"）。
+
+---
+
+## 2. 本地资源管理器（api/explorer.py）
+
+### 2.1 `GET /api/local/drives` — 盘符与用户目录
+
+响应：
+
+```json
+{
+  "drives": [{"letter": "C:", "label": "系统"}, {"letter": "D:", "label": "数据"}],
+  "user_dirs": [{"name": "桌面", "path": "C:\\Users\\Mic\\Desktop"}, ...]
+}
+```
+
+### 2.2 `GET /api/local/list?path=D:\Saves` — 目录列表
+
+响应：
+
+```json
+{
+  "path": "D:\\Saves",
+  "entries": [
+    {"name": "MySaveDir", "is_dir": true, "size": 0, "mtime": 1764000000.5},
+    {"name": "save.txt", "is_dir": false, "size": 1024, "mtime": 1764000100.0}
+  ]
+}
+```
+
+路径不存在返回 400（`EXPLORER_ERROR`）。
+
+### 2.3 `POST /api/local/mkdir` — 新建文件夹
+
+请求体：`{"parent": "D:\\Saves", "name": "新目录"}` → 响应 `{"path": "D:\\Saves\\新目录"}`
+
+### 2.4 `POST /api/local/delete` — 删除文件/目录
+
+请求体：`{"path": "D:\\Saves\\新目录"}` → 响应 `{"ok": true}`（注意是 POST，不是 DELETE 方法）
+
+### 2.5 `GET /api/local/search?root=D:\Saves&keyword=save` — 递归搜索
+
+响应：`{"entries": [<同 list 条目，含相对路径信息>]}`
+
+### 2.6 `GET /api/local/exists?path=D:\Saves` — 路径存在性检查
+
+用于打开项目时校验同步目录是否仍存在（不存在时前端红色警告并禁用整个网盘区）。
+
+响应：`{"exists": true, "is_dir": true}`；`path` 为空或非法时返回 `{"exists": false, "is_dir": false}`（不报错）。
+
+---
+
+## 3. Cookie 管理库（api/cookies.py，前缀 `/api/cloud/{cloud}`）
+
+### 3.1 `GET /api/cloud/{cloud}/cookies` — Cookie 列表
+
+响应（字段值统一掩码，`raw` 保留原文供编辑对话框回显）：
+
+```json
+{
+  "cookies": [
+    {
+      "alias": "主账号",
+      "raw": "BDUSS=FhIan5QU...; STOKEN=...",
+      "fields_masked": {"BDUSS": "FhIa********（掩码）", "STOKEN": "4c16********"}
+    }
+  ],
+  "current": "主账号"
+}
+```
+
+### 3.2 `POST /api/cloud/{cloud}/cookies` — 添加 Cookie
+
+请求体：`{"alias": "主账号", "raw": "<完整 Cookie 串>"}`
+
+- 自动解析 Cookie 串为字段表（如百度解析出 BDUSS/STOKEN，夸克解析出 `__pus`/`__puus`/`__kp`/`__kps` 等）；
+- 别名全网盘唯一，重复返回 400（`Cookie 别名 xxx 已存在，请更换名称`）；
+- 夸克 Cookie 缺少 `__pus`/`__puus` 字段时，调用接口时报 `NEED_CREDENTIAL`。
+
+响应：`{"ok": true, "current": "主账号"}`（首个添加的自动设为当前选用）
+
+### 3.3 `PUT /api/cloud/{cloud}/cookies/{alias}` — 编辑 Cookie
+
+请求体（均可选）：`{"alias": "新别名", "raw": "<新Cookie串>"}` → 响应 `{"ok": true}`
+
+### 3.4 `DELETE /api/cloud/{cloud}/cookies/{alias}` — 删除 Cookie
+
+联动行为：清除所有引用该 Cookie 的项目页签 `credential_alias`（置回 null=跟随网盘当前选用），并停止相关调度任务。
+
+响应：`{"ok": true}`
+
+### 3.5 `POST /api/cloud/{cloud}/cookies/{alias}/select` — 设为当前选用
+
+响应：`{"ok": true, "current": "别名"}`
+
+### 3.6 `POST /api/cloud/{cloud}/cookies/{alias}/check` — 有效性检测
+
+实际调用低风险接口（账号信息）验证。**无论成功失败都返回 200**，以 `ok` 区分：
+
+```json
+// 成功
+{"ok": true, "account": {"name": "昵称", "total": 2097152000, "used": 104857600, "cloud": "quark"}}
+// 失败
+{"ok": false, "code": "CREDENTIAL_EXPIRED", "message": "夸克网盘凭据失效（code=32003）：..."}
+```
+
+### 3.7 `GET /api/cloud/{cloud}/account` — 当前选用 Cookie 的账号信息
+
+响应：`{"account": {"name": ..., "total": <字节>, "used": <字节>, "cloud": "..."}}`
+
+凭据缺失/失效返回 401。
+
+---
+
+## 4. 网盘浏览（api/cloud.py，前缀 `/api/cloud/{cloud}`）
+
+### 4.1 `GET /api/cloud/{cloud}/nodes?dir=` — 目录列表
+
+`dir`：目录 handle（百度=绝对路径、夸克=fid；根目录传空串或 `0`）。服务端自动分页拉全。
+
+响应：
+
+```json
+{
+  "dir": "/游戏存档",
+  "nodes": [
+    {"id": "/游戏存档/_备份测试", "name": "_备份测试", "is_dir": true, "size": 0, "mtime": 1764010000},
+    {"id": "/游戏存档/save.zip", "name": "save.zip", "is_dir": false, "size": 5242880, "mtime": 1764010200}
+  ]
+}
+```
+
+- `id` 即该节点的 handle（子目录浏览/选作备份目标时直接回传）；
+- 夸克目录判断以 `dir` 布尔字段为准（接口 `file_type` 实测返回数字，不作为依据）。
+
+### 4.2 `POST /api/cloud/{cloud}/mkdir` — 新建网盘文件夹
+
+请求体：`{"parent": "<父目录handle>", "name": "新文件夹"}` → 响应 `{"id": "<新目录handle>"}`
+
+夸克同名冲突时视为已存在，返回现有目录 fid。
+
+### 4.3 `GET /api/cloud/{cloud}/search?dir=&keyword=` — 目录内搜索
+
+- 夸克走服务端搜索接口；百度为客户端过滤（能力矩阵 `capabilities.search`）。
+
+响应：`{"nodes": [<同 nodes 条目>]}`
+
+### 4.4 `GET /api/cloud/{cloud}/capabilities` — 能力矩阵
+
+响应：`{"cloud": "quark", "capabilities": {"search": "server", "download": true, "capacity": true}, "cloud_name": "夸克网盘"}`
+
+---
+
+## 5. 备份与调度（api/backup.py）
+
+### 5.1 `POST /api/projects/{name}/backup` — 立即备份
+
+请求体：`{"cloud": "baidu"}`（必填，取值 baidu/quark）
+
+前置条件（不满足返回 400）：项目已选同步目录、该页签已选备份目标文件夹。页签忙时返回 409 `BUSY`。
+
+响应：`{"job_id": "job_1764010000_1"}`
+
+### 5.2 `POST /api/projects/{name}/schedule/{cloud}/start` — 启动定时调度
+
+前置条件（不满足返回 400）：
+
+1. 该页签定时开关已开启（`enabled=true`）；
+2. 已选备份目标文件夹；
+3. 项目已选同步目录；
+4. 该页签存在可用 Cookie（项目级 alias 或网盘当前选用，仅检查存在性）。
+
+响应：`{"run_state": "running", "message": "调度任务已启动"}`；已在运行中时幂等返回 `{"run_state": "running", "message": "任务已在运行中"}`。
+
+调度行为：启动后**立即执行首轮备份**，随后按 `interval`（时:分:秒，最小 10 秒）循环；运行状态持久化到 project.json（关网页不停，关终端/进程才停）。
+
+### 5.3 `POST /api/projects/{name}/schedule/{cloud}/stop` — 停止定时调度
+
+响应：`{"run_state": "stopped", "message": "调度任务已停止"}`（幂等，未运行也返回同样结构）
+
+### 5.4 `GET /api/backup/tasks` — 任务与调度状态（前端 2s 轮询）
+
+响应（实测结构）：
+
+```json
+{
+  "jobs": [
+    {
+      "job_id": "job_1764010000_1",
+      "project": "备份自测",
+      "cloud": "quark",
+      "mode": "append",
+      "source": "manual",          // manual | scheduled
+      "status": "running",         // running | success | partial | failed（仅返回 running 中的任务）
+      "message": "",
+      "started_at": "2026-11-25 01:00:00",
+      "finished_at": null,
+      "duration_s": null,
+      "total_files": 3,
+      "done_files": 1,
+      "total_bytes": 31457280,
+      "done_bytes": 10485760,
+      "current_file": "nested/deep/big.bin",
+      "logs": ["[01:00:01] 开始备份（追加模式）...", "..."],   // 最近 200 条
+      "stamp": null,               // 备份成功后为本次写入的 TST 文件名（如 TST_20261125_093223_711）
+      "progress": 33
+    }
+  ],
+  "schedules": [
+    {
+      "project": "备份自测",
+      "cloud": "baidu",
+      "run_state": "running",        // running | stopped（内存态，权威）
+      "persisted_state": "running",  // project.json 持久化值
+      "enabled": true,
+      "interval": "05:00"
+    }
+  ]
+}
+```
+
+`jobs` 只含进行中任务；`schedules` 覆盖全部项目的全部页签。
+
+### 5.5 `GET /api/projects/{name}/backup/history?cloud=baidu` — 备份历史
+
+响应：`{"history": [<History条目，最近20条，新的在前>]}`，条目结构见 1.1 节。
+
+---
+
+## 6. 与需求条目的对应关系
+
+| 需求 | 对应接口 |
+|------|---------|
+| 项目唯一命名、不可改名 | 1.2 创建校验；未提供改名接口 |
+| 自研本地资源管理器 | 2.1-2.6 |
+| 网盘页签目录浏览/备份目标选择 | 4.1-4.2（前端过滤 `.GameSaveCloudDisk`，不可选作备份目标） |
+| Cookie 管理（别名唯一/解析掩码/选用） | 3.1-3.7 |
+| 覆盖 \| 追加模式（新建时选定，之后锁定不可修改） | 1.2 `mode`；1.5 修改返回 400 `MODE_LOCKED` |
+| 备份目标目录同步到其他网盘（同名复用/缺失新建，只建目录不复制内容） | 1.6 cloud-sync-target |
+| 云端与本地一致性校验（时间戳相同才算一致） | 1.7 consistency + TST 机制 |
+| 同步目录冲突检测（`.GameSaveCloudDisk` 被文件占用，提示改名） | 1.5 `rename_conflict` / 409 `STAMP_CONFLICT` |
+| 时:分:秒 间隔默认 00:05:00（最小 10 秒） | 1.5 `interval`；5.2 调度按其循环（兼容旧 MM:SS 存量值） |
+| 立即备份（前端二次确认弹窗 + 进度展示） | 5.1 |
+| 定时状态机（关网页不停/开关联动停止/持久化自恢复） | 5.2-5.4 + 0.1 boot_restore |
+| 同步目录不存在红色警告并禁用网盘区 | 2.6 + 前端 checkSyncPath |
+| 严禁误删网盘已有文件 | 引擎层约束：仅删除备份目标目录内的同名项与 `.GameSaveCloudDisk`，不暴露任何网盘删除 API |

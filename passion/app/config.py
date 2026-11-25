@@ -1,0 +1,51 @@
+"""全局配置与目录约定。"""
+import shutil
+from pathlib import Path
+
+# 目录层级：app/config.py -> parents[1]=passion -> parents[2]=工程根目录
+ROOT_DIR = Path(__file__).resolve().parents[2]
+PASSION_DIR = ROOT_DIR / "passion"
+# 用户数据统一根目录：项目记录 / Cookie 凭据 / 密钥 / 日志全部收纳于此，
+# 随 save_proj/ 整体被 .gitignore 忽略，发布/Git 上传不会带出用户数据
+SAVE_PROJ_DIR = ROOT_DIR / "save_proj"
+DATA_DIR = SAVE_PROJ_DIR / "data"
+LOGS_DIR = DATA_DIR / "logs"
+WEB_DIR = PASSION_DIR / "web"
+
+SECRET_KEY_PATH = DATA_DIR / "secret.key"
+CREDENTIALS_PATH = DATA_DIR / "credentials.bin"
+
+HOST = "127.0.0.1"
+PORT = 8765
+
+CLOUD_IDS = ("baidu", "quark")
+CLOUD_NAMES = {"baidu": "百度网盘", "quark": "夸克网盘"}
+
+# 支持的备份模式
+MODES = ("overwrite", "append")
+
+
+def ensure_dirs() -> None:
+    """启动初始化：save_proj 与 data 目录不存在则创建；并迁移旧版数据。"""
+    for d in (SAVE_PROJ_DIR, DATA_DIR, LOGS_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+    _migrate_legacy_data()
+
+
+def _migrate_legacy_data() -> None:
+    """旧布局 passion/data（密钥/Cookie/日志）整体迁入 save_proj/data（幂等）。"""
+    legacy = PASSION_DIR / "data"
+    if not legacy.exists():
+        return
+    moved = False
+    for item in list(legacy.iterdir()):
+        target = DATA_DIR / item.name
+        if target.exists():
+            continue  # 新位置已有同名内容：跳过，绝不覆盖
+        shutil.move(str(item), str(target))
+        moved = True
+    if moved:
+        try:
+            legacy.rmdir()  # 全部迁走后移除旧目录
+        except OSError:
+            pass  # 非空（有同名冲突）则保留，由用户手动处理
