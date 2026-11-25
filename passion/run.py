@@ -1,4 +1,5 @@
 """入口：启动 uvicorn 并自动打开浏览器。"""
+import logging
 import sys
 import threading
 import time
@@ -13,6 +14,28 @@ if str(PASSION_DIR) not in sys.path:
 from app import config  # noqa: E402
 
 
+class _QuietAccessFilter(logging.Filter):
+    """静音终端里无信息量的 access 日志。
+
+    屏蔽对象：页面与静态资源（304/200 都是浏览器缓存协商的正常表现）、
+    前端任务轮询心跳 /api/backup/tasks（页面打开期间持续探测，非定时任务）。
+    保留：/api/* 业务请求、POST 上传、错误状态码，便于排查问题。
+    """
+
+    QUIET_MARKS = (
+        '"GET / HTTP/',          # 页面本体
+        '"GET /assets/',         # vendored 静态资源
+        '"GET /style.css',
+        '"GET /app.js',
+        '"GET /favicon.ico',
+        '"GET /api/backup/tasks',  # 前端轮询心跳
+    )
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not any(mark in msg for mark in self.QUIET_MARKS)
+
+
 def _open_browser():
     time.sleep(1.5)
     try:
@@ -23,6 +46,8 @@ def _open_browser():
 
 if __name__ == "__main__":
     config.ensure_dirs()
+    # uvicorn.run 的 dictConfig 只重设 handlers/level，不清已有 filters
+    logging.getLogger("uvicorn.access").addFilter(_QuietAccessFilter())
     threading.Thread(target=_open_browser, daemon=True).start()
     import uvicorn
 

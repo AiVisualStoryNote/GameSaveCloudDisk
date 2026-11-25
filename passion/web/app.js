@@ -637,33 +637,37 @@ const AppRoot = {
 
     /* ---------- 轮询 ---------- */
     async poll() {
-      let j;
-      try { j = await api('GET', '/api/backup/tasks'); } catch (e) { return; }
-      const states = {};
-      (j.schedules || []).forEach((s) => { states[s.project + '::' + s.cloud] = s.run_state; });
-      this.schedStates = states;
-      const jobs = {};
-      let changed = false;
-      (j.jobs || []).forEach((job) => {
-        const key = job.project + '::' + job.cloud;
-        jobs[key] = job;
-        if (!this.jobs[key]) changed = true; // 新任务出现
-      });
-      // 任务结束检测：之前运行、现在不在 jobs 中 → 刷新项目（历史/状态）
-      Object.keys(this.jobs).forEach((key) => {
-        if (!jobs[key]) changed = true;
-      });
-      this.jobs = jobs;
-      if (changed && this.selectedName) {
-        this.loadProject();
-        if (this.dlgCookieMgr.visible) this.cmReload();
+      let j = null;
+      try { j = await api('GET', '/api/backup/tasks'); } catch (e) { /* 服务未就绪或已断开 */ }
+      if (j) {
+        const states = {};
+        (j.schedules || []).forEach((s) => { states[s.project + '::' + s.cloud] = s.run_state; });
+        this.schedStates = states;
+        const jobs = {};
+        let changed = false;
+        (j.jobs || []).forEach((job) => {
+          const key = job.project + '::' + job.cloud;
+          jobs[key] = job;
+          if (!this.jobs[key]) changed = true; // 新任务出现
+        });
+        // 任务结束检测：之前运行、现在不在 jobs 中 → 刷新项目（历史/状态）
+        Object.keys(this.jobs).forEach((key) => {
+          if (!jobs[key]) changed = true;
+        });
+        this.jobs = jobs;
+        if (changed && this.selectedName) {
+          this.loadProject();
+          if (this.dlgCookieMgr.visible) this.cmReload();
+        }
       }
+      // 自适应轮询：有任务运行时保持 1.5s 高频更新进度，空闲时降为 5s 减少无谓请求
+      const busy = j && (j.jobs || []).length > 0;
+      setTimeout(() => this.poll(), busy ? 1500 : 5000);
     },
   },
   mounted() {
     this.loadProjects();
     this.poll();
-    setInterval(() => this.poll(), 2000);
     api('GET', '/api/version').then((j) => { this.appVersion = j.version; }).catch(() => {});
     // 首次运行：无使用标记时自动弹出"支持开发者"对话框，关闭后写入标记不再弹
     api('GET', '/api/app/first-run').then((j) => {

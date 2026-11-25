@@ -1,0 +1,19 @@
+{
+  "version": "1.2.1",
+  "date": "2026-11-25",
+  "title": "启动体验优化：单一浏览器标签 + 终端日志静音",
+  "summary": "修复发布包双击 EXE 后浏览器打开两个标签页的问题；终端不再打印 304/静态资源/任务轮询等无信息量日志；前端任务轮询自适应降频（空闲 5s/忙碌 1.5s）。",
+  "changes": [
+    { "type": "fix", "desc": "启动链双开浏览器：一键启动点.bat 与 run.py 各开一个标签 → 删除 bat 内延迟打开块，浏览器打开统一收敛到 run.py 单一入口" },
+    { "type": "fix", "desc": "终端日志噪音：新增 uvicorn access 静音过滤器（run.py），屏蔽页面/静态资源 304 与前端轮询心跳 /api/backup/tasks；保留业务 API、上传与错误日志" },
+    { "type": "fix", "desc": "前端 poll 轮询重构为自适应：有任务 1.5s 高频刷新进度，空闲 5s 降低请求量；断连后不再停止自愈轮询（原 catch 直接 return 会中断定时器）" },
+    { "type": "test", "desc": "日志验证：触发页面/静态资源/轮询/业务 API 混合请求，终端仅打印业务 API；node --check 通过；发布包重打（40MB 级）" }
+  ],
+  "files": [
+    "一键启动点.bat",
+    "passion/run.py",
+    "passion/web/app.js",
+    "启动游戏存档云备份.exe（无改动）",
+    ".versions/1.2.1.json"
+  ]
+}
