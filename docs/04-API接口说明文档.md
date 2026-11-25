@@ -1,6 +1,8 @@
 # API 接口说明文档 — GameSaveCloudDisk
 
-> 版本：v1.1 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+> 版本：v1.2 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+>
+> v1.2 变更：新增备份历史快照与还原（5.1c/5.1d）；History 条目新增 `snapshot` 字段；save_proj 项目目录新增 `备份历史/` 快照存档。
 >
 > v1.1 变更：新增跨网盘目录同步（1.6）、一致性时间戳校验（1.7，含 TST 机制说明）、本地路径存在性检查（2.6）；创建项目支持选定备份模式且创建后锁定（1.2/1.5）；History 条目与任务对象新增 `stamp` 字段。
 >
@@ -66,6 +68,8 @@ python\python.exe passion\run.py
 save_proj/
 ├── registry.json            # 项目注册表：项目列表只列出登记在册的文件夹（create 登记 / delete 移除；缺失时启动自愈收编已有项目目录）
 ├── <项目名>/project.json    # 各项目记录
+├── <项目名>/备份历史/<YYYYMMDD_HHMMSS>/  # 每次备份的本地快照存档（与备份历史条目 snapshot 字段一一对应，支持一键还原）
+├── <项目名>/file_states.json # 文件状态基线（本地变化检测）
 ├── data/                    # 运行时敏感数据（自 passion/data 迁入，启动时自动迁移旧布局）
 │   ├── secret.key           # Fernet 密钥
 │   ├── credentials.bin      # Cookie 密文
@@ -111,7 +115,8 @@ History 条目（实测结构）：
   "message": "备份完成：3 个文件",
   "duration_s": 70.8,
   "files": 3,
-  "stamp": "TST_20261125_093223_711"   // 本次备份写入的一致性时间戳文件名；时间戳凭证缺失时为 null
+  "stamp": "TST_20261125_093223_711",  // 本次备份写入的一致性时间戳文件名；时间戳凭证缺失时为 null
+  "snapshot": "20261125_162129"        // 本次备份的本地快照目录名（save_proj/<项目名>/备份历史/<snapshot>/）；v1.5.0 前的旧条目无此字段
 }
 ```
 
@@ -390,7 +395,37 @@ History 条目（实测结构）：
 3. 清理本地多余文件（云端没有而本地有的，排除 `.GameSaveCloudDisk`）；
 4. 时间戳对齐：云端最新 `TST_*` 文件名写回本地隐藏文件夹，恢复后一致性检查即为"一致"。
 
-备份历史条目：`source: "恢复"`、`mode: "下载恢复"`。
+备份历史条目：`source: "恢复"`、`mode: "下载恢复"`（同样带 `snapshot` 字段，记录恢复完成时刻的本地快照）。
+
+### 5.1c `GET /api/projects/{name}/snapshot-info?snapshot=20261125_162129` — 备份快照内容预览
+
+查询某次备份的本地快照存档（`save_proj/<项目名>/备份历史/<snapshot>/`）内容统计，还原对话框预览用。
+
+响应：
+
+```json
+{"exists": true, "files": 3, "bytes": 5242924}
+```
+
+- `exists=false` 时 `files/bytes` 为 0（快照目录已被手动清理）；
+- `snapshot` 参数不合法（非 `YYYYMMDD_HHMMSS` 格式）返回 400（防路径穿越）。
+
+### 5.1d `POST /api/projects/{name}/snapshot-restore` — 备份历史快照还原
+
+把某次备份的本地快照覆盖回同步目录（回滚旧存档），**危险操作**：
+
+1. 快照内文件逐个复制覆盖本地同步目录（进度按文件数推进）；
+2. 删除本地多余文件（快照没有而本地有的，排除 `.GameSaveCloudDisk`）；
+3. 一致性时间戳回滚：从备份历史条目取该次备份的 `stamp` 写回本地（删旧 `TST_*`）；找不到记录时生成本地新时间戳兜底；
+4. 完成后后台重建文件状态基线。
+
+请求体：`{"snapshot": "20261125_162129"}`
+
+- 项目忙（任一网盘页签或快照还原任务运行中）返回 409 `BUSY`；快照不存在返回 404；
+- 还原期间禁止发起备份/下载恢复（返回 400），反之亦然；
+- **还原后本地与云端不一致属预期行为**（本地时间戳为旧版本），用户可再点"立即备份"把回滚后的内容覆盖云端。
+
+响应：`{"job_id": "..."}`。任务经 `GET /api/backup/tasks` 轮询时 `cloud: "snapshot"`、`direction: "snapshot"`、`snapshot` 字段为正在还原的快照名。快照还原为项目级操作，不写入网盘页签备份历史。
 
 ### 5.2 `POST /api/projects/{name}/schedule/{cloud}/start` — 启动定时调度
 

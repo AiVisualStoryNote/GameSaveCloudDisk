@@ -212,7 +212,14 @@
                   </el-table-column>
                   <el-table-column prop="files" label="文件" width="70" />
                   <el-table-column prop="duration_s" label="耗时(s)" width="80" />
-                  <el-table-column prop="message" label="详情" min-width="200" show-overflow-tooltip />
+                  <el-table-column prop="message" label="详情" min-width="180" show-overflow-tooltip />
+                  <el-table-column label="操作" width="80">
+                    <template #default="{ row }">
+                      <el-tooltip v-if="row.snapshot" content="把同步目录还原到这次备份的文件状态" placement="top">
+                        <el-button size="small" type="warning" plain @click="openRestoreSnapshot(row)">还原</el-button>
+                      </el-tooltip>
+                    </template>
+                  </el-table-column>
                 </el-table>
               </div>
             </template>
@@ -328,6 +335,44 @@
       </template>
       <template #footer>
         <el-button :disabled="dlgSync.busy" @click="dlgSync.visible = false">{{ dlgSync.busy ? '同步中…' : '取消' }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 备份快照还原对话框（显眼危险提示） ============ -->
+    <el-dialog v-model="dlgRestore.visible" title="还原备份快照" width="620px" align-center>
+      <template v-if="!dlgRestore.busy">
+        <el-alert type="error" :closable="false" show-icon>
+          <template #title>
+            <span style="font-weight:700;font-size:14px;">危险操作！还原将改动当前同步目录，请慎重考虑</span>
+          </template>
+          <div class="restore-warn-list">
+            <div>· 将把「{{ dlgRestore.time }}」这次备份还原到同步目录中，同步目录中的<b class="rw-red">原有文件会被这次备份的文件覆盖</b></div>
+            <div>· 快照中不存在的文件会被<b class="rw-red">直接删除</b>（当前同步目录下的多余文件将丢失）</div>
+            <div>· 这次备份之后的<b class="rw-red">所有未备份的修改将全部丢失，无法找回</b></div>
+            <div>· 还原后本地一致性时间戳回滚为该次备份的版本，与云端不一致属正常现象，可再点"立即备份"覆盖云端</div>
+          </div>
+        </el-alert>
+        <div v-if="dlgRestore.info" class="restore-snap-meta">
+          <span>快照内容：<b>{{ dlgRestore.info.files }}</b> 个文件 · <b>{{ fmtBytes(dlgRestore.info.bytes) }}</b></span>
+          <el-tag size="small" type="info" effect="plain">{{ dlgRestore.label }}</el-tag>
+        </div>
+        <el-alert v-else type="warning" :closable="false" show-icon style="margin-top:10px"
+                  title="快照文件缺失或为空（可能已被手动清理），无法还原" />
+      </template>
+      <template v-else>
+        <div class="sync-progress-box">
+          <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;正在还原备份快照，请稍后…（{{ dlgRestore.label }}）</div>
+          <el-progress :percentage="jobProgress('snapshot').progress" :stroke-width="14" striped striped-flow />
+          <div class="sp-file">{{ jobProgress('snapshot').current_file || '准备中…' }}</div>
+          <div class="sp-sub">{{ jobProgress('snapshot').done_files }}/{{ jobProgress('snapshot').total_files }} 个文件</div>
+        </div>
+      </template>
+      <template #footer>
+        <template v-if="!dlgRestore.busy">
+          <el-button @click="dlgRestore.visible = false">取消</el-button>
+          <el-button type="danger" :disabled="!dlgRestore.info" @click="confirmRestoreSnapshot">确认还原（覆盖同步目录）</el-button>
+        </template>
+        <el-button v-else disabled>还原中…</el-button>
       </template>
     </el-dialog>
 

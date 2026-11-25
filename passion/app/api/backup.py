@@ -57,6 +57,32 @@ def restore_now(name: str, body: dict):
         _err(e)
 
 
+@router.get("/projects/{name}/snapshot-info")
+def snapshot_info(name: str, snapshot: str):
+    """备份快照内容预览：是否存在、文件数、总字节（还原对话框展示用）。"""
+    try:
+        return project_store.snapshot_info(name, snapshot)
+    except ProjectError as e:
+        _err(e)
+
+
+@router.post("/projects/{name}/snapshot-restore")
+def snapshot_restore(name: str, body: dict):
+    """备份历史快照还原：把某次备份存档覆盖回本地同步目录（项目忙时 409）。"""
+    try:
+        snapshot = (body.get("snapshot") or "").strip()
+        if not snapshot:
+            raise ProjectError("缺少 snapshot 参数")
+        job_id = engine.start_snapshot_restore(name, snapshot)
+        if job_id is None:
+            raise HTTPException(status_code=409, detail={"code": "BUSY", "message": "该项目已有任务进行中，请等待完成后再还原"})
+        return {"job_id": job_id}
+    except ProviderError as e:
+        _err(e)
+    except ProjectError as e:
+        _err(e)
+
+
 @router.post("/projects/{name}/schedule/{cloud}/start")
 def schedule_start(name: str, cloud: str):
     try:

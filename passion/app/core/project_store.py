@@ -240,6 +240,114 @@ def local_stamp(sync_path: str) -> Optional[str]:
         return None
 
 
+# ============ 备份历史快照（本地存档，还原旧存档用） ============
+
+# 每次备份成功后，把同步目录实际文件按备份时间戳复制存档到：
+# save_proj/<项目名>/备份历史/<YYYYMMDD_HHMMSS>/（与备份历史条目一一对应，支持还原）
+SNAP_DIR_NAME = "备份历史"
+_SNAP_LABEL_RE = re.compile(r"^\d{8}_\d{6}$")
+
+
+def snap_label(started_at: str) -> str:
+    """由备份开始时间（YYYY-MM-DD HH:MM:SS）生成快照子目录名 YYYYMMDD_HHMMSS。"""
+    return (started_at or "").replace("-", "").replace(":", "").replace(" ", "_")[:15]
+
+
+def validate_snapshot_label(label: str) -> str:
+    """校验快照时间戳标签（纯数字+下划线，防路径穿越）。"""
+    label = (label or "").strip()
+    if not _SNAP_LABEL_RE.match(label):
+        raise ProjectError(f"备份快照时间戳不合法：{label}")
+    return label
+
+
+def snapshot_dir(name: str, label: str) -> Path:
+    """某一次备份快照的存档目录。"""
+    return project_path(name) / SNAP_DIR_NAME / validate_snapshot_label(label)
+
+
+def snapshot_exists(name: str, label: str) -> bool:
+    return snapshot_dir(name, label).is_dir()
+
+
+def snapshot_labels(name: str) -> list:
+    """现有快照标签列表（时间倒序，仅保留合法命名）。"""
+    try:
+        root = project_path(name) / SNAP_DIR_NAME
+        return sorted(
+            (d.name for d in root.iterdir() if d.is_dir() and _SNAP_LABEL_RE.match(d.name)),
+            reverse=True,
+        )
+    except Exception:
+        return []
+
+
+def snapshot_info(name: str, label: str) -> dict:
+    """快照内容统计：是否存在、文件数、总字节（还原对话框预览用）。"""
+    d = snapshot_dir(name, label)
+    if not d.is_dir():
+        return {"exists": False, "files": 0, "bytes": 0}
+    files = total = 0
+    for p in d.rglob("*"):
+        if p.is_file():
+            try:
+                files += 1
+                total += p.stat().st_size
+            except OSError:
+                continue
+    return {"exists": True, "files": files, "bytes": total}
+
+
+def make_snapshot(name: str, label: str, sync_path: str) -> dict:
+    """把同步目录实际文件复制存档到快照目录（排除一致性时间戳文件夹）。
+
+    目录项目复制整个目录树；单文件项目存档文件本身。
+    个别文件被占用/不可读时跳过不中断，返回 {files, bytes, skipped}。
+    """
+    src = Path(sync_path)
+    dst = snapshot_dir(name, label)
+    # 同秒重跑兜底：清掉旧内容再存档，避免残留上一次的文件
+    if dst.exists():
+        shutil.rmtree(dst, ignore_errors=True)
+    dst.mkdir(parents=True)
+    files = total = skipped = 0
+    if src.is_file():
+        try:
+            shutil.copy2(src, dst / src.name)
+            files, total = 1, src.stat().st_size
+        except OSError:
+            skipped = 1
+        return {"files": files, "bytes": total, "skipped": skipped}
+    for p in src.rglob("*"):
+        if not p.is_file():
+            continue
+        rel_parts = p.relative_to(src).parts
+        if rel_parts[0] == STAMP_DIR_NAME:
+            continue
+        target = dst.joinpath(*rel_parts)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, target)
+            files += 1
+            total += p.stat().st_size
+        except OSError:
+            skipped += 1
+    return {"files": files, "bytes": total, "skipped": skipped}
+
+
+def snapshot_restore_stamp(name: str, label: str) -> Optional[str]:
+    """从两页签备份历史中查找该快照对应条目的一致性时间戳（还原时写回本地）。"""
+    try:
+        data = load(name)
+        for cfg in data.get("clouds", {}).values():
+            for h in cfg.get("history", []):
+                if h.get("snapshot") == label and h.get("stamp"):
+                    return h["stamp"]
+    except Exception:
+        pass
+    return None
+
+
 # ============ 文件状态基线（本地文件变化检测） ============
 
 def _states_file(name: str) -> Path:

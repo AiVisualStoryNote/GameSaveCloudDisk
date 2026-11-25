@@ -1,5 +1,6 @@
 """备份引擎：任务构建、覆盖/追加流程、目录结构递归上传、进度与历史。"""
 import json
+import shutil
 import threading
 import time
 import traceback
@@ -54,6 +55,7 @@ class BackupEngine:
             "logs": [],
             "progress": 0,
             "stamp": None,
+            "snapshot": None,  # 备份：生成的快照标签 / 快照还原：正在还原的快照标签
         }
         return jid
 
@@ -64,6 +66,13 @@ class BackupEngine:
     def active_for(self, project: str) -> bool:
         """该项目是否存在运行中的任务（备份/恢复）。"""
         return any(j["project"] == project and j["status"] == "running" for j in self.jobs.values())
+
+    def snapshot_running_for(self, project: str) -> bool:
+        """该项目是否有运行中的快照还原任务（还原期间禁止备份/下载恢复，避免互相踩踏）。"""
+        return any(
+            j["project"] == project and j["status"] == "running" and j.get("direction") == "snapshot"
+            for j in self.jobs.values()
+        )
 
     def refresh_baseline_async(self, project: str):
         """备份/恢复完成后在后台线程重建文件状态基线（失败静默）。"""
@@ -77,6 +86,8 @@ class BackupEngine:
     # ---------- 入口 ----------
     def start_backup(self, project: str, cloud: str, source: str = "manual") -> Optional[str]:
         """构建并启动备份线程；页签忙时 manual 返回 None，scheduled 等待。"""
+        if self.snapshot_running_for(project):
+            raise ProviderError("备份快照还原进行中，请等待完成后再备份", "API_ERROR")
         cfg = project_store.cloud_cfg(project, cloud)
         sync_path = project_store.load(project).get("sync_path")
         if not sync_path:
@@ -92,6 +103,8 @@ class BackupEngine:
 
     def start_restore(self, project: str, cloud: str) -> Optional[str]:
         """网盘覆盖本地（下载恢复）：构建并启动下载任务；页签忙时返回 None。"""
+        if self.snapshot_running_for(project):
+            raise ProviderError("备份快照还原进行中，请等待完成后再操作", "API_ERROR")
         data = project_store.load(project)
         cfg = data["clouds"][cloud]
         sync_path = data.get("sync_path")
@@ -110,6 +123,27 @@ class BackupEngine:
         t.start()
         return job_id
 
+    def start_snapshot_restore(self, project: str, snapshot: str) -> Optional[str]:
+        """备份历史快照还原：把某次备份的本地存档覆盖回同步目录；项目忙时返回 None。
+
+        还原是项目级操作（跨两个网盘页签），用 active_for 做全项目忙检查。
+        """
+        data = project_store.load(project)
+        sync_path = data.get("sync_path")
+        if not sync_path:
+            raise ProviderError("请先为项目选择同步目录", "API_ERROR")
+        if not project_store.snapshot_exists(project, snapshot):
+            raise ProviderError(f"备份快照不存在或已被删除：{snapshot}", "NOT_FOUND")
+        if self.active_for(project):
+            return None
+        job_id = self.new_job(project, "snapshot", "snapshot", "snapshot_restore")
+        job = self.jobs[job_id]
+        job["direction"] = "snapshot"
+        job["snapshot"] = snapshot
+        t = threading.Thread(target=self._worker, args=(job,), daemon=True)
+        t.start()
+        return job_id
+
     def _worker(self, job: dict):
         lock = self.tab_lock(job["project"], job["cloud"])
         if not lock.acquire(blocking=False):
@@ -119,6 +153,8 @@ class BackupEngine:
         try:
             if job.get("direction") == "download":
                 self._run_download(job)
+            elif job.get("direction") == "snapshot":
+                self._run_snapshot_restore(job)
             else:
                 self._run(job)
         except ProviderError as e:
@@ -284,6 +320,19 @@ class BackupEngine:
             except ProviderError as e:
                 stamp_note = "（时间戳上传失败，一致性凭证缺失）"
                 self.log(job, f"警告：云端时间戳上传失败：{e.message}")
+        # ---------- 备份历史快照：把同步目录实际文件按本次时间戳存档到项目目录 ----------
+        try:
+            label = project_store.snap_label(job["started_at"])
+            job["current_file"] = "正在生成备份历史快照…"
+            info = project_store.make_snapshot(project, label, str(sync_path))
+            job["snapshot"] = label
+            self.log(job, f"备份快照已存档到 备份历史/{label}（{info['files']} 个文件）")
+            if info.get("skipped"):
+                self.log(job, f"警告：{info['skipped']} 个文件被占用/不可读，未纳入快照")
+        except Exception as e:
+            job["snapshot"] = None
+            self.log(job, f"警告：备份快照生成失败（不影响本次备份）：{e}")
+
         if failed and done + failed >= job["total_files"]:
             job["status"] = "partial"
             job["message"] = f"完成，{failed} 个文件被跳过（占用/不可读）{stamp_note}"
@@ -414,6 +463,19 @@ class BackupEngine:
             cloud_stamp = None
         job["stamp"] = cloud_stamp
 
+        # ---------- 备份历史快照：记录恢复完成后的本地状态（可再次还原到该时刻） ----------
+        try:
+            label = project_store.snap_label(job["started_at"])
+            job["current_file"] = "正在生成备份历史快照…"
+            info = project_store.make_snapshot(project, label, str(sync_path))
+            job["snapshot"] = label
+            self.log(job, f"备份快照已存档到 备份历史/{label}（{info['files']} 个文件）")
+            if info.get("skipped"):
+                self.log(job, f"警告：{info['skipped']} 个文件被占用/不可读，未纳入快照")
+        except Exception as e:
+            job["snapshot"] = None
+            self.log(job, f"警告：备份快照生成失败（不影响本次恢复）：{e}")
+
         if failed and done + failed > 0 and failed >= (job["total_files"] or 1):
             job["status"] = "partial" if done else "failed"
             job["message"] = f"恢复{'部分完成' if done else '失败'}：{done} 成功 / {failed} 失败"
@@ -423,6 +485,128 @@ class BackupEngine:
             job["message"] = f"恢复完成：{done} 个文件{extra}，已与网盘保持一致"
         self.log(job, job["message"])
         # 恢复完成：本地已与云端一致，重建基线
+        self.refresh_baseline_async(project)
+
+    def _run_snapshot_restore(self, job: dict):
+        """备份历史快照还原：快照文件覆盖同步目录 → 删除快照没有的本地多余文件 → 时间戳回滚为该次备份的版本。
+
+        还原后本地与云端不一致属预期行为（用户可再点立即备份覆盖云端）。
+        """
+        project = job["project"]
+        label = job["snapshot"]
+        data = project_store.load(project)
+        sync_path = Path(data["sync_path"])
+        self.log(job, f"开始还原备份快照：备份历史/{label}")
+        if not sync_path.is_dir():
+            raise ProviderError(f"本地同步目录不存在：{sync_path}", "API_ERROR")
+        snap_dir = project_store.snapshot_dir(project, label)
+        if not snap_dir.is_dir():
+            raise ProviderError(f"备份快照不存在或已被删除：{label}", "NOT_FOUND")
+
+        # ---------- 单文件项目：快照内同名文件直接覆盖回去 ----------
+        if data.get("is_file"):
+            srcs = [p for p in snap_dir.rglob("*") if p.is_file()]
+            if not srcs:
+                raise ProviderError("备份快照为空，无法还原", "API_ERROR")
+            src = srcs[0]
+            job["total_files"] = 1
+            try:
+                job["total_bytes"] = src.stat().st_size
+            except OSError:
+                job["total_bytes"] = 0
+            job["current_file"] = src.name
+            shutil.copy2(src, sync_path)
+            job["done_files"] = 1
+            job["progress"] = 100
+            job["status"] = "success"
+            job["message"] = f"快照还原完成：{src.name}"
+            self.log(job, job["message"])
+            self.refresh_baseline_async(project)
+            return
+
+        # ---------- 目录项目：收集快照文件清单（排除时间戳文件夹） ----------
+        snap_files: list[tuple] = []
+        for p in snap_dir.rglob("*"):
+            if p.is_file():
+                rel_parts = p.relative_to(snap_dir).parts
+                if rel_parts[0] == project_store.STAMP_DIR_NAME:
+                    continue
+                snap_files.append((p, p.relative_to(snap_dir).as_posix()))
+        job["total_files"] = len(snap_files)
+        job["total_bytes"] = 0
+        for src, _rel in snap_files:
+            try:
+                job["total_bytes"] += src.stat().st_size
+            except OSError:
+                pass
+        self.log(job, f"快照共 {job['total_files']} 个文件，{job['total_bytes']} 字节")
+
+        # 逐文件复制覆盖（进度按文件数推进）
+        done = failed = 0
+        for src, rel in snap_files:
+            job["current_file"] = rel
+            self.log(job, f"还原 {rel}")
+            dst = sync_path / rel
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                done += 1
+            except OSError as e:
+                failed += 1
+                self.log(job, f"还原失败 {rel}：{e}")
+            job["done_files"] = done + failed
+            job["progress"] = min(99, int((done + failed) / max(1, job["total_files"]) * 100))
+        job["done_files"] = done + failed
+
+        # 清理本地多余文件（快照没有、本地有的 → 删除，确保回滚到该时刻；排除时间戳文件夹）
+        snap_rels = {rel for _src, rel in snap_files}
+        removed = 0
+        for p in sorted(sync_path.rglob("*"), reverse=True):
+            if p.relative_to(sync_path).parts[0] == project_store.STAMP_DIR_NAME:
+                continue
+            if p.is_file() and p.relative_to(sync_path).as_posix() not in snap_rels:
+                try:
+                    p.unlink()
+                    removed += 1
+                    self.log(job, f"删除本地多余 {p.relative_to(sync_path).as_posix()}")
+                except OSError:
+                    pass
+
+        # 时间戳回滚：把该次备份历史记录的 TST 写回本地（删旧 TST_*，写该次凭证）
+        stamp_name = project_store.snapshot_restore_stamp(project, label)
+        if stamp_name:
+            stamp_dir = sync_path / project_store.STAMP_DIR_NAME
+            stamp_dir.mkdir(exist_ok=True)
+            for old in stamp_dir.iterdir():
+                if old.is_file() and old.name.startswith(project_store.STAMP_FILE_PREFIX):
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
+            (stamp_dir / stamp_name).write_text(
+                json.dumps({"project": project, "restored_from_snapshot": label}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            self.log(job, f"一致性时间戳已回滚：{stamp_name}")
+        else:
+            # 历史条目缺失（如时间戳凭证原本就缺失）：生成本地新时间戳兜底
+            project_store.refresh_tstamp(project, "snapshot_restore_fallback")
+            self.log(job, "未找到该次备份的时间戳记录，已生成本地新时间戳")
+        job["stamp"] = stamp_name
+
+        if failed and done == 0:
+            job["status"] = "failed"
+            job["message"] = "快照还原失败：所有文件还原失败（可能被游戏占用）"
+        elif failed:
+            extra = f"，删除本地多余 {removed} 个" if removed else ""
+            job["status"] = "partial"
+            job["message"] = f"快照还原完成：{done} 成功 / {failed} 失败{extra}"
+        else:
+            extra = f"，删除本地多余 {removed} 个" if removed else ""
+            job["status"] = "success"
+            job["message"] = f"快照还原完成：{done} 个文件{extra}，本地已回滚到该次备份"
+        self.log(job, job["message"])
+        # 还原完成：重建文件状态基线（下次扫描从此刻算变化）
         self.refresh_baseline_async(project)
 
     def _ensure_dir(self, provider: CloudProvider, path: str) -> str:
@@ -450,6 +634,8 @@ class BackupEngine:
         return cb
 
     def _write_history(self, job: dict):
+        if job.get("direction") == "snapshot":
+            return  # 快照还原是项目级操作，不写入网盘页签备份历史
         try:
             project_store.append_history(
                 job["project"],
@@ -463,6 +649,7 @@ class BackupEngine:
                     "duration_s": job["duration_s"],
                     "files": job["done_files"],
                     "stamp": job.get("stamp"),
+                    "snapshot": job.get("snapshot"),  # 对应本地快照目录 备份历史/<snapshot>/；为 null 时该行无还原按钮
                 },
             )
         except Exception:

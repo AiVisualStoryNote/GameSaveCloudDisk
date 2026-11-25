@@ -79,6 +79,8 @@ const AppRoot = {
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
       consistency: { baidu: null, quark: null },
       dlgSync: { visible: false, busy: false, direction: '', cloud: '' },
+      dlgRestore: { visible: false, busy: false, label: '', time: '', info: null },
+      _snapLastJob: null,          // 快照还原任务最后一次运行状态（结束后取 message 提示）
       scanning: false,
       arEnabled: false,
       arInterval: '00:05:00',
@@ -403,6 +405,44 @@ const AppRoot = {
       ElMessage.success('同步已结束，正在重新校验一致性…');
       this.loadProject();
       this.checkConsistency(this.dlgSync.cloud);
+    },
+
+    /* ---------- 备份快照还原 ---------- */
+    async openRestoreSnapshot(row) {
+      this.dlgRestore = { visible: true, busy: false, label: row.snapshot, time: row.time, info: null };
+      this._snapLastJob = null;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/snapshot-info?snapshot=${encodeURIComponent(row.snapshot)}`);
+        // 防竞态：快速开关对话框后仅当标签仍匹配时才应用
+        if (this.dlgRestore.label === row.snapshot) this.dlgRestore.info = j.exists ? j : null;
+      } catch (_) { /* 信息接口失败按缺失处理 */ }
+    },
+    async confirmRestoreSnapshot() {
+      try {
+        await ElMessageBox.confirm(
+          '再次确认：还原会覆盖同步目录现有文件、删除快照中不存在的文件，未备份的修改将丢失且无法找回。',
+          '确认还原',
+          { confirmButtonText: '仍要还原', cancelButtonText: '取消', type: 'error' }
+        );
+      } catch (_) { return; }
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/snapshot-restore`, { snapshot: this.dlgRestore.label });
+        this.dlgRestore.busy = true;
+        this.poll();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    _restoreWatchDone() {
+      // 还原对话框进行中、快照任务已结束 → 收尾：按最终状态提示并刷新项目
+      if (!this.dlgRestore.busy) return;
+      if (this.jobFor('snapshot')) return; // 仍在运行
+      const last = this._snapLastJob;
+      this.dlgRestore.busy = false;
+      this.dlgRestore.visible = false;
+      if (last && last.status === 'success') ElMessage.success('快照还原完成：本地已回滚到该次备份');
+      else if (last && last.status === 'partial') ElMessage.warning((last && last.message) || '快照还原部分完成');
+      else ElMessage.error((last && last.message) || '快照还原未完成');
+      this._snapLastJob = null;
+      this.loadProject();
     },
 
     /* ---------- Cookie ---------- */
@@ -774,6 +814,8 @@ const AppRoot = {
           if (!jobs[key]) changed = true;
         });
         this.jobs = jobs;
+        const snapJob = this.selectedName ? jobs[this.selectedName + '::snapshot'] : null;
+        if (snapJob) this._snapLastJob = snapJob;
         if (changed && this.selectedName) {
           this.loadProject();
           if (this.dlgCookieMgr.visible) this.cmReload();
@@ -781,6 +823,7 @@ const AppRoot = {
       }
       // 自适应轮询：有任务运行时保持 1.5s 高频更新进度，空闲时降为 5s 减少无谓请求
       this._syncWatchDone();
+      this._restoreWatchDone();
       const busy = j && (j.jobs || []).length > 0;
       setTimeout(() => this.poll(), busy ? 1500 : 5000);
     },

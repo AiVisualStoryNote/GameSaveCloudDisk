@@ -373,3 +373,8 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .sync-progress-box .sp-label { display: flex; align-items: center; font-size: 14px; color: var(--text); margin-bottom: 14px; }
 .sync-progress-box .sp-file { margin-top: 12px; font-size: 12px; color: var(--text-faint); word-break: break-all; }
 .sync-progress-box .sp-sub { margin-top: 6px; font-size: 12px; color: var(--text-faint); }
+
+/* 备份快照还原对话框：显眼危险提示 */
+.restore-warn-list { line-height: 2; font-size: 13px; color: var(--el-color-error, #f56c6c); }
+.restore-warn-list .rw-red { color: #ff4d4f; font-weight: 700; }
+.restore-snap-meta { margin-top: 12px; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 10px; }

@@ -1,0 +1,24 @@
+{
+  "version": "1.5.0",
+  "date": "2026-11-25",
+  "title": "备份历史快照与还原：本地存档 + 一键回滚旧存档",
+  "summary": "每次备份成功后自动把同步目录实际文件按备份时间戳存档到 save_proj/<项目名>/备份历史/<时间戳>/，与备份历史条目一一对应；备份历史每行新增「还原」按钮，弹出显眼红色危险提示对话框（覆盖/删除/未备份修改丢失）后可把本地同步目录一键回滚到任意一次备份的时刻，一致性时间戳同步回滚为该次备份的版本。还原后与云端不一致属预期，用户可点立即备份自行覆盖云端。注意：快照存放在本地磁盘，会随备份次数占用相应存储空间，可在项目文件夹的「备份历史」目录中手动清理旧快照。",
+  "changes": [
+    { "type": "feature", "desc": "project_store：备份历史快照存储（SNAP_DIR_NAME=备份历史、snap_label/validate_snapshot_label 防路径穿越、snapshot_dir/labels/info、make_snapshot 目录树复制排除时间戳文件夹、被占用文件跳过不中断、snapshot_restore_stamp 从历史条目取该次一致性时间戳）" },
+    { "type": "feature", "desc": "engine：备份与下载恢复任务成功定稿前自动生成快照（复制中任务仍运行并提示「正在生成备份历史快照…」，失败仅告警不影响备份结果）；_write_history 条目新增 snapshot 字段（历史行与快照目录一一对应）" },
+    { "type": "feature", "desc": "engine：start_snapshot_restore 快照还原任务（direction=snapshot，项目级 active_for 忙检查；还原期间禁止备份/下载恢复避免踩踏）+ _run_snapshot_restore：快照覆盖同步目录 → 删除快照没有的本地多余文件 → 一致性时间戳回滚为该次备份版本 → 重建文件状态基线；单文件项目同样支持" },
+    { "type": "feature", "desc": "API：GET /projects/{name}/snapshot-info（快照内容预览：存在性/文件数/总字节）、POST /projects/{name}/snapshot-restore（还原，项目忙时 409）；非法快照时间戳标签 400 拒绝" },
+    { "type": "feature", "desc": "前端：备份历史表格新增「操作」列还原按钮（仅本次版本后有快照的行显示）；还原对话框：红色 error 告警 + 加粗红色危险文案（覆盖原有文件 / 直接删除多余文件 / 未备份修改全部丢失无法找回 / 与云端不一致属正常可再备份）+ 快照内容预览 + 二次确认 + 红色 danger 确认按钮 + 还原进度视图与完成后自动刷新" },
+    { "type": "test", "desc": "端到端：备份#1 生成快照→改文件+新增→备份#2→还原到快照#1→save.txt 回滚/新增文件删除/TST 回滚 stamp1→一致性不一致（本地旧/云端新）→立即备份恢复一致；路径穿越标签拒绝；浏览器 UI 全 PASS（还原按钮/红色警告对话框/二次确认/取消关闭），控制台无错误" }
+  ],
+  "files": [
+    "passion/app/core/project_store.py",
+    "passion/app/core/engine.py",
+    "passion/app/api/backup.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.5.0.json"
+  ]
+}
