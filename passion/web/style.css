@@ -90,7 +90,13 @@ body {
   display: flex; align-items: center; justify-content: center;
   color: #fff; font-size: 17px;
   background: linear-gradient(135deg, #ff6b9d, #a56bf7);
-  box-shadow: 0 2px 8px rgba(255, 107, 157, .35);  /* 静态外观：无任何动画/悬浮变形 */
+  box-shadow: 0 2px 8px rgba(255, 107, 157, .35);
+  transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;  /* 仅悬浮反馈，平时静态 */
+}
+.donate-btn:hover .donate-icon {
+  transform: scale(1.15);  /* 悬浮放大，移开即还原 */
+  box-shadow: 0 0 0 5px rgba(255, 107, 157, .14), 0 4px 16px rgba(255, 107, 157, .55);  /* 外圈光环 + 柔和光晕 */
+  filter: brightness(1.12) saturate(1.15);  /* 提亮闪亮效果 */
 }
 .donate-btn .donate-icon svg { width: 1em; height: 1em; }
 .donate-btn .donate-label {

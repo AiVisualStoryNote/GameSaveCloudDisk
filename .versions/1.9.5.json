@@ -1,0 +1,19 @@
+{
+  "version": "1.9.5",
+  "date": "2026-11-25",
+  "title": "捐助按钮悬浮美化与用户文档（使用说明/Cookie教程/PPT）",
+  "summary": "捐助按钮悬浮时放大并出现柔和光晕与提亮（移开还原静态，平时无动画）；新增 docs/使用说明.md（全功能详细使用文档）、docs/Cookie获取教程.md（独立 Cookie 获取教程，百度/夸克通用）、docs/使用说明.pptx（12 页功能使用说明演示文稿）。",
+  "changes": [
+    { "type": "style", "desc": "捐助爱心按钮悬浮效果美化：scale 1.15 + 外圈光环 + 柔和光晕 + 提亮，移开即还原，平时保持完全静态" },
+    { "type": "docs", "desc": "新增 docs/使用说明.md：快速开始、创建项目、Cookie、备份目标目录、立即/定时备份、一致性同步、历史还原（含删除项目警示）、同步其他网盘、常见问题" },
+    { "type": "docs", "desc": "新增 docs/Cookie获取教程.md：网页登录→F12→Network→Fetch/XHR→Headers 复制 Cookie 全流程 + 失效处理，百度/夸克通用" },
+    { "type": "docs", "desc": "新增 docs/使用说明.pptx：12 页暗色科技风功能使用说明演示文稿（布局 QA 通过）" }
+  ],
+  "files": [
+    "passion/web/style.css",
+    "docs/使用说明.md",
+    "docs/Cookie获取教程.md",
+    "docs/使用说明.pptx",
+    ".versions/1.9.5.json"
+  ]
+}
