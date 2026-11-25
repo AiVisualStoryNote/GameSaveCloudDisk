@@ -90,8 +90,7 @@ body {
   display: flex; align-items: center; justify-content: center;
   color: #fff; font-size: 17px;
   background: linear-gradient(135deg, #ff6b9d, #a56bf7);
-  box-shadow: 0 2px 8px rgba(255, 107, 157, .35);
-  transition: transform .15s, box-shadow .15s;
+  box-shadow: 0 2px 8px rgba(255, 107, 157, .35);  /* 静态外观：无任何动画/悬浮变形 */
 }
 .donate-btn .donate-icon svg { width: 1em; height: 1em; }
 .donate-btn .donate-label {
@@ -101,7 +100,6 @@ body {
   -webkit-background-clip: text; background-clip: text;
   -webkit-text-fill-color: transparent; color: transparent;
 }
-.donate-btn:hover .donate-icon { transform: scale(1.12); box-shadow: 0 4px 12px rgba(165, 107, 247, .45); }
 
 /* ===== 全局斜向水印（置于内容层之下：面板外清晰可见，面板内仅微透 10%，不干扰阅读） ===== */
 .watermark-layer {

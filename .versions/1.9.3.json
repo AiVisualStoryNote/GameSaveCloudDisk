@@ -1,0 +1,13 @@
+{
+  "version": "1.9.3",
+  "date": "2026-11-25",
+  "title": "捐助爱心按钮移除动画改为静态",
+  "summary": "移除捐助按钮圆形爱心的悬浮缩放/阴影过渡动画（transition 与 :hover 规则），改为纯静态外观，避免动画干扰用户；点击打开捐赠对话框的功能保持不变。",
+  "changes": [
+    { "type": "style", "desc": "删除 .donate-icon 的 transition 与 :hover transform/box-shadow 规则，圆钮静态显示" }
+  ],
+  "files": [
+    "passion/web/style.css",
+    ".versions/1.9.3.json"
+  ]
+}
