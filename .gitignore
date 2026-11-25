@@ -10,3 +10,4 @@ __pycache__/
 
 # ==== 本地截图/调试缓存 ====
 .screenshots/
+out_exe/

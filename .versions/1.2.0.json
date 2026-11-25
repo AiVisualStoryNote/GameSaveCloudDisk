@@ -1,0 +1,24 @@
+{
+  "version": "1.2.0",
+  "date": "2026-11-25",
+  "title": "一键发布打包体系（启动器 EXE + 分发 ZIP）",
+  "summary": "新增一键打包脚本与启动器 EXE：双击 pack 流程输出 out_exe/GameSaveCloudDisk_v<版本>.zip，用户解压后双击「启动游戏存档云备份.exe」即可运行，save_proj 在 EXE 同目录自动生成；同步精简便携运行时 8.4GB→112MB。",
+  "changes": [
+    { "type": "feature", "desc": "新增 launcher/launcher.py 启动器源码：定位自身目录调用 一键启动点.bat（新控制台），缺文件时弹窗防呆提示未解压/包不完整" },
+    { "type": "feature", "desc": "构建 启动游戏存档云备份.exe（PyInstaller onefile 7.9MB，TEMP 临时 venv 构建，不污染便携运行时）" },
+    { "type": "feature", "desc": "新增 pack_release.py 一键打包脚本：读取 .versions 最新版本号、白名单复制（python/passion/help/.versions/docs/exe）、硬排除 save_proj/.git/__pycache__ 等、生成 使用说明.txt、体积守卫 200MB、输出 SHA256 报告" },
+    { "type": "feature", "desc": "新增 一键打包.bat 双击入口（--dry-run 支持干跑清单）" },
+    { "type": "chore", "desc": "python/ 便携运行时精简：8429MB→112MB，删除 439 项无关 AI 依赖（torch/nvidia/spacy 等），补装 fastapi 依赖 annotated-doc/opentelemetry-api，全链路验证（模块导入/Cookie 解密/服务健康/真实网盘账号校验）通过" },
+    { "type": "docs", "desc": "新增 docs/05-发布打包方案.md（方案对比、包结构、实施清单、风险对策）" },
+    { "type": "test", "desc": "端到端验收：发布 zip 40.4MB/4199 文件，全新目录解压双击 EXE → 服务启动、save_proj 自动生成且为 0 项目（无开发机数据泄漏）" }
+  ],
+  "files": [
+    "launcher/launcher.py",
+    "pack_release.py",
+    "一键打包.bat",
+    "启动游戏存档云备份.exe",
+    "docs/05-发布打包方案.md",
+    "python/（运行时精简，不进 Git）",
+    ".versions/1.2.0.json"
+  ]
+}
