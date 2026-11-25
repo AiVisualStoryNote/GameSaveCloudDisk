@@ -77,7 +77,11 @@ const AppRoot = {
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '' },
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
-      consistency: { baidu: null, quark: null },        // 一致性校验结果
+      consistency: { baidu: null, quark: null },
+      appVersion: '—',
+      dlgDonate: { visible: false },
+      donateQrUrl: '',
+      donateQrFailed: false,        // 一致性校验结果
       consistencyChecking: { baidu: false, quark: false },
     };
   },
@@ -196,6 +200,14 @@ const AppRoot = {
         await this.loadProject();
       } catch (e) { ElMessage.error(e.message); }
     },
+    openDonate() {
+      this.donateQrFailed = false;
+      this.donateQrUrl = '/api/donate/qr?t=' + Date.now();
+      this.dlgDonate.visible = true;
+    },
+    onDonateClosed() {
+      api('POST', '/api/app/first-run').catch(() => {});
+    },
     fmtInterval(v) {
       // 统一显示为 时:分:秒；兼容存量两段格式（05:00 -> 00:05:00）
       const s = (v || '').trim();
@@ -281,6 +293,13 @@ const AppRoot = {
       const cfg = this.projectDetail && this.projectDetail.clouds[cloud];
       if (cfg && cfg.credential_alias && list.find((c) => c.alias === cfg.credential_alias)) return true;
       return !!(this.cookies[cloud] && this.cookies[cloud].current);
+    },
+    effectiveCookieAlias(cloud) {
+      // 实际生效的 Cookie 别名：项目级覆盖优先，其次 Cookie 管理中的默认选用
+      const cfg = this.projectDetail && this.projectDetail.clouds[cloud];
+      if (cfg && cfg.credential_alias) return cfg.credential_alias;
+      const ck = this.cookies[cloud];
+      return (ck && ck.current) || null;
     },
     async loadCookies(cloud) {
       try {
@@ -645,6 +664,14 @@ const AppRoot = {
     this.loadProjects();
     this.poll();
     setInterval(() => this.poll(), 2000);
+    api('GET', '/api/version').then((j) => { this.appVersion = j.version; }).catch(() => {});
+    // 首次运行：无使用标记时自动弹出"支持开发者"对话框，关闭后写入标记不再弹
+    api('GET', '/api/app/first-run').then((j) => {
+      if (j.first_run) {
+        this.donateQrUrl = '/api/donate/qr?t=' + Date.now();
+        this.dlgDonate.visible = true;
+      }
+    }).catch(() => {});
   },
   template: '#tpl-root',
 };

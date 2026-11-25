@@ -1,0 +1,17 @@
+{
+  "version": "1.1.3",
+  "date": "2026-11-25",
+  "title": "Cookie 凭据改为实际生效别名只读展示",
+  "summary": "Cookie 凭据卡片不再使用下拉框，直接展示实际生效的 Cookie 别名（Cookie 管理中选用的默认记录，或项目级指定）；选用入口统一收归 Cookie 管理对话框。",
+  "changes": [
+    { "type": "refactor", "desc": "百度/夸克页签 Cookie 凭据卡：移除「生效 Cookie」下拉框，改为标签展示实际生效别名——项目指定（橙标）或默认选用（绿标，即 Cookie 管理里选用的那条），未配置时给出引导提示" },
+    { "type": "refactor", "desc": "Cookie 选用方式统一为 Cookie 管理对话框中的「选用」操作（POST /cookies/{alias}/select），凭据卡只读展示 effectiveCookieAlias（项目覆盖优先、其次默认选用）" },
+    { "type": "chore", "desc": "数据兼容：已有 credential_alias 覆盖值的项目继续生效并标注「项目指定」" }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    ".versions/1.1.3.json"
+  ]
+}

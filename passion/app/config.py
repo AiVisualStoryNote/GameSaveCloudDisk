@@ -15,6 +15,9 @@ WEB_DIR = PASSION_DIR / "web"
 SECRET_KEY_PATH = DATA_DIR / "secret.key"
 CREDENTIALS_PATH = DATA_DIR / "credentials.bin"
 
+# 工程版本管理目录：每个版本一个 JSON（文件名=版本号），随 Git 提交记录每次更新内容
+VERSIONS_DIR = ROOT_DIR / ".versions"
+
 HOST = "127.0.0.1"
 PORT = 8765
 
@@ -30,6 +33,21 @@ def ensure_dirs() -> None:
     for d in (SAVE_PROJ_DIR, DATA_DIR, LOGS_DIR):
         d.mkdir(parents=True, exist_ok=True)
     _migrate_legacy_data()
+    _prepare_versions_dir()
+
+
+def _prepare_versions_dir() -> None:
+    """确保 .versions 版本管理目录存在并设置本地隐藏属性（不影响 Git 跟踪）。"""
+    VERSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        import subprocess
+
+        subprocess.run(
+            ["attrib", "+h", str(VERSIONS_DIR)],
+            capture_output=True, timeout=5, check=False,
+        )
+    except Exception:
+        pass
 
 
 def _migrate_legacy_data() -> None:

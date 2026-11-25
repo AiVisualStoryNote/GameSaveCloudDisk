@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..core import project_store
+from ..core import version as version_store
 from ..core.project_store import ProjectError
 from ..core.registry import get_provider
 from ..core.scheduler import scheduler
@@ -51,6 +52,12 @@ def _provider_err(e: ProviderError):
         status_code=502,
         detail={"code": getattr(e, "code", "API_ERROR"), "message": getattr(e, "message", str(e))},
     )
+
+
+@router.get("/version")
+def get_version():
+    """当前工程版本（.versions 下最新版本配置文件的内容）。"""
+    return version_store.current()
 
 
 @router.get("/projects")

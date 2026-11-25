@@ -1,0 +1,16 @@
+{
+  "version": "1.1.2",
+  "date": "2026-11-25",
+  "title": "捐赠对话框美化：心跳动画 + 暖色调文案",
+  "summary": "支持开发者对话框爱心改为双跳心跳动画（忽大忽小、忽明忽暗、光晕呼吸）；标题与主文案改为金橙→珊瑚暖色渐变亮字，副文案暖杏色，二维码边框与平台标注同步暖色化。",
+  "changes": [
+    { "type": "refactor", "desc": "对话框爱心图标加入 heartbeat 双跳动画（1.8s 循环：跳两下→停顿），缩放 0.98→1.16、亮度 1→1.4、光晕随呼吸变化，纯 CSS 实现" },
+    { "type": "refactor", "desc": "对话框标题「支持开发者」与主文案改为金橙→珊瑚暖色渐变文字（background-clip: text），副文案柔和暖杏色 #f3c9a0，整体温暖亮眼" },
+    { "type": "refactor", "desc": "二维码边框暖橙色化、微信平台标注与图标暖色化" }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/style.css",
+    ".versions/1.1.2.json"
+  ]
+}

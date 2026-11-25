@@ -9,14 +9,19 @@
 </head>
 <body>
   <div id="app" v-cloak></div>
+  <div class="watermark-layer"></div>
 
   <script type="text/x-template" id="tpl-root">
   <el-container class="layout">
     <!-- ============ 左侧项目栏 ============ -->
     <el-aside width="300px">
       <div class="brand">
+        <div class="donate-btn" @click="openDonate" title="支持开发者">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+        </div>
         <div class="t"><el-icon><Cpu /></el-icon>游戏存档云备份管理器</div>
         <div class="s">GameSaveCloudDisk · save_proj 项目库</div>
+        <div class="v">当前版本 <span class="v-num">v{{ appVersion }}</span></div>
       </div>
       <div class="aside-actions">
         <el-button type="primary" @click="openCreateProject"><el-icon><Plus /></el-icon>&nbsp;新建项目</el-button>
@@ -34,7 +39,10 @@
           暂无项目<br>点击上方「新建项目」开始
         </div>
       </div>
-      <div class="aside-footer">项目存放于工程 save_proj/ 目录 · {{ projects.length }} 个项目</div>
+      <div class="aside-footer">
+        <div class="af-version">当前版本 <span class="v-num">v{{ appVersion }}</span></div>
+        <div>项目存放于工程 save_proj/ 目录 · {{ projects.length }} 个项目</div>
+      </div>
     </el-aside>
 
     <!-- ============ 右侧内容面板 ============ -->
@@ -71,14 +79,12 @@
                 <div class="card-title"><el-icon><Key /></el-icon>Cookie 凭据</div>
                 <div class="row">
                   <span class="lbl">生效 Cookie</span>
-                  <el-select v-model="projectDetail.clouds[c].credential_alias" style="width:240px"
-                             placeholder="未指定（使用默认选用）" clearable
-                             @change="v => saveCloudCfg(c, { credential_alias: v })">
-                    <el-option v-for="ck in (cookies[c] && cookies[c].list || [])" :key="ck.alias" :label="ck.alias" :value="ck.alias">
-                      <span style="float:left">{{ ck.alias }}</span>
-                      <el-tag v-if="ck.is_current" size="small" type="success" style="float:right;margin-left:10px">默认</el-tag>
-                    </el-option>
-                  </el-select>
+                  <template v-if="effectiveCookieAlias(c)">
+                    <el-tag size="small" effect="dark" :type="projectDetail.clouds[c].credential_alias ? 'warning' : 'success'" class="ck-alias">{{ effectiveCookieAlias(c) }}</el-tag>
+                    <el-tag v-if="projectDetail.clouds[c].credential_alias" type="warning" size="small">项目指定</el-tag>
+                    <el-tag v-else type="info" size="small">默认选用（Cookie 管理中切换）</el-tag>
+                  </template>
+                  <span v-else class="dlg-footer-hint">尚未配置 Cookie，请点击右侧「管理 Cookie」新增并选用</span>
                   <el-button @click="openCookieManager(c)"><el-icon><Setting /></el-icon>&nbsp;管理 Cookie</el-button>
                   <div class="flex-sp"></div>
                   <span v-if="accounts[c]" class="account-info">
@@ -252,6 +258,25 @@
       <template #footer>
         <el-button @click="dlgCreate.visible = false">取消</el-button>
         <el-button type="primary" @click="doCreateProject">确认创建</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 支持开发者对话框 ============ -->
+    <el-dialog v-model="dlgDonate.visible" title="支持开发者" width="400px" align-center class="donate-dialog" @closed="onDonateClosed">
+      <div class="donate-body">
+        <div class="donate-icon">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+        </div>
+        <p class="donate-line1">如果您喜欢这款免费应用，并希望它能持续发展、不断优化，欢迎您通过捐赠表达支持。</p>
+        <p class="donate-line2">无论是否捐赠，我们都由衷感谢您的信任与使用，您的每一份鼓励都是我们前进的动力。</p>
+        <div class="donate-qr">
+          <img v-if="donateQrUrl && !donateQrFailed" :src="donateQrUrl" alt="微信捐赠二维码" @error="donateQrFailed = true" />
+          <div v-else-if="donateQrFailed" class="donate-qr-fail">二维码图片加载失败</div>
+        </div>
+        <div class="donate-platform"><el-icon><Coin /></el-icon>微信平台</div>
+      </div>
+      <template #footer>
+        <el-button @click="dlgDonate.visible = false">关闭</el-button>
       </template>
     </el-dialog>
 

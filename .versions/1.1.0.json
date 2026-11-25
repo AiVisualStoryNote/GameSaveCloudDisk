@@ -1,0 +1,22 @@
+{
+  "version": "1.1.0",
+  "date": "2026-11-25",
+  "title": "全局水印 + 支持开发者捐赠功能 + 首次运行引导",
+  "summary": "界面加入斜向淡水印（水印文字存于 .versions）；左栏顶部新增圆形捐赠按钮与支持开发者对话框（微信收款码）；首次运行自动弹出捐赠致谢，关闭后写入本机标记不再弹。",
+  "changes": [
+    { "type": "feature", "desc": "全局斜向水印：水印文字「盖亚炮柯樂」以极淡灰色平铺整个界面（含弹窗之上），pointer-events:none 不影响任何交互，间距 460x300 不密集" },
+    { "type": "chore", "desc": "水印文字记录于 .versions/水印文字.txt（随版本目录保存）" },
+    { "type": "feature", "desc": "左侧项目栏顶部新增圆形捐赠按钮（渐变粉橙、礼物图标、hover 放大）" },
+    { "type": "feature", "desc": "支持开发者对话框：致谢文案 + 圆角微信收款码（help/wxzf.jpg 经 /api/donate/qr 提供实时读取）+ 微信平台标注 + 右上角叉/底部关闭按钮，加载失败有兜底提示" },
+    { "type": "feature", "desc": "首次运行标记：save_proj/data/.first_run_done（本机状态，随 save_proj 被 git 忽略）；首次启动自动弹出捐赠对话框，关闭后写标记，此后启动不再自动弹" }
+  ],
+  "files": [
+    "passion/app/api/misc.py",
+    "passion/app/main.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    ".versions/1.1.0.json",
+    ".versions/水印文字.txt"
+  ]
+}
