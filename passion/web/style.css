@@ -355,3 +355,21 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #2c3a4f; border-radius: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ============ 同步文件对话框 ============ */
+.sync-choice {
+  display: flex; align-items: center; gap: 14px;
+  padding: 16px; margin-bottom: 12px;
+  border: 1px solid var(--border); border-radius: 10px;
+  cursor: pointer; transition: all .2s;
+}
+.sync-choice:hover { border-color: var(--primary); background: rgba(64, 158, 255, .06); transform: translateY(-1px); }
+.sync-choice .sc-icon { font-size: 26px; color: var(--primary); flex-shrink: 0; }
+.sync-choice .sc-main { flex: 1; min-width: 0; }
+.sync-choice .sc-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
+.sync-choice .sc-desc { font-size: 12px; color: var(--text-faint); line-height: 1.5; }
+.sync-choice .sc-arrow { color: var(--text-faint); flex-shrink: 0; }
+.sync-progress-box { padding: 10px 4px; }
+.sync-progress-box .sp-label { display: flex; align-items: center; font-size: 14px; color: var(--text); margin-bottom: 14px; }
+.sync-progress-box .sp-file { margin-top: 12px; font-size: 12px; color: var(--text-faint); word-break: break-all; }
+.sync-progress-box .sp-sub { margin-top: 6px; font-size: 12px; color: var(--text-faint); }

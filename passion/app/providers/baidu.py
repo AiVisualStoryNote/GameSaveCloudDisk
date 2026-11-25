@@ -155,6 +155,7 @@ class BaiduProvider(CloudProvider):
                         "is_dir": it.get("isdir") == 1,
                         "size": it.get("size", 0),
                         "mtime": it.get("server_mtime", 0),
+                        "fs_id": it.get("fs_id"),  # 直链下载签名所需
                     }
                 )
             if len(items) < 1000:
@@ -326,3 +327,41 @@ class BaiduProvider(CloudProvider):
             return self.list_dir(dir_handle)
         except ProviderError:
             return []
+
+    def download_file(
+        self,
+        remote_handle: str,
+        local_path: Path,
+        progress: Optional[Callable[[int, int], None]] = None,
+    ) -> None:
+        """流式下载单个远端文件（PCS + BDUSS Cookie 免签名直连方案）。"""
+        full = str(remote_handle).replace("\\", "/")
+        self._throttle()
+        with self.s.get(
+            PCS + "/rest/2.0/pcs/file",
+            params={"method": "download", "path": full, "app_id": APP_ID},
+            headers={"User-Agent": "netdisk;9.0.0.0", "Referer": PAN + "/"},
+            stream=True,
+            timeout=(10, 300),
+        ) as resp:
+            if resp.status_code != 200:
+                raise ProviderError(f"下载失败 HTTP {resp.status_code}", "API_ERROR")
+            ct = resp.headers.get("Content-Type", "")
+            if "json" in ct:
+                try:
+                    je = resp.json()
+                    raise self._errno_error(je.get("errno"), je.get("err_msg", ""))
+                except ProviderError:
+                    raise
+                except Exception:
+                    pass
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(local_path, "wb") as f:
+                for chunk in resp.iter_content(512 * 1024):
+                    if chunk:
+                        f.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(done, total or done)

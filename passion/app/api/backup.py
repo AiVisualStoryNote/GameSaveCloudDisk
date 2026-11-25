@@ -40,6 +40,23 @@ def backup_now(name: str, body: dict):
         _err(e)
 
 
+@router.post("/projects/{name}/restore")
+def restore_now(name: str, body: dict):
+    """网盘覆盖本地（下载恢复）：把网盘备份目标内容下载覆盖到本地同步目录。"""
+    try:
+        cloud = body.get("cloud", "")
+        if cloud not in ("baidu", "quark"):
+            raise ProjectError("cloud 参数必须为 baidu 或 quark")
+        job_id = engine.start_restore(name, cloud)
+        if job_id is None:
+            raise HTTPException(status_code=409, detail={"code": "BUSY", "message": "该页签已有任务进行中"})
+        return {"job_id": job_id}
+    except ProviderError as e:
+        _err(e)
+    except ProjectError as e:
+        _err(e)
+
+
 @router.post("/projects/{name}/schedule/{cloud}/start")
 def schedule_start(name: str, cloud: str):
     try:

@@ -116,12 +116,15 @@
                   <span class="lbl">一致性</span>
                   <template v-if="consistency[c]">
                     <el-tag v-if="consistency[c].consistent === true" type="success" size="small">一致 {{ consistency[c].local_stamp }}</el-tag>
-                    <el-tag v-else-if="consistency[c].consistent === false" type="danger" size="small">不一致</el-tag>
+                    <el-tag v-else-if="consistency[c].consistent === false || (consistency[c].consistent === null && consistency[c].cloud_stamp && !consistency[c].local_stamp)" type="danger" size="small">不一致</el-tag>
                     <el-tag v-else type="info" size="small">无法校验</el-tag>
                     <span class="dlg-footer-hint" style="margin-left:8px">{{ consistencyHint(c) }}</span>
                   </template>
                   <span v-else class="dlg-footer-hint">时间戳校验可确认云端与本地内容一致</span>
                   <div class="flex-sp"></div>
+                  <el-button v-if="canSyncFiles(c)" type="warning" size="small" @click="openSyncFiles(c)">
+                    <el-icon><Switch /></el-icon>&nbsp;同步文件
+                  </el-button>
                   <el-button size="small" :loading="consistencyChecking[c]" @click="checkConsistency(c)">
                     <el-icon><Search /></el-icon>&nbsp;检查一致性
                   </el-button>
@@ -277,6 +280,42 @@
       </div>
       <template #footer>
         <el-button @click="dlgDonate.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 同步文件对话框（一致性不一致时选择方向） ============ -->
+    <el-dialog v-model="dlgSync.visible" :title="'同步文件 · ' + (dlgSync.cloud ? cloudNames[dlgSync.cloud] : '')" width="560px" align-center>
+      <template v-if="!dlgSync.busy">
+        <el-alert type="warning" :closable="false" show-icon style="margin-bottom:14px"
+                  title="检测到本地与云端时间戳不一致"
+                  :description="'本地 ' + (consistency[dlgSync.cloud] && consistency[dlgSync.cloud].local_stamp || '无') + ' · 云端 ' + (consistency[dlgSync.cloud] && consistency[dlgSync.cloud].cloud_stamp || '无')" />
+        <div class="sync-choice" @click="syncFromCloud(dlgSync.cloud)">
+          <el-icon class="sc-icon"><Download /></el-icon>
+          <div class="sc-main">
+            <div class="sc-title">网盘覆盖本地（下载恢复）</div>
+            <div class="sc-desc">下载网盘中的文件覆盖本地同步目录，本地多余文件将被删除，与云端保持一致</div>
+          </div>
+          <el-icon class="sc-arrow"><ArrowRight /></el-icon>
+        </div>
+        <div class="sync-choice" @click="syncToCloud(dlgSync.cloud)">
+          <el-icon class="sc-icon"><UploadFilled /></el-icon>
+          <div class="sc-main">
+            <div class="sc-title">本地覆盖网盘</div>
+            <div class="sc-desc">与立即备份相同：以本地最新内容覆盖网盘（覆盖模式会先删除网盘同名项）</div>
+          </div>
+          <el-icon class="sc-arrow"><ArrowRight /></el-icon>
+        </div>
+      </template>
+      <template v-else>
+        <div class="sync-progress-box">
+          <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;正在同步中，请稍后…（{{ dlgSync.direction === 'download' ? '网盘 → 本地' : '本地 → 网盘' }}）</div>
+          <el-progress :percentage="jobProgress(dlgSync.cloud).progress" :stroke-width="14" striped striped-flow />
+          <div class="sp-file">{{ jobProgress(dlgSync.cloud).current_file || '准备中…' }}</div>
+          <div class="sp-sub">{{ jobProgress(dlgSync.cloud).done_files }}/{{ jobProgress(dlgSync.cloud).total_files }} 个文件 · {{ jobProgress(dlgSync.cloud).percent_bytes }}% 流量</div>
+        </div>
+      </template>
+      <template #footer>
+        <el-button :disabled="dlgSync.busy" @click="dlgSync.visible = false">{{ dlgSync.busy ? '同步中…' : '取消' }}</el-button>
       </template>
     </el-dialog>
 

@@ -63,6 +63,16 @@ class CloudProvider(ABC):
         """上传单个文件；progress(done_bytes, total_bytes)。"""
 
     @abstractmethod
+    def download_file(
+        self,
+        remote_handle: str,
+        local_path: Path,
+        progress: Optional[Callable[[int, int], None]] = None,
+    ) -> None:
+        """下载单个远端文件到本地（流式覆盖写入）；remote_handle 为文件自身 handle
+        （百度=完整路径，夸克=fid）；progress(done_bytes, total_bytes)。"""
+
+    @abstractmethod
     def search(self, dir_handle: str, keyword: str) -> list[dict]:
         """目录内搜索（能力不支持时返回空列表）。"""
 

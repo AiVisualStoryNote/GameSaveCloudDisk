@@ -39,7 +39,8 @@ class BackupEngine:
             "project": project,
             "cloud": cloud,
             "mode": mode,
-            "source": source,  # manual | scheduled
+            "direction": "upload",  # upload=本地覆盖网盘 / download=网盘覆盖本地
+            "source": source,  # manual | scheduled | restore
             "status": "running",  # running / success / partial / failed
             "message": "",
             "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -76,6 +77,26 @@ class BackupEngine:
         t.start()
         return job_id
 
+    def start_restore(self, project: str, cloud: str) -> Optional[str]:
+        """网盘覆盖本地（下载恢复）：构建并启动下载任务；页签忙时返回 None。"""
+        data = project_store.load(project)
+        cfg = data["clouds"][cloud]
+        sync_path = data.get("sync_path")
+        if not sync_path:
+            raise ProviderError("请先为项目选择同步目录", "API_ERROR")
+        if data.get("is_file"):
+            raise ProviderError("同步对象为单个文件，暂不支持网盘覆盖本地", "API_ERROR")
+        if cfg.get("target_dir") is None:
+            raise ProviderError("请先选择网盘备份目标文件夹", "API_ERROR")
+        if not Path(sync_path).is_dir():
+            raise ProviderError(f"本地同步目录不存在：{sync_path}", "API_ERROR")
+        job_id = self.new_job(project, cloud, cfg.get("mode", "overwrite"), "restore")
+        job = self.jobs[job_id]
+        job["direction"] = "download"
+        t = threading.Thread(target=self._worker, args=(job,), daemon=True)
+        t.start()
+        return job_id
+
     def _worker(self, job: dict):
         lock = self.tab_lock(job["project"], job["cloud"])
         if not lock.acquire(blocking=False):
@@ -83,7 +104,10 @@ class BackupEngine:
             job["message"] = "该页签已有备份任务进行中"
             return
         try:
-            self._run(job)
+            if job.get("direction") == "download":
+                self._run_download(job)
+            else:
+                self._run(job)
         except ProviderError as e:
             job["status"] = "failed"
             job["message"] = e.message
@@ -255,6 +279,135 @@ class BackupEngine:
             job["message"] = f"备份完成：{job['done_files']} 个文件{stamp_note}"
         self.log(job, job["message"])
 
+    def _run_download(self, job: dict):
+        """网盘覆盖本地（下载恢复）：云端递归列目录 → 逐文件下载覆盖 → 清理本地多余 → 时间戳对齐。"""
+        project = job["project"]
+        cloud = job["cloud"]
+        data = project_store.load(project)
+        sync_path = Path(data["sync_path"])
+        cfg = data["clouds"][cloud]
+        provider = get_provider(cloud, cfg.get("credential_alias"))
+        self.log(job, f"开始网盘覆盖本地 ← {provider.cloud_name}")
+        if not sync_path.is_dir():
+            raise ProviderError(f"本地同步目录不存在：{sync_path}", "API_ERROR")
+
+        target_handle = cfg["target_dir"]
+        # 剥壳判定：备份时以同步目录名整体上传（target/MySaveDir/...），
+        # 恢复时若云端存在与 sync_path 同名的顶层目录，则下载其内部内容映射到 sync_path
+        root_handle = target_handle
+        peel = ""
+        for n in provider.list_dir(target_handle):
+            if n["name"] == sync_path.name and n["is_dir"]:
+                root_handle = n["id"]
+                peel = sync_path.name
+                self.log(job, f"检测到云端同步目录 {sync_path.name}/，恢复其内部内容到本地同步目录")
+                break
+
+        # 递归收集云端文件/目录清单（跳过时间戳文件夹，stamp 单独对齐）
+        remote_files: list[dict] = []
+        remote_dirs: list[str] = []
+        stack: list[tuple[str, str]] = [("", root_handle)]
+        while stack:
+            rel, handle = stack.pop()
+            for n in provider.list_dir(handle):
+                if n["name"] == project_store.STAMP_DIR_NAME:
+                    continue
+                child_rel = f"{rel}/{n['name']}" if rel else n["name"]
+                if n["is_dir"]:
+                    remote_dirs.append(child_rel)
+                    stack.append((child_rel, n["id"]))
+                else:
+                    remote_files.append(
+                        {"rel": child_rel, "id": n["id"], "size": int(n.get("size") or 0)}
+                    )
+        if not remote_files:
+            raise ProviderError("网盘备份目标目录内没有任何文件，无法恢复", "API_ERROR")
+
+        job["total_files"] = len(remote_files)
+        job["total_bytes"] = sum(f["size"] for f in remote_files)
+        self.log(job, f"云端共 {job['total_files']} 个文件，{job['total_bytes']} 字节")
+
+        # 先按云端目录结构建好本地目录
+        for rel in remote_dirs:
+            (sync_path / rel).mkdir(parents=True, exist_ok=True)
+
+        # 逐文件下载覆盖（进度按文件数平滑推进：当前文件字节比例折算到文件级）
+        done = 0
+        failed = 0
+
+        def _dl_progress(_done: int, _total: int):
+            frac = (_done / _total) if _total else 0
+            job["progress"] = min(99, int((done + frac) / max(1, job["total_files"]) * 100))
+
+        for f in remote_files:
+            job["current_file"] = f["rel"]
+            self.log(job, f"下载 {f['rel']}")
+            try:
+                provider.download_file(f["id"], sync_path / f["rel"], _dl_progress)
+                done += 1
+            except ProviderError as e:
+                failed += 1
+                self.log(job, f"下载失败 {f['rel']}：{e.message}")
+            job["done_files"] = done + failed
+        job["done_files"] = done + failed
+
+        # 清理本地多余文件（云端没有、本地有的 → 删除，确保与云端一致；排除时间戳文件夹）
+        cloud_rels = {f["rel"] for f in remote_files}
+        removed = 0
+        for p in sorted(sync_path.rglob("*"), reverse=True):
+            if project_store.STAMP_DIR_NAME in p.relative_to(sync_path).parts[:1]:
+                continue
+            if p.is_file():
+                rel = p.relative_to(sync_path).as_posix()
+                if rel not in cloud_rels:
+                    try:
+                        p.unlink()
+                        removed += 1
+                        self.log(job, f"删除本地多余 {rel}")
+                    except OSError:
+                        pass
+
+        # 时间戳对齐：取云端最新 TST 写回本地（文件名即凭证）
+        cloud_stamp = None
+        try:
+            stamp_handle = None
+            for n in provider.list_dir(target_handle):
+                if n["name"] == project_store.STAMP_DIR_NAME and n["is_dir"]:
+                    stamp_handle = n["id"]
+                    break
+            if stamp_handle:
+                names = [
+                    n["name"]
+                    for n in provider.list_dir(stamp_handle)
+                    if n["name"].startswith(project_store.STAMP_FILE_PREFIX)
+                ]
+                cloud_stamp = max(names) if names else None
+            if cloud_stamp:
+                stamp_dir = sync_path / project_store.STAMP_DIR_NAME
+                stamp_dir.mkdir(exist_ok=True)
+                for old in stamp_dir.iterdir():
+                    if old.is_file() and old.name.startswith(project_store.STAMP_FILE_PREFIX):
+                        try:
+                            old.unlink()
+                        except OSError:
+                            pass
+                (stamp_dir / cloud_stamp).write_text(
+                    json.dumps({"project": project, "cloud": cloud, "restored_from_cloud": True}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+        except Exception:
+            cloud_stamp = None
+        job["stamp"] = cloud_stamp
+
+        if failed and done + failed > 0 and failed >= (job["total_files"] or 1):
+            job["status"] = "partial" if done else "failed"
+            job["message"] = f"恢复{'部分完成' if done else '失败'}：{done} 成功 / {failed} 失败"
+        else:
+            job["status"] = "success" if failed == 0 else "partial"
+            extra = f"，清理本地多余 {removed} 个" if removed else ""
+            job["message"] = f"恢复完成：{done} 个文件{extra}，已与网盘保持一致"
+        self.log(job, job["message"])
+
     def _ensure_dir(self, provider: CloudProvider, path: str) -> str:
         """按 / 分隔逐级创建目录（百度路径语义）。返回最终 handle。"""
         parts = [p for p in path.split("/") if p]
@@ -286,8 +439,8 @@ class BackupEngine:
                 job["cloud"],
                 {
                     "time": job["started_at"],
-                    "source": "手动" if job["source"] == "manual" else "定时",
-                    "mode": "覆盖" if job["mode"] == "overwrite" else "追加",
+                    "source": {"manual": "手动", "scheduled": "定时", "restore": "恢复"}.get(job["source"], job["source"]),
+                    "mode": "下载恢复" if job.get("direction") == "download" else ("覆盖" if job["mode"] == "overwrite" else "追加"),
                     "result": {"success": "成功", "partial": "部分成功", "failed": "失败", "running": "运行中"}[job["status"]],
                     "message": job["message"],
                     "duration_s": job["duration_s"],

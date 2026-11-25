@@ -376,6 +376,22 @@ History 条目（实测结构）：
 
 响应：`{"job_id": "job_1764010000_1"}`
 
+### 5.1b `POST /api/projects/{name}/restore` — 网盘覆盖本地（下载恢复）
+
+请求体：`{"cloud": "baidu"}`（必填，取值 baidu/quark）
+
+前置条件（不满足返回 400）：项目已选同步目录且为文件夹（单文件项目不支持）、该页签已选备份目标、本地同步目录存在。页签忙时返回 409 `BUSY`。
+
+响应：`{"job_id": "..."}`。任务经 `GET /api/backup/tasks` 轮询（job 带 `direction: "download"`）。
+
+恢复行为：
+1. 若云端目标目录下存在与同步目录同名的顶层目录（覆盖模式备份结构），自动"剥壳"——下载该目录内部内容映射到本地同步目录根；
+2. 逐文件流式下载覆盖本地（百度：PCS+BDUSS 直连；夸克：`file/download` 直链）；
+3. 清理本地多余文件（云端没有而本地有的，排除 `.GameSaveCloudDisk`）；
+4. 时间戳对齐：云端最新 `TST_*` 文件名写回本地隐藏文件夹，恢复后一致性检查即为"一致"。
+
+备份历史条目：`source: "恢复"`、`mode: "下载恢复"`。
+
 ### 5.2 `POST /api/projects/{name}/schedule/{cloud}/start` — 启动定时调度
 
 前置条件（不满足返回 400）：
@@ -393,7 +409,7 @@ History 条目（实测结构）：
 
 响应：`{"run_state": "stopped", "message": "调度任务已停止"}`（幂等，未运行也返回同样结构）
 
-### 5.4 `GET /api/backup/tasks` — 任务与调度状态（前端 2s 轮询）
+### 5.4 `GET /api/backup/tasks` — 任务与调度状态（前端自适应轮询：忙碌 1.5s / 空闲 5s）
 
 响应（实测结构）：
 

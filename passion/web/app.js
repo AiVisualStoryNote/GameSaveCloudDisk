@@ -78,6 +78,7 @@ const AppRoot = {
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
       consistency: { baidu: null, quark: null },
+      dlgSync: { visible: false, busy: false, direction: '', cloud: '' },
       appVersion: '—',
       dlgDonate: { visible: false },
       donateQrUrl: '',
@@ -285,6 +286,71 @@ const AppRoot = {
         ElMessage.info('备份任务已提交');
         this.poll();
       } catch (e) { ElMessage.error(e.message); }
+    },
+
+    /* ---------- 同步文件（一致性不一致时的双向同步） ---------- */
+    canSyncFiles(cloud) {
+      const r = this.consistency[cloud];
+      if (!r) return false;
+      // 明确不一致，或本地无时间戳而云端有（换机/凭证丢失场景，最需要下载恢复）
+      return r.consistent === false || (r.consistent === null && !!r.cloud_stamp && !r.local_stamp);
+    },
+    openSyncFiles(cloud) {
+      this.dlgSync = { visible: true, busy: false, direction: '', cloud };
+    },
+    jobProgress(cloud) {
+      const j = this.jobs[this.selectedName + '::' + cloud] || null;
+      const percentBytes = j && j.total_bytes ? Math.min(100, Math.round((j.done_bytes / j.total_bytes) * 100)) : 0;
+      return {
+        progress: j ? (j.progress || 0) : 100,
+        current_file: j ? j.current_file : '',
+        done_files: j ? j.done_files : 0,
+        total_files: j ? j.total_files : 0,
+        percent_bytes: percentBytes,
+      };
+    },
+    async syncFromCloud(cloud) {
+      try {
+        await ElMessageBox.confirm(
+          '即将从网盘下载全部文件覆盖到本地同步目录：本地现有内容将被网盘版本替换，本地多余的文件会被删除。确认继续？',
+          '网盘覆盖本地',
+          { confirmButtonText: '开始下载恢复', cancelButtonText: '取消', type: 'warning' }
+        );
+      } catch (_) { return; }
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/restore`, { cloud });
+        this.dlgSync.busy = true;
+        this.dlgSync.direction = 'download';
+        this.poll();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async syncToCloud(cloud) {
+      const mode = ((this.projectDetail && this.projectDetail.clouds[cloud]) || {}).mode || 'overwrite';
+      try {
+        await ElMessageBox.confirm(
+          mode === 'overwrite'
+            ? '即将以【覆盖模式】上传本地内容到网盘：网盘备份目标目录内的同名文件/文件夹会先删除、再上传。确认继续？'
+            : '即将以【追加模式】上传本地内容到网盘：本次内容将以「名称_时间戳」形式追加保留。确认继续？',
+          '本地覆盖网盘',
+          { confirmButtonText: '开始上传', cancelButtonText: '取消', type: 'warning' }
+        );
+      } catch (_) { return; }
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/backup`, { cloud });
+        this.dlgSync.busy = true;
+        this.dlgSync.direction = 'upload';
+        this.poll();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    _syncWatchDone() {
+      // 同步对话框进行中、对应页签任务已结束 → 收尾：刷新 + 重新校验一致性
+      if (!this.dlgSync.busy) return;
+      if (this.jobFor(this.dlgSync.cloud)) return; // 仍在运行
+      this.dlgSync.busy = false;
+      this.dlgSync.visible = false;
+      ElMessage.success('同步已结束，正在重新校验一致性…');
+      this.loadProject();
+      this.checkConsistency(this.dlgSync.cloud);
     },
 
     /* ---------- Cookie ---------- */
@@ -661,6 +727,7 @@ const AppRoot = {
         }
       }
       // 自适应轮询：有任务运行时保持 1.5s 高频更新进度，空闲时降为 5s 减少无谓请求
+      this._syncWatchDone();
       const busy = j && (j.jobs || []).length > 0;
       setTimeout(() => this.poll(), busy ? 1500 : 5000);
     },

@@ -465,3 +465,43 @@ class QuarkProvider(CloudProvider):
                 }
             )
         return nodes
+
+    def download_file(
+        self,
+        remote_handle: str,
+        local_path,
+        progress=None,
+    ) -> None:
+        """流式下载单个远端文件：POST /file/download 获取直链后 GET 写盘。"""
+        j = self._request("POST", "/file/download", body={"fids": [remote_handle]})
+        items = j.get("data") or []
+        url = ((items[0] or {}).get("download_url") if items else None)
+        if not url:
+            raise ProviderError("夸克网盘未返回下载直链", "API_ERROR")
+        with self.s.get(
+            url,
+            headers={"Referer": REFERER, "Cookie": self._cookie, "User-Agent": UA},
+            stream=True,
+            timeout=(10, 300),
+        ) as resp:
+            if resp.status_code != 200:
+                raise ProviderError(f"下载失败 HTTP {resp.status_code}", "API_ERROR")
+            ct = resp.headers.get("Content-Type", "")
+            if "json" in ct:
+                try:
+                    je = resp.json()
+                    raise ProviderError(f"下载失败：{je.get('message') or '接口返回异常'}", "API_ERROR")
+                except ProviderError:
+                    raise
+                except Exception:
+                    pass
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(local_path, "wb") as f:
+                for chunk in resp.iter_content(512 * 1024):
+                    if chunk:
+                        f.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(done, total or done)
