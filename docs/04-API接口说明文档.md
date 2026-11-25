@@ -1,6 +1,8 @@
 # API 接口说明文档 — GameSaveCloudDisk
 
-> 版本：v1.2 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+> 版本：v1.3 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+>
+> v1.3 变更：移除追加备份模式，统一覆盖上传——创建项目不再传 `mode`（携带也会被忽略）、`MODE_LOCKED` 错误码删除、Project 对象 `mode` 字段转为历史遗留（不再写入新值）、备份流程一律先删除云端同名旧内容再上传。
 >
 > v1.2 变更：新增备份历史快照与还原（5.1c/5.1d）；History 条目新增 `snapshot` 字段；save_proj 项目目录新增 `备份历史/` 快照存档。
 >
@@ -44,7 +46,7 @@ python\python.exe passion\run.py
 
 | 状态码 | 触发条件 | 错误码示例 |
 |--------|---------|-----------|
-| 400 | 参数非法 / 业务规则不满足 | `PROJECT_ERROR`、`CREDENTIAL_ERROR`、`EXPLORER_ERROR`、`BAD_REQUEST`、`MODE_LOCKED`（修改备份模式） |
+| 400 | 参数非法 / 业务规则不满足 | `PROJECT_ERROR`、`CREDENTIAL_ERROR`、`EXPLORER_ERROR`、`BAD_REQUEST` |
 | 401 | Cookie 缺失或失效 | `NEED_CREDENTIAL`、`CREDENTIAL_EXPIRED` |
 | 404 | 项目 / Cookie / 目录不存在 | `NOT_FOUND` |
 | 409 | 该页签已有备份任务进行中；同步目录下 `.GameSaveCloudDisk` 被同名文件占用 | `BUSY`、`STAMP_CONFLICT` |
@@ -91,7 +93,7 @@ Project 对象结构（存于 `save_proj/<项目名>/project.json`）：
       "credential_alias": "主账号",          // 项目级 Cookie 覆盖；null=用网盘当前选用
       "target_dir": "/游戏存档/_备份测试",    // 百度：网盘绝对路径；未选择时 null
       "target_dir_label": "/游戏存档/_备份测试",
-      "mode": "overwrite",                  // overwrite 覆盖 | append 追加
+      "mode": "overwrite",                  // 历史遗留字段：旧项目可能为 append；执行时一律按覆盖处理，不再提供修改入口
       "interval": "00:05:00",               // 时:分:秒（兼容旧 MM:SS 存量值），最小 10 秒
       "run_state": "stopped",               // running | stopped（调度状态机持久化）
       "run_started_at": null,
@@ -110,7 +112,7 @@ History 条目（实测结构）：
 {
   "time": "2026-11-25 01:12:30",
   "source": "手动",            // 手动 | 定时
-  "mode": "覆盖",              // 覆盖 | 追加
+  "mode": "覆盖",              // 固定"覆盖"（下载恢复为"下载恢复"）；v1.3 前旧条目可能为"追加"（历史事实，原样保留显示）
   "result": "成功",            // 成功 | 部分成功 | 失败
   "message": "备份完成：3 个文件",
   "duration_s": 70.8,
@@ -122,10 +124,10 @@ History 条目（实测结构）：
 
 ### 1.2 `POST /api/projects` — 创建项目
 
-请求体：`{"name": "我的存档", "mode": "overwrite"}`
+请求体：`{"name": "我的存档"}`
 
 - 名称规则：非空、≤64 字符、不含 `\ / : * ? " < > |`、不可为 `.`/`..`、全库唯一（重名返回 400）；
-- `mode`（可选，默认 `overwrite`）：备份模式在**创建时选定**，取值 `overwrite`（覆盖）/ `append`（追加），选定后写入两个网盘页签并在备份设置中锁定为只读，**创建后不可修改**（见 1.5，修改返回 400 `MODE_LOCKED`）；
+- 备份方式固定为**覆盖上传**：每次备份先删除云端备份目标目录内的同名旧内容，再上传本地最新文件（旧版本可在备份历史中一键还原）。旧客户端携带 `mode` 字段会被 Pydantic 静默忽略（Project 对象中 `mode` 为历史遗留字段，新项目固定写 `overwrite`）；
 - 项目以 `save_proj/<名称>/` 目录形式存在，**创建后不可改名**。
 
 响应：`{"project": <Project对象>}`
@@ -163,7 +165,7 @@ History 条目（实测结构）：
 }
 ```
 
-- **备份模式锁定**：`cloud_patch.mode` 已移除可写支持——携带 `mode` 一律返回 400 `MODE_LOCKED`（"备份模式在新建项目时选定，不可修改"），前端备份设置中的模式单选框同样锁定为只读；
+- **备份模式（v1.3 已移除）**：`cloud_patch` 中不再接受 `mode` 字段，携带会被静默忽略（不再返回 400）；备份方式固定为覆盖上传，前端备份设置中仅展示"备份方式"提示；
 - **一致性时间戳文件夹**：目录项目的 `sync_path` 更新时自动在同步目录下创建隐藏文件夹 `.GameSaveCloudDisk`（Windows 下 attrib +h）。若该名称被一个**文件**占用：
   - `rename_conflict=false`（默认）→ 不保存任何变更，返回 409 `STAMP_CONFLICT`（前端弹确认框询问是否改名）；
   - `rename_conflict=true` → 将占用文件改名为 `.GameSaveCloudDisk_replaced_<时间戳>`，再创建隐藏文件夹；
@@ -204,7 +206,7 @@ History 条目（实测结构）：
 
 1. 目录项目设置同步目录时，自动在其下创建隐藏文件夹 `.GameSaveCloudDisk`；
 2. 每次备份（立即/定时）**开始前**：删除本地 `.GameSaveCloudDisk` 内旧 `TST_*` 文件，新建 `TST_<YYYYMMDD_HHMMSS_mmm>`（文件名即时间戳，无需读取内容）；
-3. 文件上传完成后：把该 TST 文件上传到网盘备份目标目录内的 `.GameSaveCloudDisk` 文件夹（云端无则创建；覆盖模式随目标目录整体删除重建，追加模式清理云端旧 `TST_*`）；
+3. 文件上传完成后：把该 TST 文件上传到网盘备份目标目录内的 `.GameSaveCloudDisk` 文件夹（覆盖上传：目标目录内同名旧内容已先删除，云端无 `.GameSaveCloudDisk` 则创建）；
 4. 一致性判定：本地与云端 `.GameSaveCloudDisk` 内字典序最大的 `TST_*` 文件名相同 → 一致。
 
 响应字段：
@@ -474,7 +476,7 @@ History 条目（实测结构）：
       "job_id": "job_1764010000_1",
       "project": "备份自测",
       "cloud": "quark",
-      "mode": "append",
+      "mode": "overwrite",         // 任务元数据（历史遗留）；执行一律按覆盖上传
       "source": "manual",          // manual | scheduled
       "status": "running",         // running | success | partial | failed（仅返回 running 中的任务）
       "message": "",
@@ -486,7 +488,7 @@ History 条目（实测结构）：
       "total_bytes": 31457280,
       "done_bytes": 10485760,
       "current_file": "nested/deep/big.bin",
-      "logs": ["[01:00:01] 开始备份（追加模式）...", "..."],   // 最近 200 条
+      "logs": ["[01:00:01] 开始备份（覆盖上传）...", "..."],   // 最近 200 条
       "stamp": null,               // 备份成功后为本次写入的 TST 文件名（如 TST_20261125_093223_711）
       "progress": 33
     }
@@ -520,7 +522,7 @@ History 条目（实测结构）：
 | 自研本地资源管理器 | 2.1-2.6 |
 | 网盘页签目录浏览/备份目标选择 | 4.1-4.2（前端过滤 `.GameSaveCloudDisk`，不可选作备份目标） |
 | Cookie 管理（别名唯一/解析掩码/选用） | 3.1-3.7 |
-| 覆盖 \| 追加模式（新建时选定，之后锁定不可修改） | 1.2 `mode`；1.5 修改返回 400 `MODE_LOCKED` |
+| 覆盖上传（唯一备份方式：先删云端同名旧内容再上传，旧版本可从备份历史还原） | 1.2 创建固定覆盖；1.5 `mode` 字段已废弃（携带被忽略） |
 | 备份目标目录同步到其他网盘（同名复用/缺失新建，只建目录不复制内容） | 1.6 cloud-sync-target |
 | 云端与本地一致性校验（时间戳相同才算一致） | 1.7 consistency + TST 机制 |
 | 同步目录冲突检测（`.GameSaveCloudDisk` 被文件占用，提示改名） | 1.5 `rename_conflict` / 409 `STAMP_CONFLICT` |

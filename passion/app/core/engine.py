@@ -1,4 +1,4 @@
-"""备份引擎：任务构建、覆盖/追加流程、目录结构递归上传、进度与历史。"""
+"""备份引擎：任务构建、覆盖式备份流程、目录结构递归上传、进度与历史。"""
 import json
 import shutil
 import threading
@@ -178,12 +178,11 @@ class BackupEngine:
     def _run(self, job: dict):
         project = job["project"]
         cloud = job["cloud"]
-        mode = job["mode"]
         data = project_store.load(project)
         sync_path = Path(data["sync_path"])
         cfg = data["clouds"][cloud]
         provider = get_provider(cloud, cfg.get("credential_alias"))
-        self.log(job, f"开始{'覆盖' if mode == 'overwrite' else '追加'}备份 → {provider.cloud_name}")
+        self.log(job, f"开始备份（覆盖上传）→ {provider.cloud_name}")
 
         target_handle = cfg["target_dir"]
         # 校验备份目标目录存在，不存在自动创建
@@ -220,7 +219,6 @@ class BackupEngine:
                         {
                             "project": project,
                             "cloud": cloud,
-                            "mode": mode,
                             "time": job["started_at"],
                             "sync_path": str(sync_path),
                         },
@@ -233,23 +231,15 @@ class BackupEngine:
                 self.log(job, f"警告：本地时间戳写入失败（一致性凭证不可用）：{e}")
                 stamp_name = None
 
-        if mode == "overwrite":
-            # 覆盖：先删除网盘目标目录内同名项（三重约束）；时间戳隐藏文件夹一并重建
-            deleted = provider.delete_same_names(
-                target_handle, [sync_path.name, project_store.STAMP_DIR_NAME]
-            )
-            if deleted:
-                self.log(job, f"已删除网盘同名项：{', '.join(deleted)}（仅限备份目标目录内）")
-            else:
-                self.log(job, "备份目标目录内无同名项")
-            root_name = sync_path.name
+        # 覆盖：先删除网盘目标目录内同名项（三重约束）；时间戳隐藏文件夹一并重建
+        deleted = provider.delete_same_names(
+            target_handle, [sync_path.name, project_store.STAMP_DIR_NAME]
+        )
+        if deleted:
+            self.log(job, f"已删除网盘同名项：{', '.join(deleted)}（仅限备份目标目录内）")
         else:
-            # 追加：网盘侧以新名上传，不动已有文件
-            if sync_path.is_file():
-                root_name = f"{sync_path.stem}_{stamp}{sync_path.suffix}"
-            else:
-                root_name = f"{sync_path.name}_{stamp}"
-            self.log(job, f"追加模式上传名称：{root_name}")
+            self.log(job, "备份目标目录内无同名项")
+        root_name = sync_path.name
 
         # 统计文件量
         if sync_path.is_file():
@@ -305,16 +295,6 @@ class BackupEngine:
             try:
                 stamp_fid = self._ensure_stamp_dir(provider, target_handle)
                 provider.upload_file(stamp_local, stamp_fid, stamp_name)
-                if mode == "append":
-                    old = [
-                        n["name"]
-                        for n in provider.list_dir(stamp_fid)
-                        if n["name"].startswith(project_store.STAMP_FILE_PREFIX)
-                        and n["name"] != stamp_name
-                    ]
-                    if old:
-                        provider.delete_same_names(stamp_fid, old)
-                        self.log(job, f"已清理云端旧时间戳：{', '.join(old)}")
                 self.log(job, f"云端一致性时间戳已写入：{stamp_name}")
                 job["stamp"] = stamp_name
             except ProviderError as e:
@@ -643,7 +623,7 @@ class BackupEngine:
                 {
                     "time": job["started_at"],
                     "source": {"manual": "手动", "scheduled": "定时", "restore": "恢复"}.get(job["source"], job["source"]),
-                    "mode": "下载恢复" if job.get("direction") == "download" else ("覆盖" if job["mode"] == "overwrite" else "追加"),
+                    "mode": "下载恢复" if job.get("direction") == "download" else "覆盖",
                     "result": {"success": "成功", "partial": "部分成功", "failed": "失败", "running": "运行中"}[job["status"]],
                     "message": job["message"],
                     "duration_s": job["duration_s"],

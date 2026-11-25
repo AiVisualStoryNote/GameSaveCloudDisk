@@ -15,8 +15,7 @@ router = APIRouter(tags=["projects"])
 
 
 class ProjectCreate(BaseModel):
-    name: str
-    mode: str = "overwrite"  # 备份模式在创建时选定，之后不可修改
+    name: str  # 备份方式固定为覆盖上传，不再提供模式选择
 
 
 class CloudPatch(BaseModel):
@@ -68,7 +67,7 @@ def list_projects():
 @router.post("/projects")
 def create_project(body: ProjectCreate):
     try:
-        return {"project": project_store.create(body.name, body.mode)}
+        return {"project": project_store.create(body.name)}
     except ProjectError as e:
         http_err(e)
 
@@ -109,8 +108,6 @@ def patch_config(name: str, body: ConfigPatch):
             result = {"project": project_store.load(name)}
         if body.cloud and body.cloud_patch:
             patch = {k: v for k, v in body.cloud_patch.model_dump().items() if v is not None}
-            if "mode" in patch:
-                raise ProjectError("备份模式在新建项目时选定，不可修改", code="MODE_LOCKED")
             cfg = project_store.update_cloud_cfg(name, body.cloud, patch)
             # 关闭定时开关 → 联动停止调度任务
             if patch.get("enabled") is False:

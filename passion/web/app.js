@@ -72,7 +72,7 @@ const AppRoot = {
       intervalDraft: { baidu: '', quark: '' },
       syncCheck: { path: null, exists: null, is_dir: null, checking: false },  // 当前项目同步目录存在性
       /* 对话框 */
-      dlgCreate: { visible: false, name: '', mode: 'overwrite' },
+      dlgCreate: { visible: false, name: '' },
       dlgExplorer: { visible: false, path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false },
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '' },
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
@@ -181,11 +181,11 @@ const AppRoot = {
       const name = this.dlgCreate.name.trim();
       if (!name) { ElMessage.warning('请输入项目名称'); return; }
       try {
-        await api('POST', '/api/projects', { name, mode: this.dlgCreate.mode });
+        await api('POST', '/api/projects', { name });
         this.dlgCreate.visible = false;
         await this.loadProjects();
         this.selectProject(name);
-        ElMessage.success(`项目创建成功（备份模式：${this.dlgCreate.mode === 'overwrite' ? '覆盖' : '追加'}，创建后不可修改）`);
+        ElMessage.success('项目创建成功（备份方式：覆盖上传，云端同名旧内容会先移除再上传，旧版本可在备份历史中还原）');
       } catch (e) { ElMessage.error(e.message); }
     },
     async delProject(name) {

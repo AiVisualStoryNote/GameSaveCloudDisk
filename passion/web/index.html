@@ -170,12 +170,8 @@
               <div class="card">
                 <div class="card-title"><el-icon><Operation /></el-icon>备份设置</div>
                 <div class="row">
-                  <span class="lbl">备份模式</span>
-                  <el-radio-group :model-value="projectDetail.clouds[c].mode" disabled>
-                    <el-radio-button value="overwrite">覆盖模式</el-radio-button>
-                    <el-radio-button value="append">追加模式</el-radio-button>
-                  </el-radio-group>
-                  <span class="dlg-footer-hint">备份模式在新建项目时选定，创建后不可修改。覆盖模式：删除网盘同名项后上传最新内容；追加模式：以 名称_时间戳 保留历史版本</span>
+                  <span class="lbl">备份方式</span>
+                  <span class="dlg-footer-hint">覆盖上传：每次备份会把网盘备份目标目录内的同名旧内容<b style="color:#e6a23c">删除移除</b>后再上传本地最新文件；旧版本可在「备份历史」中一键还原</span>
                 </div>
                 <div class="row">
                   <span class="lbl">定时间隔</span>
@@ -264,31 +260,17 @@
           <el-input v-model="dlgCreate.name" placeholder="输入唯一的项目名称，如：艾尔登法环存档" @keyup.enter="doCreateProject" />
           <div class="dlg-field-hint">名称必须唯一，不允许包含 \ / : * ? " &lt; &gt; | 字符</div>
         </div>
-        <!-- 分组二：备份模式 -->
+        <!-- 分组二：备份方式说明 -->
         <div class="dlg-group">
           <div class="dlg-group-title">
-            <el-icon><Operation /></el-icon>备份模式
-            <el-tag size="small" type="warning" effect="plain">创建后不可修改</el-tag>
+            <el-icon><Operation /></el-icon>备份方式
+            <el-tag size="small" type="warning" effect="plain">覆盖上传</el-tag>
           </div>
-          <el-radio-group v-model="dlgCreate.mode" class="mode-group">
-            <div class="mode-option" :class="{ active: dlgCreate.mode === 'overwrite' }" @click="dlgCreate.mode = 'overwrite'">
-              <el-radio value="overwrite">
-                <div class="mode-text">
-                  <div class="mode-name">覆盖模式</div>
-                  <div class="mode-desc">每次备份用本地最新内容覆盖网盘上的同名备份；网盘始终只保留最新版本，旧的同名文件会被替换（仅限备份目标目录内）</div>
-                </div>
-              </el-radio>
+          <div class="mode-option active" style="cursor:default">
+            <div class="mode-text">
+              <div class="mode-desc" style="line-height:1.9">每次备份先把网盘备份目标目录内的<b style="color:#e6a23c">同名旧内容删除移除</b>，再以<b style="color:#67c23a">覆盖方式上传</b>本地最新文件（仅限备份目标目录内）。旧版本可随时在「备份历史」中一键还原，无需追加保留。</div>
             </div>
-            <div class="mode-option" :class="{ active: dlgCreate.mode === 'append' }" @click="dlgCreate.mode = 'append'">
-              <el-radio value="append">
-                <div class="mode-text">
-                  <div class="mode-name">追加模式</div>
-                  <div class="mode-desc">每次备份在网盘上新建带毫秒时间戳的独立文件夹（名称_YYYYMMDD_HHMMSS_mmm），保留全部历史版本，不改动网盘已有文件</div>
-                </div>
-              </el-radio>
-            </div>
-          </el-radio-group>
-          <div class="dlg-field-hint">选定后将在项目的两个网盘页签同时生效，且在备份设置中锁定为只读，不可切换</div>
+          </div>
         </div>
       </div>
       <template #footer>

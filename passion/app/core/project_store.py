@@ -29,16 +29,15 @@ class ProjectError(Exception):
 # 一致性时间戳机制：同步目录下的隐藏文件夹与时间戳文件命名约定
 STAMP_DIR_NAME = ".GameSaveCloudDisk"
 STAMP_FILE_PREFIX = "TST_"
-MODES = ("overwrite", "append")
 
 
-def _cloud_default(mode: str = "overwrite") -> dict:
+def _cloud_default() -> dict:
     return {
         "enabled": False,
         "credential_alias": None,
         "target_dir": None,
         "target_dir_label": None,
-        "mode": mode if mode in MODES else "overwrite",
+        "mode": "overwrite",  # 仅覆盖模式（历史遗留字段，旧项目可能为 append，执行时一律按覆盖处理）
         "interval": "05:00",
         "run_state": "stopped",
         "run_started_at": None,
@@ -48,13 +47,13 @@ def _cloud_default(mode: str = "overwrite") -> dict:
     }
 
 
-def _default_project(name: str, mode: str = "overwrite") -> dict:
+def _default_project(name: str) -> dict:
     return {
         "name": name,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "sync_path": None,
         "is_file": False,
-        "clouds": {cid: _cloud_default(mode) for cid in config.CLOUD_IDS},
+        "clouds": {cid: _cloud_default() for cid in config.CLOUD_IDS},
     }
 
 
@@ -168,17 +167,15 @@ def exists(name: str) -> bool:
     return (save_proj_dir() / name / "project.json").exists()
 
 
-def create(name: str, mode: str = "overwrite") -> dict:
-    """创建项目：唯一名校验 + 建目录 + 写默认元数据（备份模式创建时选定，之后不可修改）。"""
+def create(name: str) -> dict:
+    """创建项目：唯一名校验 + 建目录 + 写默认元数据（备份方式固定为覆盖上传）。"""
     name = validate_name(name)
-    if mode not in MODES:
-        raise ProjectError(f"备份模式不合法（仅支持 overwrite/append）：{mode}")
     with _LOCK:
         if exists(name):
             raise ProjectError(f"项目名称 {name} 已存在，请更换名称")
         pdir = save_proj_dir() / name
         pdir.mkdir(parents=True)
-        data = _default_project(name, mode)
+        data = _default_project(name)
         _write(pdir / "project.json", data)
         _registry_add(name)
         return data
@@ -521,8 +518,8 @@ def cloud_cfg(name: str, cloud: str) -> dict:
 
 
 def update_cloud_cfg(name: str, cloud: str, patch: dict) -> dict:
-    """合并更新某网盘配置，返回更新后的配置。"""
-    allowed = {"enabled", "credential_alias", "target_dir", "target_dir_label", "mode", "interval"}
+    """合并更新某网盘配置，返回更新后的配置（mode 为历史遗留字段，不再允许修改）。"""
+    allowed = {"enabled", "credential_alias", "target_dir", "target_dir_label", "interval"}
     with _LOCK:
         data = load(name)
         cfg = data["clouds"].get(cloud)

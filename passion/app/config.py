@@ -24,9 +24,6 @@ PORT = 8765
 CLOUD_IDS = ("baidu", "quark")
 CLOUD_NAMES = {"baidu": "百度网盘", "quark": "夸克网盘"}
 
-# 支持的备份模式
-MODES = ("overwrite", "append")
-
 
 def ensure_dirs() -> None:
     """启动初始化：save_proj 与 data 目录不存在则创建；并迁移旧版数据。"""

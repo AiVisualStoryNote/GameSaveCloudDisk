@@ -1,0 +1,42 @@
+{
+  "version": "1.6.0",
+  "date": "2026-11-25",
+  "title": "移除追加备份模式，统一覆盖上传",
+  "summary": "备份历史快照与还原功能上线后，追加模式已无存在必要：移除追加备份模式，全部备份统一为覆盖上传（每次备份先删除云端备份目标目录内的同名旧内容，再上传本地最新文件，旧版本可在备份历史中一键还原）。新建项目对话框不再选择备份模式，改为覆盖上传语义说明；备份设置中的备份模式单选行替换为备份方式提示文字。",
+  "changes": [
+    {
+      "type": "refactor",
+      "desc": "后端移除追加模式逻辑：删除 MODES 常量与校验、引擎 append 上传分支（时间戳命名目录），备份执行一律覆盖上传——先删除云端同名旧内容再上传本地最新文件；TST 时间戳 JSON 内容不再写入 mode 键"
+    },
+    {
+      "type": "refactor",
+      "desc": "创建项目 API 移除 mode 参数（ProjectCreate 仅 name），旧客户端携带 mode=append 会被 Pydantic 静默忽略并成功创建；PATCH config 移除 MODE_LOCKED 拦截，mode 不再提供修改入口（携带被静默忽略）"
+    },
+    {
+      "type": "refactor",
+      "desc": "兼容性处理：project.json 的 mode 字段保留为历史遗留——旧项目 append 值原样保留、新项目固定写 overwrite，执行时不读取；备份历史条目 mode 固定记录\"覆盖\"（下载恢复为\"下载恢复\"），v1.3 前旧条目\"追加\"作为历史事实继续原样显示"
+    },
+    {
+      "type": "refactor",
+      "desc": "前端：新建项目对话框移除备份模式选择卡片，改为\"备份方式\"说明（覆盖上传 warning 标签 + 语义说明卡片）；备份设置中备份模式单选行替换为\"备份方式\"提示文字（明确云端同名旧内容会先删除移除、旧版本可在备份历史一键还原）；创建成功提示同步说明覆盖语义"
+    },
+    {
+      "type": "docs",
+      "desc": "API 文档更新至 v1.3：创建项目请求体移除 mode、错误码表删除 MODE_LOCKED、Project 对象 mode 字段标注历史遗留、History 条目 mode 说明、TST 机制覆盖语义、需求对应表更新"
+    },
+    {
+      "type": "test",
+      "desc": "端到端验证：不带 mode 创建成功（overwrite）→ 旧客户端带 mode=append 创建被忽略仍 overwrite → 备份自测项目覆盖备份回归（历史条目 mode=覆盖、快照生成、一致性校验 true）→ 浏览器验证新建对话框无模式选择、备份设置提示行、备份历史表格渲染、控制台无错误"
+    }
+  ],
+  "files": [
+    "passion/app/core/project_store.py",
+    "passion/app/core/engine.py",
+    "passion/app/config.py",
+    "passion/app/api/projects.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.6.0.json"
+  ]
+}
