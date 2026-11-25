@@ -53,6 +53,10 @@ class CloudProvider(ABC):
         """删除目标目录内的同名项（覆盖模式专用），返回实际删除的名称。"""
 
     @abstractmethod
+    def delete_dir(self, handle: str) -> None:
+        """删除网盘文件夹（含其全部内容）；根目录必须拒绝删除。"""
+
+    @abstractmethod
     def upload_file(
         self,
         local_path: Path,

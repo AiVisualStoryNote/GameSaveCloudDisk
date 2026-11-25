@@ -285,6 +285,26 @@ class QuarkProvider(CloudProvider):
                 raise ProviderError("夸克网盘删除任务失败", "API_ERROR")
         raise ProviderError("夸克网盘删除任务确认超时，已中止上传", "API_ERROR")
 
+    def delete_dir(self, handle: str) -> None:
+        """删除网盘文件夹（含其全部内容，移入回收站）；拒绝删除网盘根目录。"""
+        fid = handle or ROOT_FID
+        if fid == ROOT_FID:
+            raise ProviderError("不能删除网盘根目录", "API_ERROR")
+        j = self._request("POST", "/file/delete", body={"action_type": 1, "exclude_fids": [], "filelist": [fid]})
+        task_id = (j.get("data") or {}).get("task_id")
+        if not task_id:
+            raise ProviderError("夸克删除任务未返回 task_id", "API_ERROR")
+        # 轮询任务确认（最多 10 秒），确保删除真正落盘后再返回
+        for i in range(10):
+            time.sleep(1)
+            t = self._request("GET", "/task", {"task_id": task_id, "retry_index": i})
+            status = (t.get("data") or {}).get("status")
+            if status == 2:
+                return
+            if status == 3:
+                raise ProviderError("夸克网盘删除任务失败", "API_ERROR")
+        raise ProviderError("夸克网盘删除任务确认超时", "API_ERROR")
+
     def _oss_time(self) -> str:
         return formatdate(time.time() + self._srv_offset, usegmt=True)
 

@@ -454,6 +454,23 @@ def update_baseline(project: str) -> None:
     _write(_states_file(project), {"updated_at": time.strftime("%Y-%m-%d %H:%M:%S"), "root": sp, "files": _scan_current(Path(sp))})
 
 
+def load_baseline(project: str, sync_path: str) -> Optional[dict]:
+    """读取文件状态基线（须与当前同步目录匹配且非空），不匹配/缺失返回 None。"""
+    try:
+        raw = json.loads(_states_file(project).read_text(encoding="utf-8"))
+        if raw.get("root") != sync_path:
+            return None
+        files = raw.get("files")
+        return files if isinstance(files, dict) and files else None
+    except Exception:
+        return None
+
+
+def current_file_states(sync_path: str) -> dict:
+    """扫描同步目录当前文件状态（rel → {size, mtime}，排除时间戳文件夹）。"""
+    return _scan_current(Path(sync_path))
+
+
 def _note_scan(project: str, info: dict) -> None:
     with _LOCK:
         try:

@@ -74,8 +74,9 @@ const AppRoot = {
       syncCheck: { path: null, exists: null, is_dir: null, checking: false },  // 当前项目同步目录存在性
       /* 对话框 */
       dlgCreate: { visible: false, name: '' },
+      _toastJobs: {},               // 近期结束任务一次性提示去重（job_id -> true）
       dlgExplorer: { visible: false, path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false },
-      dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '' },
+      dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '', selected: null, deleting: false },
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
       consistency: { baidu: null, quark: null },
@@ -298,10 +299,7 @@ const AppRoot = {
       return this.jobs[this.selectedName + '::' + cloud] || null;
     },
     async backupNow(cloud) {
-      const mode = ((this.projectDetail && this.projectDetail.clouds[cloud]) || {}).mode || 'overwrite';
-      const tip = mode === 'overwrite'
-        ? `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：网盘备份目标目录内的同名文件/文件夹会先删除、再上传最新内容。确认开始同步？`
-        : `即将以【追加模式】同步到${this.cloudNames[cloud]}：本次内容将以「名称_时间戳」形式追加保留。确认开始同步？`;
+      const tip = `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：网盘备份目标目录内的同名文件/文件夹会先删除、再上传最新内容。\n开始前会先校验云端与本地一致性：完全一致时自动跳过备份。确认开始同步？`;
       try {
         await ElMessageBox.confirm(tip, '立即备份', { confirmButtonText: '开始备份', cancelButtonText: '取消', type: 'warning' });
       } catch (_) { return; }
@@ -427,12 +425,9 @@ const AppRoot = {
       } catch (e) { ElMessage.error(e.message); }
     },
     async syncToCloud(cloud) {
-      const mode = ((this.projectDetail && this.projectDetail.clouds[cloud]) || {}).mode || 'overwrite';
       try {
         await ElMessageBox.confirm(
-          mode === 'overwrite'
-            ? '即将以【覆盖模式】上传本地内容到网盘：网盘备份目标目录内的同名文件/文件夹会先删除、再上传。确认继续？'
-            : '即将以【追加模式】上传本地内容到网盘：本次内容将以「名称_时间戳」形式追加保留。确认继续？',
+          '即将以【覆盖模式】上传本地内容到网盘：网盘备份目标目录内的同名文件/文件夹会先删除、再上传。\n开始前会先校验云端与本地一致性：完全一致时自动跳过上传。确认继续？',
           '本地覆盖网盘',
           { confirmButtonText: '开始上传', cancelButtonText: '取消', type: 'warning' }
         );
@@ -760,6 +755,7 @@ const AppRoot = {
         }
         // 过滤一致性时间戳隐藏文件夹，避免被选为备份目标
         d.nodes = nodes.filter((n) => n.name !== '.GameSaveCloudDisk');
+        d.selected = null;  // 目录已切换/刷新：清除旧选中，防止删除到不可见节点
       } catch (e) {
         ElMessage.error(e.message);
         if (e.code === 'NEED_CREDENTIAL') d.visible = false;
@@ -791,6 +787,38 @@ const AppRoot = {
         ElMessage.success('文件夹已创建');
         this.cloudLoad();
       } catch (e) { if (e !== 'cancel' && e.message) ElMessage.error(e.message); }
+    },
+    async cloudMkdirProject() {
+      // 在当前网盘目录下新建与当前项目完全同名的文件夹（免手动输入；同名时网盘会复用现有文件夹）
+      const d = this.dlgCloud;
+      const top = d.stack[d.stack.length - 1];
+      const name = this.selectedName;
+      if (!name) { ElMessage.warning('请先选择项目'); return; }
+      try {
+        await api('POST', `/api/cloud/${d.cloud}/mkdir`, { parent: top.id, name });
+        ElMessage.success(`文件夹「${name}」已就绪（如已存在同名文件夹则复用），双击进入后可设为备份目标`);
+        this.cloudLoad();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async cloudDelete() {
+      // 删除选中的网盘文件夹（含其全部内容）：二次确认，目标是当前备份目录时额外警示
+      const d = this.dlgCloud;
+      const sel = d.selected;
+      if (!sel) { ElMessage.warning('请先单击选中一个文件夹'); return; }
+      if (!sel.is_dir) { ElMessage.warning('仅支持删除文件夹，文件请到网盘官方客户端管理'); return; }
+      const isTarget = !!(this.cfg && (this.cfg.target_dir === sel.id || this.cfg.target_dir === sel.path));
+      const tip = `即将从${this.cloudNames[d.cloud]}删除文件夹「${sel.name}」及其全部内容，删除后无法恢复。确认删除？`
+        + (isTarget ? '\n注意：该文件夹是当前项目的备份目标目录！' : '');
+      try {
+        await ElMessageBox.confirm(tip, '删除网盘文件夹', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'error' });
+      } catch (_) { return; }
+      d.deleting = true;
+      try {
+        await api('POST', `/api/cloud/${d.cloud}/delete`, { handle: sel.id });
+        ElMessage.success(`文件夹已删除：${sel.name}`);
+        this.cloudLoad();
+      } catch (e) { ElMessage.error(e.message); }
+      finally { d.deleting = false; }
     },
     async cloudChoose() {
       const d = this.dlgCloud;
@@ -873,6 +901,13 @@ const AppRoot = {
           if (!jobs[key]) changed = true;
         });
         this.jobs = jobs;
+        // 近期结束任务一次性提示（手动/定时备份通用）：完全一致跳过 = 成功提示
+        (j.recent || []).forEach((job) => {
+          if (this._toastJobs[job.job_id]) return;
+          this._toastJobs[job.job_id] = true;
+          if (job.status === 'skipped') ElMessage.success('网盘和本地文件完全一致，无需备份');
+        });
+        if (Object.keys(this._toastJobs).length > 50) this._toastJobs = {};
         const snapJob = this.selectedName ? jobs[this.selectedName + '::snapshot'] : null;
         if (snapJob) this._snapLastJob = snapJob;
         if (changed && this.selectedName) {
@@ -903,7 +938,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261125b 加载：fmtBytes/fmtTime 已注册 globalProperties');
+console.log('[GSCD] app.js v20261125c 加载：备份预检跳过 + 网盘文件夹删除/新建同名');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

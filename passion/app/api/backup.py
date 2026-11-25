@@ -1,4 +1,6 @@
 """备份 API：立即备份 / 调度启停 / 任务进度 / 历史。"""
+import time
+
 from fastapi import APIRouter, HTTPException
 
 from ..core import project_store
@@ -130,7 +132,22 @@ def tasks():
             "monitor_running": file_monitor.is_running(p["name"]),
         }
     jobs = [j for j in engine.jobs.values() if j["status"] == "running"]
-    return {"jobs": jobs, "schedules": schedules, "file_scans": file_scans}
+    # 近期结束任务（15 秒内）：前端据此做一次性结果提示（如"完全一致，无需备份"）
+    now = time.time()
+    recent = [
+        {
+            "job_id": j["job_id"],
+            "project": j["project"],
+            "cloud": j["cloud"],
+            "direction": j.get("direction"),
+            "source": j["source"],
+            "status": j["status"],
+            "message": j["message"],
+        }
+        for j in engine.jobs.values()
+        if j["status"] != "running" and j.get("_done_ts") and now - j["_done_ts"] < 15
+    ]
+    return {"jobs": jobs, "recent": recent, "schedules": schedules, "file_scans": file_scans}
 
 
 @router.get("/projects/{name}/backup/history")

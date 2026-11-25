@@ -1,6 +1,6 @@
 # API 接口说明文档 — GameSaveCloudDisk
 
-> 版本：v1.4 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+> 版本：v1.5 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
 >
 > v1.4 变更：后台任务幂等加固——调度任务与自动刷新的启停全部幂等（重复启动/重复停止不重复创建、不报错），响应新增 `already_running`/`already_stopped` 标志；修复停止进行中被误判为运行中的竞态。
 >
@@ -363,7 +363,16 @@ History 条目（实测结构）：
 
 请求体：`{"parent": "<父目录handle>", "name": "新文件夹"}` → 响应 `{"id": "<新目录handle>"}`
 
-夸克同名冲突时视为已存在，返回现有目录 fid。
+- 夸克同名冲突时视为已存在，返回现有目录 fid；百度同名冲突（errno -8）同样按已存在处理返回目标路径，两者天然幂等；
+- 前端「浏览网盘」对话框的「新建项目同名文件夹」按钮即以当前项目名调用本接口（`name=<项目名>`），免手动输入。
+
+### 4.2b `POST /api/cloud/{cloud}/delete` — 删除网盘文件夹（v1.7.0 新增）
+
+请求体：`{"handle": "<节点自身handle>"}` → 响应 `{"ok": true}`
+
+- 删除文件夹及其**全部内容**（百度直接删除、夸克移入回收站，夸克删除任务轮询确认后返回）；
+- 根目录拒绝删除（百度 `/`、夸克 `0`），返回 502 `API_ERROR`「不能删除网盘根目录」；
+- 仅支持文件夹（前端「浏览网盘」对话框单击选中文件夹后经二次确认调用；目标为当前备份目录时前端额外警示）。
 
 ### 4.3 `GET /api/cloud/{cloud}/search?dir=&keyword=` — 目录内搜索
 
@@ -386,6 +395,15 @@ History 条目（实测结构）：
 前置条件（不满足返回 400）：项目已选同步目录、该页签已选备份目标文件夹。页签忙时返回 409 `BUSY`。
 
 响应：`{"job_id": "job_1764010000_1"}`
+
+**一致性预检（v1.7.0，手动/定时统一）**：任务启动后先校验本地与云端是否完全一致，以下四条**全部满足**才跳过备份（任务状态 `skipped`、历史结果「无变化」、前端 Toast「网盘和本地文件完全一致，无需备份」），不删云端、不上传：
+
+1. 目录项目（单文件项目无一致性凭证，照常备份）；
+2. 本地存在一致性时间戳（首次备份 → 照常备份）；
+3. 云端 `TST_*` 时间戳与本地一致；
+4. 本地文件与上次备份基线逐项一致（size+mtime；防止本地已改动但尚未「刷新文件状态」时漏备）。
+
+任一环节无法确认（云端读取失败、无基线等）都按「不一致」处理照常备份，绝不漏备。
 
 ### 5.1b `POST /api/projects/{name}/restore` — 网盘覆盖本地（下载恢复）
 
@@ -456,8 +474,11 @@ History 条目（实测结构）：
 
 ### 5.4 `GET /api/backup/tasks` — 任务与调度状态（前端自适应轮询：忙碌 1.5s / 空闲 5s）
 
-响应在 `jobs`/`schedules` 之外还包含 `file_scans`（项目 → 文件状态监控信息）：
-`{ "<项目名>": { "last_scan": {"at","changed","removed","total","baseline"}, "auto_refresh": {"enabled","interval"}, "monitor_running": bool } }`
+响应在 `jobs`/`schedules` 之外还包含：
+
+- `file_scans`（项目 → 文件状态监控信息）：
+  `{ "<项目名>": { "last_scan": {"at","changed","removed","total","baseline"}, "auto_refresh": {"enabled","interval"}, "monitor_running": bool } }`
+- `recent`（v1.7.0 新增，近 15 秒内结束任务的摘要数组）：每项 `{job_id, project, cloud, direction, source, status, message}`，前端据此对每个任务做一次性结果提示（如 `status: "skipped"` → Toast「网盘和本地文件完全一致，无需备份」）。
 
 ### 5.5 `POST /api/projects/{name}/file-states/refresh` — 刷新文件状态（本地变化检测）
 

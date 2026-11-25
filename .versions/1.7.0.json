@@ -1,0 +1,27 @@
+{
+  "version": "1.7.0",
+  "date": "2026-11-25",
+  "title": "备份一致性预检跳过 + 浏览网盘文件夹管理（删除/新建项目同名文件夹）",
+  "summary": "手动备份与定时备份执行前统一先校验云端与本地一致性：完全一致时自动跳过（不删云端、不上传），前端 Toast「网盘和本地文件完全一致，无需备份」，历史记录「无变化」；浏览网盘对话框（百度/夸克通用）新增删除网盘文件夹（二次确认+根目录保护）与「新建项目同名文件夹」一键建目录（免手动输入）。",
+  "changes": [
+    { "type": "feature", "desc": "备份预检：engine._run 启动时校验①目录项目②本地时间戳存在③云端时间戳一致④本地文件与上次备份基线逐项一致（防已改动未扫描时漏备），全部满足才跳过；任何一环无法确认均照常备份，绝不漏备" },
+    { "type": "feature", "desc": "任务状态新增 skipped：历史结果记「无变化」，调度卡片显示（无变化）状态；/api/backup/tasks 新增 recent（近 15 秒结束任务摘要），前端一次性 Toast「网盘和本地文件完全一致，无需备份」" },
+    { "type": "feature", "desc": "Provider 新增 delete_dir 抽象方法：百度 /api/filemanager opera=delete，夸克 /file/delete+任务轮询确认，均拒绝删除根目录" },
+    { "type": "feature", "desc": "新路由 POST /api/cloud/{cloud}/delete：删除网盘文件夹及其全部内容（handle=节点标识）" },
+    { "type": "feature", "desc": "浏览网盘对话框（百度/夸克通用）：表格支持单击选中（镜像本地资源管理器），工具栏新增「删除文件夹」（选中文件夹才可用，二次确认，目标是当前备份目录时额外警示）与「新建项目同名文件夹」（以当前项目名调用 mkdir，云端同名冲突幂等复用）" },
+    { "type": "refactor", "desc": "立即备份/本地覆盖网盘确认文案统一为覆盖模式并加注预检跳过说明；备份历史「无变化」结果标签用成功色；cloudLoad 切换/刷新目录时清除旧选中，防误删不可见节点" }
+  ],
+  "files": [
+    "passion/app/core/engine.py",
+    "passion/app/core/project_store.py",
+    "passion/app/api/cloud.py",
+    "passion/app/api/backup.py",
+    "passion/app/providers/base.py",
+    "passion/app/providers/baidu.py",
+    "passion/app/providers/quark.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.7.0.json"
+  ]
+}

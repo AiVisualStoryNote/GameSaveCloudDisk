@@ -1,4 +1,4 @@
-"""网盘浏览 API：目录列表 / 建目录 / 搜索。"""
+"""网盘浏览 API：目录列表 / 建目录 / 搜索 / 删除文件夹。"""
 from fastapi import APIRouter, HTTPException
 
 from ..core.registry import get_provider
@@ -29,6 +29,22 @@ def mkdir(cloud: str, body: dict):
     try:
         fid = get_provider(cloud).mkdir(body.get("parent", ""), body.get("name", ""))
         return {"id": fid}
+    except ProviderError as e:
+        http_err(e)
+
+
+@router.post("/delete")
+def delete_node(cloud: str, body: dict):
+    """删除网盘文件夹（含其全部内容）。
+
+    handle 为节点自身标识（百度=网盘绝对路径 / 夸克=fid）；根目录由 Provider 拒绝。
+    """
+    try:
+        handle = (body.get("handle") or "").strip()
+        if not handle:
+            raise ProviderError("缺少 handle 参数", "API_ERROR")
+        get_provider(cloud).delete_dir(handle)
+        return {"ok": True}
     except ProviderError as e:
         http_err(e)
 

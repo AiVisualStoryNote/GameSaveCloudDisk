@@ -199,6 +199,17 @@ class BaiduProvider(CloudProvider):
         self._post("/api/filemanager", params, {"filelist": json.dumps(to_delete, ensure_ascii=False)})
         return deleted
 
+    def delete_dir(self, handle: str) -> None:
+        """删除网盘文件夹（含其全部内容）；拒绝删除网盘根目录。"""
+        path = self._norm_dir(handle)
+        if path == "/":
+            raise ProviderError("不能删除网盘根目录", "API_ERROR")
+        token = self.bdstoken()
+        params = self._base_params({"opera": "delete", "async": 1})
+        if token:
+            params["bdstoken"] = token
+        self._post("/api/filemanager", params, {"filelist": json.dumps([path], ensure_ascii=False)})
+
     def upload_file(
         self,
         local_path: Path,

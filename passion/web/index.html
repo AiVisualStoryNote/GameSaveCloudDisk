@@ -220,7 +220,7 @@
                   <el-table-column prop="mode" label="模式" width="76" />
                   <el-table-column prop="result" label="结果" width="96">
                     <template #default="{ row }">
-                      <el-tag size="small" :type="row.result === '成功' ? 'success' : row.result === '失败' ? 'danger' : 'warning'">{{ row.result }}</el-tag>
+                      <el-tag size="small" :type="row.result === '成功' || row.result === '无变化' ? 'success' : row.result === '失败' ? 'danger' : 'warning'">{{ row.result }}</el-tag>
                     </template>
                   </el-table-column>
                   <el-table-column prop="files" label="文件" width="70" />
@@ -458,6 +458,12 @@
         <el-button size="small" :disabled="dlgCloud.stack.length <= 1" @click="cloudUp"><el-icon><Back /></el-icon></el-button>
         <el-button size="small" @click="cloudLoad"><el-icon><Refresh /></el-icon></el-button>
         <el-button size="small" type="primary" plain @click="cloudMkdir"><el-icon><FolderAdd /></el-icon>&nbsp;新建文件夹</el-button>
+        <el-button size="small" type="success" plain @click="cloudMkdirProject" :disabled="!selectedName">
+          <el-icon><FolderAdd /></el-icon>&nbsp;新建项目同名文件夹
+        </el-button>
+        <el-button size="small" type="danger" plain :disabled="!dlgCloud.selected || !dlgCloud.selected.is_dir" :loading="dlgCloud.deleting" @click="cloudDelete">
+          <el-icon><Delete /></el-icon>&nbsp;删除文件夹
+        </el-button>
         <div class="flex-sp"></div>
         <el-input v-model="dlgCloud.keyword" size="small" style="width:220px" placeholder="搜索当前目录" clearable @keyup.enter="cloudLoad" @clear="cloudLoad">
           <template #append><el-button @click="cloudLoad"><el-icon><Search /></el-icon></el-button></template>
@@ -470,6 +476,7 @@
         </template>
       </div>
       <el-table :data="dlgCloud.nodes" size="small" v-loading="dlgCloud.loading" height="380" empty-text="此文件夹为空"
+                highlight-current-row @current-change="dlgCloud.selected = $event"
                 @row-dblclick="row => cloudOpen(row)">
         <el-table-column label="名称" min-width="280">
           <template #default="{ row }">
@@ -491,7 +498,7 @@
       </el-table>
       <template #footer>
         <span class="dlg-footer-hint" style="float:left;line-height:32px">
-          当前目录：{{ dlgCloud.stack[dlgCloud.stack.length - 1].name }}（双击文件夹进入，也可新建文件夹）
+          当前目录：{{ dlgCloud.stack[dlgCloud.stack.length - 1].name }}（单击选中、双击文件夹进入；可新建文件夹、删除选中的文件夹）
         </span>
         <el-button @click="dlgCloud.visible = false">取消</el-button>
         <el-button type="primary" @click="cloudChoose">选择此文件夹为备份目标</el-button>

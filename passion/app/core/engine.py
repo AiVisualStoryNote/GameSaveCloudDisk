@@ -42,7 +42,7 @@ class BackupEngine:
             "mode": mode,
             "direction": "upload",  # upload=本地覆盖网盘 / download=网盘覆盖本地
             "source": source,  # manual | scheduled | restore
-            "status": "running",  # running / success / partial / failed
+            "status": "running",  # running / success / partial / failed / skipped（一致跳过）
             "message": "",
             "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "finished_at": None,
@@ -170,6 +170,7 @@ class BackupEngine:
             job["duration_s"] = round(
                 max(0.0, time.time() - _parse_time(job["started_at"])), 1
             )
+            job["_done_ts"] = time.time()  # 结束时刻（/backup/tasks 近期结束任务提示用）
             if job["status"] != "failed":
                 job["progress"] = 100
             self._write_history(job)
@@ -185,6 +186,14 @@ class BackupEngine:
         self.log(job, f"开始备份（覆盖上传）→ {provider.cloud_name}")
 
         target_handle = cfg["target_dir"]
+
+        # ---------- 一致性预检：本地与云端完全一致 → 跳过本次备份（不删云端、不上传） ----------
+        if self._precheck_consistent(job, data, cfg, provider, target_handle):
+            job["status"] = "skipped"
+            job["message"] = "网盘和本地文件完全一致，无需备份"
+            self.log(job, f"一致性预检通过，{job['message']}")
+            return
+
         # 校验备份目标目录存在，不存在自动创建
         try:
             provider.list_dir(target_handle)
@@ -322,6 +331,60 @@ class BackupEngine:
         self.log(job, job["message"])
         # 云端已与本地一致：后台重建文件状态基线（下次扫描从此刻算变化）
         self.refresh_baseline_async(project)
+
+    def _precheck_consistent(
+        self, job: dict, data: dict, cfg: dict, provider: CloudProvider, target_handle: str
+    ) -> bool:
+        """备份预检：判断本地与云端是否完全一致，一致则跳过备份。
+
+        同时满足以下条件才判定"完全一致"：
+        ① 目录项目（单文件项目无一致性凭证，照常备份）；
+        ② 本地存在一致性时间戳（首次备份/旧版本备份过 → 照常备份）；
+        ③ 云端时间戳与本地一致（云端没有上次备份内容 → 照常备份）；
+        ④ 本地文件与上次备份基线完全一致
+          （时间戳只在备份时写入，若本地已改动但尚未执行"刷新文件状态"，预检须能检出，绝不漏备）。
+
+        任一环节无法确认（预检接口失败、无基线等）都按"不一致"处理，照常备份。
+        """
+        sync_path = Path(data["sync_path"])
+        if data.get("is_file") or not sync_path.is_dir():
+            return False
+        local_stamp = project_store.local_stamp(str(sync_path))
+        if not local_stamp:
+            return False
+        # 云端时间戳（备份目标目录下的 .GameSaveCloudDisk/TST_* 字典序最大者）
+        try:
+            stamp_handle = None
+            for n in provider.list_dir(target_handle):
+                if n["name"] == project_store.STAMP_DIR_NAME and n["is_dir"]:
+                    stamp_handle = n["id"]
+                    break
+            if stamp_handle is None:
+                return False
+            names = [
+                n["name"]
+                for n in provider.list_dir(stamp_handle)
+                if n["name"].startswith(project_store.STAMP_FILE_PREFIX)
+            ]
+            cloud_stamp = max(names) if names else None
+        except ProviderError as e:
+            self.log(job, f"预检：云端时间戳读取失败（{e.message}），按不一致处理，照常备份")
+            return False
+        if not cloud_stamp or cloud_stamp != local_stamp:
+            return False
+        # 本地文件与上次备份基线逐项比对（size + mtime）
+        baseline = project_store.load_baseline(job["project"], str(sync_path))
+        if not baseline:
+            self.log(job, "预检：无文件状态基线，无法确认本地未变化，照常备份")
+            return False
+        cur = project_store.current_file_states(str(sync_path))
+        if cur.keys() != baseline.keys():
+            return False
+        for k, v in cur.items():
+            o = baseline[k]
+            if v["size"] != (o or {}).get("size") or v["mtime"] != (o or {}).get("mtime"):
+                return False
+        return True
 
     def _run_download(self, job: dict):
         """网盘覆盖本地（下载恢复）：云端递归列目录 → 逐文件下载覆盖 → 清理本地多余 → 时间戳对齐。"""
@@ -624,7 +687,13 @@ class BackupEngine:
                     "time": job["started_at"],
                     "source": {"manual": "手动", "scheduled": "定时", "restore": "恢复"}.get(job["source"], job["source"]),
                     "mode": "下载恢复" if job.get("direction") == "download" else "覆盖",
-                    "result": {"success": "成功", "partial": "部分成功", "failed": "失败", "running": "运行中"}[job["status"]],
+                    "result": {
+                        "success": "成功",
+                        "partial": "部分成功",
+                        "failed": "失败",
+                        "skipped": "无变化",
+                        "running": "运行中",
+                    }[job["status"]],
                     "message": job["message"],
                     "duration_s": job["duration_s"],
                     "files": job["done_files"],
