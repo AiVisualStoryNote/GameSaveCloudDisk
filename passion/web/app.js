@@ -868,7 +868,7 @@ const AppRoot = {
       await this.saveCloudCfg(d.cloud, { target_dir: sel.id, target_dir_label: label });
       ElMessage.success(`备份目标已设置：${label}，正在自动校验一致性…`);
       d.visible = false;
-      this.checkConsistency(d.cloud);  // 选定备份目标后自动执行一遍一致性检查
+      this.checkConsistency(d.cloud, { autoOpenSync: true });  // 选定目标后自动校验；检出不一致 → 自动弹同步文件对话框
     },
     /* ---------- 同步到其他网盘 ---------- */
     async syncTargetToOther(cloud) {
@@ -889,14 +889,20 @@ const AppRoot = {
       } catch (e) { ElMessage.error(e.message); }
     },
     /* ---------- 一致性校验 ---------- */
-    async checkConsistency(cloud) {
+    async checkConsistency(cloud, opts) {
       if (!this.selectedName) return;
+      const autoOpenSync = !!(opts && opts.autoOpenSync);  // 仅"选定备份目标"触发时检出不一致自动弹同步文件对话框
       this.consistencyChecking[cloud] = true;
       try {
         const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/consistency?cloud=${cloud}`);
         this.consistency[cloud] = j;
         if (j.consistent === true) ElMessage.success(`一致性校验通过：${j.local_stamp}`);
         else if (j.consistent === false) ElMessage.error(`不一致：本地 ${j.local_stamp} / 云端 ${j.cloud_stamp}`);
+        // 明确不一致（时间戳不等，或本地无凭证而云端有）时引导用户：自动弹出同步文件对话框，
+        // 由用户选择"网盘覆盖本地"或"本地覆盖网盘"；一致/无法校验不弹，手动点「检查一致性」也不会弹
+        if (autoOpenSync && !this.jobFor(cloud) && this.canSyncFiles(cloud)) {
+          this.openSyncFiles(cloud);
+        }
       } catch (e) { ElMessage.error(e.message); }
       finally { this.consistencyChecking[cloud] = false; }
     },

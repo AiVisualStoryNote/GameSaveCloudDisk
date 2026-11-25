@@ -1,0 +1,14 @@
+{
+  "version": "1.9.1",
+  "date": "2026-11-25",
+  "title": "选定备份目标检出不一致自动弹出同步文件对话框",
+  "summary": "在「浏览网盘」对话框选定备份目标点「确定」后自动校验一致性，检出不一致（时间戳不等，或本地无凭证而云端有）时自动弹出「同步文件」对话框，分组展示本地/云端新旧对比，引导用户选择「网盘覆盖本地」或「本地覆盖网盘」。百度/夸克共用同一逻辑；手动点「检查一致性」仍只弹 Toast 不弹对话框。",
+  "changes": [
+    { "type": "feature", "desc": "cloudChoose 选定目标后以 autoOpenSync 标记调用 checkConsistency；校验结果满足 canSyncFiles（明确不一致）且无任务运行时自动 openSyncFiles 弹出同步文件对话框" },
+    { "type": "refactor", "desc": "弹窗条件与卡片「同步文件」按钮显隐条件完全一致（consistent=false 或 本地无凭证而云端有），避免「无法校验」「全新两端无记录」场景误弹" }
+  ],
+  "files": [
+    "passion/web/app.js",
+    ".versions/1.9.1.json"
+  ]
+}
