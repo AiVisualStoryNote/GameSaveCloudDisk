@@ -24,6 +24,7 @@
 - JSON 字段：`version / date / title / summary / changes[]（type: feature|fix|refactor|docs|chore + desc）/ files[]（本次变更文件清单）`
 - 版本号递增：小修复/样式微调 +0.0.1（如 1.1.3→1.1.4）；新功能 +0.1.0；大改版 +1.0.0
 - 首页顶部与左栏底部自动显示 `.versions/` 中最新版本号（后端 `GET /api/version`）
+- **README 版本同步（必做）**：每次新建 `.versions/<版本号>.json` 更新版本时，必须同步更新根目录 [README.md](../README.md) **顶部显眼位置**的版本号（徽章 + "当前版本"行及发布日期）——README 面向远程仓库展示，版本号必须与 `.versions/` 最新记录一致；遗漏同步视为提交不合格
 
 ## 4. Commit 规范（Conventional Commits，每次提交必须遵循）
 

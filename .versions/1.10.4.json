@@ -1,0 +1,17 @@
+{
+  "version": "1.10.4",
+  "date": "2026-12-02",
+  "title": "新增 MIT 开源协议与 README（版本号置顶显眼）",
+  "summary": "根目录新增 LICENSE（MIT，版权 AiVisualStoryNote）与 README.md（面向远程仓库展示：顶部徽章+显眼版本行标注当前版本与发布日期，含功能特性、快速开始、数据安全、技术栈、API 指引、协议与免责声明）；AGENTS.md 版本管理规则新增必做条目——每次更新版本时必须同步更新 README 顶部版本号，遗漏视为提交不合格。",
+  "changes": [
+    { "type": "docs", "desc": "新增 LICENSE：MIT License" },
+    { "type": "docs", "desc": "新增 README.md：版本号置顶显眼（徽章 + 当前版本行），随发版同步更新" },
+    { "type": "docs", "desc": "AGENTS.md 第 3 节新增 README 版本同步规则" }
+  ],
+  "files": [
+    "LICENSE",
+    "README.md",
+    "AGENTS.md",
+    ".versions/1.10.4.json"
+  ]
+}
