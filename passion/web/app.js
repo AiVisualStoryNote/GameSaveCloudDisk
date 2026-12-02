@@ -657,8 +657,21 @@ const AppRoot = {
           d.userDirs = j.user_dirs;
         } catch (e) { ElMessage.error(e.message); }
       }
-      if (!d.path) this.expHome();
-      else this.expList(d.path);
+      // 打开即定位到当前项目的同步目录（随项目切换而变化）：
+      // 目录项目 → 直接进入该目录；文件项目 → 进入其所在文件夹；未设置/已不存在 → 此电脑
+      const sp = this.projectDetail && this.projectDetail.sync_path;
+      if (sp) {
+        try {
+          const ex = await api('GET', '/api/local/exists?path=' + encodeURIComponent(sp));
+          if (ex.exists && ex.is_dir) { await this.expList(sp); return; }
+          if (ex.exists && !ex.is_dir) {
+            const parent = sp.replace(/\\[^\\]+$/, '');
+            await this.expList(parent.length >= 3 ? parent : sp.slice(0, 3));
+            return;
+          }
+        } catch (e) { /* 检查失败按无路径处理 */ }
+      }
+      this.expHome();
     },
     /* 打开"选择导出目录"对话框：复用本地资源管理器，仅允许选文件夹 */
     async openExport() {

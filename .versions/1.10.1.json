@@ -1,0 +1,13 @@
+{
+  "version": "1.10.1",
+  "date": "2026-12-02",
+  "title": "同步目录对话框打开自动定位到当前项目同步目录",
+  "summary": "「选择同步目录」对话框打开时自动定位到当前项目已设置的同步路径（随项目切换而变化）：目录项目直接进入该目录、文件项目进入其所在文件夹、未设置或目录已不存在时回到「此电脑」；不再残留上一次浏览的目录位置。",
+  "changes": [
+    { "type": "fix", "desc": "openExplorer 初始路径逻辑重写：先经 /api/local/exists 校验 sync_path 有效性再 expList 定位，替换原先读取对话框共享残留 path 的行为" }
+  ],
+  "files": [
+    "passion/web/app.js",
+    ".versions/1.10.1.json"
+  ]
+}
