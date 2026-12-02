@@ -128,7 +128,7 @@ const AppRoot = {
       /* 对话框 */
       dlgCreate: { visible: false, name: '' },
       _toastJobs: {},               // 近期结束任务一次性提示去重（job_id -> true）
-      dlgExplorer: { visible: false, path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false },
+      dlgExplorer: { visible: false, path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false, pathEditing: false, pathInput: '' },
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '', selected: null, deleting: false },
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
@@ -647,6 +647,8 @@ const AppRoot = {
       d.selected = null;
       d.keyword = '';
       d.searching = false;
+      d.pathEditing = false;
+      d.pathInput = '';
       if (!d.drives.length) {
         try {
           const j = await api('GET', '/api/local/drives');
@@ -663,6 +665,8 @@ const AppRoot = {
       d.entries = [];
       d.selected = null;
       d.searching = false;
+      d.pathEditing = false;
+      d.pathInput = '';
     },
     async expList(path) {
       const d = this.dlgExplorer;
@@ -674,6 +678,8 @@ const AppRoot = {
         d.selected = null;
         d.searching = false;
         d.keyword = '';
+        d.pathEditing = false;
+        d.pathInput = '';
       } catch (e) { ElMessage.error(e.message); } finally { d.loading = false; }
     },
     expOpen(entry) {
@@ -701,6 +707,52 @@ const AppRoot = {
       const parent = d.path.slice(0, 3) === d.path ? null : d.path.replace(/\\[^\\]+\\?$/, '');
       if (!parent || parent.length < 3) this.expHome();
       else this.expList(parent);
+    },
+    /* ---------- 路径输入定位 ---------- */
+    expEditPath() {
+      const d = this.dlgExplorer;
+      d.pathInput = d.path || '';
+      d.pathEditing = true;
+      this.$nextTick(() => { const el = this.$refs.pathEditInput; if (el && el.focus) el.focus(); });
+    },
+    expCancelEdit() {
+      this.dlgExplorer.pathEditing = false;
+      this.dlgExplorer.pathInput = '';
+    },
+    async expGoto() {
+      const d = this.dlgExplorer;
+      // 容错：去掉首尾引号（Windows"复制文件地址"常带引号）与多余空白
+      const raw = (d.pathInput || '').trim().replace(/^["']+|["']+$/g, '').trim();
+      if (!raw) { this.expCancelEdit(); return; }
+      d.loading = true;
+      try {
+        const j = await api('GET', '/api/local/list?path=' + encodeURIComponent(raw));
+        d.path = j.path;
+        d.entries = j.entries;
+        d.selected = null;
+        d.searching = false;
+        d.keyword = '';
+        d.pathEditing = false;
+        d.pathInput = '';
+        ElMessage.success('已定位：' + j.path);
+      } catch (e) {
+        const msg = String(e.message || '');
+        if (msg.includes('路径不存在')) {
+          ElMessageBox.alert('您输入的路径不存在，请检查是否有误。', '无法定位目录', {
+            type: 'error', confirmButtonText: '知道了',
+            message: `您输入的路径不存在，请检查是否有误：${raw}`,
+          }).catch(() => {});
+        } else if (msg.includes('不是目录')) {
+          ElMessageBox.alert('您输入的路径是一个文件，不是文件夹，请输入文件夹路径。', '无法定位目录', {
+            type: 'warning', confirmButtonText: '知道了',
+          }).catch(() => {});
+        } else {
+          ElMessageBox.alert(msg || '定位失败，请检查路径是否有误。', '无法定位目录', {
+            type: 'error', confirmButtonText: '知道了',
+          }).catch(() => {});
+        }
+        // 保持编辑态并保留输入，便于直接修改
+      } finally { d.loading = false; }
     },
     async expMkdir() {
       const d = this.dlgExplorer;
@@ -1007,7 +1059,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261125e 加载：凭据折叠/选中目标确定/历史分页筛选/还原预检/暂停式通知');
+console.log('[GSCD] app.js v20261202a 加载：路径输入定位/凭据折叠/选中目标确定/历史分页筛选/还原预检/暂停式通知');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

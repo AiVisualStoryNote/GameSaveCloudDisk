@@ -446,7 +446,12 @@
         </div>
         <div class="exp-main">
           <div class="breadcrumb">
-            <template v-if="!dlgExplorer.path"><span class="crumb-seg current">此电脑</span></template>
+            <el-input v-if="dlgExplorer.pathEditing" ref="pathEditInput" v-model="dlgExplorer.pathInput"
+                      size="small" style="flex:1" placeholder="输入完整路径后回车定位，如 D:\Games\Saves"
+                      clearable @keyup.enter="expGoto" @keyup.esc="expCancelEdit" @clear="expCancelEdit">
+              <template #append><el-button @click="expGoto"><el-icon><Position /></el-icon>&nbsp;定位</el-button></template>
+            </el-input>
+            <template v-else-if="!dlgExplorer.path"><span class="crumb-seg current">此电脑</span></template>
             <template v-else-if="dlgExplorer.searching">
               <span class="crumb-seg current">「{{ dlgExplorer.keyword }}」的搜索结果（{{ dlgExplorer.entries.length }}）</span>
               <el-button link type="primary" size="small" style="margin-left:auto" @click="expList(dlgExplorer.path)">返回目录</el-button>
@@ -458,6 +463,10 @@
                 <span class="crumb-seg" :class="{ current: i === expCrumbSegments().length - 1 }" @click="expList(seg.path)">{{ seg.label }}</span>
               </template>
             </template>
+            <el-button v-if="!dlgExplorer.pathEditing && !dlgExplorer.searching" link type="primary" size="small"
+                       style="margin-left:auto;flex-shrink:0" title="点击后可直接输入完整路径定位" @click="expEditPath">
+              <el-icon><EditPen /></el-icon>&nbsp;输入路径
+            </el-button>
           </div>
           <el-table :data="expFiltered" size="small" class="exp-table" v-loading="dlgExplorer.loading"
                     highlight-current-row height="352" :empty-text="dlgExplorer.keyword && !dlgExplorer.searching ? '无匹配项' : '此文件夹为空'"

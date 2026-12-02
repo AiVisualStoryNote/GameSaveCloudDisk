@@ -1,0 +1,15 @@
+{
+  "version": "1.9.6",
+  "date": "2026-12-02",
+  "title": "同步目录对话框支持输入路径回车定位",
+  "summary": "「选择同步目录」对话框面包屑右侧新增「输入路径」入口：点击后面包屑切换为输入框（已在目录中时预填当前路径），输入完整路径回车或点「定位」直接跳转；路径不存在时弹出「无法定位目录」错误对话框提示「您输入的路径不存在，请检查是否有误」并保留输入便于修改；输入为文件时提示改用文件夹路径；自动去除首尾引号容错（兼容 Windows 复制文件地址）。Esc 或清空退出编辑态。",
+  "changes": [
+    { "type": "feature", "desc": "面包屑编辑态：expEditPath/expGoto/expCancelEdit，回车定位成功后恢复面包屑并提示已定位；失败弹 ElMessageBox 错误对话框且保持编辑态" },
+    { "type": "refactor", "desc": "expList/expHome/openExplorer 统一退出编辑态，避免切换目录后残留输入框" }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/app.js",
+    ".versions/1.9.6.json"
+  ]
+}
