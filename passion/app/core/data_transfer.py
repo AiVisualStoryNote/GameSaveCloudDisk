@@ -1,0 +1,253 @@
+"""全量项目数据导入导出：ZIP 打包（注册表 + 项目配置 + 备份历史快照）与覆盖式合并导入。
+
+导出包结构：
+    manifest.json                     应用标识与导出信息
+    registry.json                     项目注册表（与 save_proj/registry.json 同构）
+    projects/<项目名>/project.json     项目完整配置（含两页签备份历史条目）
+    projects/<项目名>/file_states.json 文件状态基线（如有）
+    projects/<项目名>/备份历史/<快照>/  备份历史快照文件（如有）
+
+安全与边界：
+    - Cookie 密文/密钥（save_proj/data、Cookie 备份）出于安全不进导出包，导入后需重新配置；
+    - 导入为覆盖式合并：同名项目整体覆盖、新项目追加，现有不冲突项目原样保留；
+    - 解压逐条校验防 zip-slip（路径穿越），目标一律限制在 save_proj 内。
+"""
+import json
+import shutil
+import time
+import zipfile
+from pathlib import Path
+from typing import Optional
+
+from .. import config
+from . import project_store
+from .project_store import ProjectError
+
+APP_TAG = "GameSaveCloudDisk"
+STAGING_DIR_NAME = "import_staging"
+
+
+class DataError(Exception):
+    """导入导出业务错误（message 面向用户）。"""
+
+    def __init__(self, message: str, status: int = 400, code: str = "DATA_ERROR"):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+
+
+def _snapshot_root(name: str) -> Path:
+    return project_store.save_proj_dir() / name / project_store.SNAP_DIR_NAME
+
+
+def export_zip(dest_dir: str) -> dict:
+    """把全部在册项目数据打包导出到目标目录，返回导出文件与统计。"""
+    d = Path(dest_dir)
+    if not d.is_dir():
+        raise DataError(f"导出目录不存在或不是文件夹：{dest_dir}", status=404)
+    names = [n for n in project_store.ensure_registry() if project_store.exists(n)]
+    if not names:
+        raise DataError("当前没有任何可导出的项目")
+
+    fname = f"{APP_TAG}_导出_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+    out = d / fname
+    snap_files = 0
+    try:
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            manifest = {
+                "app": APP_TAG,
+                "kind": "full-export",
+                "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "projects": names,
+                "note": "Cookie 凭据出于安全不包含在导出包内，导入后需重新配置",
+            }
+            z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            reg = project_store._load_registry()
+            z.writestr("registry.json", json.dumps(
+                {"projects": names}, ensure_ascii=False, indent=2))
+            for name in names:
+                base = project_store.save_proj_dir() / name
+                z.write(base / "project.json", f"projects/{name}/project.json")
+                states = base / "file_states.json"
+                if states.exists():
+                    z.write(states, f"projects/{name}/file_states.json")
+                root = base / project_store.SNAP_DIR_NAME
+                if root.is_dir():
+                    for p in sorted(root.rglob("*")):
+                        if p.is_file():
+                            z.write(p, f"projects/{name}/{project_store.SNAP_DIR_NAME}/{p.relative_to(root).as_posix()}")
+                            snap_files += 1
+    except OSError as e:
+        raise DataError(f"导出失败（目录不可写或磁盘异常）：{e}", status=500)
+    return {
+        "file": str(out),
+        "file_name": fname,
+        "projects": len(names),
+        "snapshot_files": snap_files,
+        "bytes": out.stat().st_size,
+    }
+
+
+# ============ 导入：两段式（预览 → 确认应用） ============
+
+def _staging_dir() -> Path:
+    p = config.DATA_DIR / STAGING_DIR_NAME
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _safe_target(dest_root: Path, rel_posix: str) -> Optional[Path]:
+    """计算解压目标路径并防 zip-slip；越界返回 None。"""
+    rel = Path(rel_posix.replace("/", "\\"))
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+    target = dest_root / rel
+    try:
+        if not target.resolve().is_relative_to(dest_root.resolve()):
+            return None
+    except OSError:
+        return None
+    return target
+
+
+def _read_zip_meta(z: zipfile.ZipFile) -> dict:
+    """校验导出包结构与清单，返回 {manifest, registry, project_names}。"""
+    names = set(z.namelist())
+    if "manifest.json" not in names or "registry.json" not in names:
+        raise DataError("这不是有效的导出包（缺少 manifest.json / registry.json）")
+    try:
+        manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+        reg = json.loads(z.read("registry.json").decode("utf-8"))
+    except Exception:
+        raise DataError("导出包内的清单文件损坏，无法读取")
+    if manifest.get("app") != APP_TAG or manifest.get("kind") != "full-export":
+        raise DataError("导出包应用标识不匹配，请使用本程序导出的数据包")
+    reg_names = reg.get("projects")
+    if not isinstance(reg_names, list):
+        raise DataError("导出包项目注册表损坏")
+    project_names = []
+    for n in reg_names:
+        if not isinstance(n, str) or f"projects/{n}/project.json" not in names:
+            continue
+        try:
+            if project_store.validate_name(n) == n:
+                project_names.append(n)
+        except ProjectError:
+            continue  # 名字非法的条目跳过，不影响其余
+    if not project_names:
+        raise DataError("导出包内没有可导入的项目")
+    return {"manifest": manifest, "reg_names": reg_names, "project_names": project_names}
+
+
+def _proj_prefix(name: str) -> str:
+    return f"projects/{name}/"
+
+
+def stage_import(data: bytes, filename: str) -> dict:
+    """接收上传的 ZIP 字节流：校验、暂存、解析预览信息。返回 token 供 apply 使用。"""
+    if not data:
+        raise DataError("上传内容为空")
+    if len(data) > 4 * 1024 * 1024 * 1024:
+        raise DataError("导出包超过 4GB 上限")
+    token = time.strftime("%Y%m%d%H%M%S") + "_" + str(abs(hash(filename)) % 10**8)
+    staged = _staging_dir() / f"{token}.zip"
+    staged.write_bytes(data)
+    try:
+        with zipfile.ZipFile(staged) as z:
+            meta = _read_zip_meta(z)
+            projects = []
+            for n in meta["project_names"]:
+                prefix = _proj_prefix(n)
+                snap_cnt = file_cnt = 0
+                for info in z.infolist():
+                    if info.filename == f"{prefix}project.json" or info.filename.endswith(f"{prefix}file_states.json"):
+                        continue
+                    if info.filename.startswith(prefix) and not info.is_dir():
+                        file_cnt += 1
+                        rel = info.filename[len(prefix):]
+                        if rel.startswith(f"{project_store.SNAP_DIR_NAME}/"):
+                            snap_cnt += 1
+                projects.append({"name": n, "snapshot_files": snap_cnt, "extra_files": file_cnt})
+    except zipfile.BadZipFile:
+        staged.unlink(missing_ok=True)
+        raise DataError("文件不是有效的 ZIP 压缩包")
+    except DataError:
+        staged.unlink(missing_ok=True)
+        raise
+    existing = set(project_store.ensure_registry())
+    conflicts = [p["name"] for p in projects if p["name"] in existing]
+    fresh = [p["name"] for p in projects if p["name"] not in existing]
+    return {
+        "token": token,
+        "file_name": filename,
+        "exported_at": meta["manifest"].get("exported_at"),
+        "projects": projects,
+        "overwrite": conflicts,
+        "new": fresh,
+    }
+
+
+def apply_import(token: str) -> dict:
+    """按 token 应用暂存的导出包：覆盖式合并导入到 save_proj。"""
+    token = (token or "").strip()
+    if not token or "/" in token or "\\" in token or ".." in token:
+        raise DataError("导入凭证不合法")
+    staged = _staging_dir() / f"{token}.zip"
+    if not staged.exists():
+        raise DataError("导入会话已过期，请重新选择导出包", status=404)
+    try:
+        with zipfile.ZipFile(staged) as z:
+            meta = _read_zip_meta(z)
+            sp_root = project_store.save_proj_dir()
+            reg = project_store.ensure_registry()
+            imported = overwritten = 0
+            for n in meta["project_names"]:
+                prefix = _proj_prefix(n)
+                # 1) 项目配置：读出 project.json → 调度运行态复位为停止 → 原子写回
+                try:
+                    pdata = json.loads(z.read(f"{prefix}project.json").decode("utf-8"))
+                except Exception:
+                    continue  # 单项目损坏跳过，不影响其余
+                for cfg in (pdata.get("clouds") or {}).values():
+                    if isinstance(cfg, dict):
+                        cfg["run_state"] = "stopped"
+                        cfg["run_started_at"] = None
+                pdir = sp_root / n
+                pdir.mkdir(parents=True, exist_ok=True)
+                (pdir / "project.json").write_text(
+                    json.dumps(pdata, ensure_ascii=False, indent=2), encoding="utf-8")
+                # 2) 其余文件（file_states.json、备份历史快照）逐条解压覆盖
+                for info in z.infolist():
+                    if info.is_dir() or not info.filename.startswith(prefix):
+                        continue
+                    rel = info.filename[len(prefix):]
+                    if rel in ("project.json", ""):
+                        continue
+                    target = _safe_target(pdir, rel)
+                    if target is None:
+                        continue  # 越界条目跳过
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(info) as src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                imported += 1
+                if n in reg:
+                    overwritten += 1
+                else:
+                    reg.append(n)
+            # 3) 注册表合并保存（现有不冲突项目保持原样）
+            project_store._save_registry(reg)
+    finally:
+        staged.unlink(missing_ok=True)
+    return {"imported": imported, "overwritten": overwritten, "added": imported - overwritten}
+
+
+def cleanup_staging(max_age_hours: float = 24) -> None:
+    """清理过期暂存包（尽力而为，供启动时调用）。"""
+    try:
+        cutoff = time.time() - max_age_hours * 3600
+        for f in _staging_dir().glob("*.zip"):
+            if f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+    except Exception:
+        pass

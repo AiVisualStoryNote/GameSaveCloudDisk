@@ -128,7 +128,7 @@ const AppRoot = {
       /* 对话框 */
       dlgCreate: { visible: false, name: '' },
       _toastJobs: {},               // 近期结束任务一次性提示去重（job_id -> true）
-      dlgExplorer: { visible: false, path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false, pathEditing: false, pathInput: '' },
+      dlgExplorer: { visible: false, mode: 'sync', path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false, pathEditing: false, pathInput: '' },
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '', selected: null, deleting: false },
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
@@ -643,6 +643,27 @@ const AppRoot = {
     /* ---------- 本地资源管理器 ---------- */
     async openExplorer() {
       const d = this.dlgExplorer;
+      d.mode = 'sync';
+      d.visible = true;
+      d.selected = null;
+      d.keyword = '';
+      d.searching = false;
+      d.pathEditing = false;
+      d.pathInput = '';
+      if (!d.drives.length) {
+        try {
+          const j = await api('GET', '/api/local/drives');
+          d.drives = j.drives;
+          d.userDirs = j.user_dirs;
+        } catch (e) { ElMessage.error(e.message); }
+      }
+      if (!d.path) this.expHome();
+      else this.expList(d.path);
+    },
+    /* 打开"选择导出目录"对话框：复用本地资源管理器，仅允许选文件夹 */
+    async openExport() {
+      const d = this.dlgExplorer;
+      d.mode = 'export';
       d.visible = true;
       d.selected = null;
       d.keyword = '';
@@ -793,6 +814,28 @@ const AppRoot = {
     async expConfirm() {
       const d = this.dlgExplorer;
       if (!d.selected) { ElMessage.warning('请先选中一个文件或文件夹'); return; }
+      if (d.mode === 'export') {
+        // 导出模式：选中项必须是文件夹，作为导出 ZIP 的目标目录
+        if (!d.selected.is_dir) { ElMessage.warning('请选中一个文件夹作为导出目录'); return; }
+        const dir = d.selected.path;
+        try {
+          await ElMessageBox.confirm(
+            `将把当前全部项目数据（项目配置 + 备份历史快照）打包导出到：\n${dir}\n\nCookie 凭据出于安全不包含在导出包内。`,
+            '确认导出', { confirmButtonText: '开始导出', cancelButtonText: '取消', type: 'info' }
+          );
+        } catch (_) { return; }
+        try {
+          d.loading = true;
+          const j = await api('POST', '/api/data/export', { dir });
+          d.visible = false;
+          await ElMessageBox.alert(
+            `导出完成。\n\n文件：${j.file_name}\n位置：${j.file}\n项目数：${j.projects}`,
+            '导出成功', { confirmButtonText: '知道了', type: 'success' }
+          ).catch(() => {});
+        } catch (e) { ElMessage.error(e.message); }
+        finally { d.loading = false; }
+        return;
+      }
       const patch = { sync_path: d.selected.path, is_file: !d.selected.is_dir };
       try {
         try {
@@ -811,6 +854,46 @@ const AppRoot = {
         d.visible = false;
         this.loadProject();
       } catch (e) { ElMessage.error(e.message); }
+    },
+
+    /* ---------- 全量数据导入 ---------- */
+    importData() {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.zip';
+      input.onchange = async () => {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        try {
+          // 预览：上传原始字节流（零依赖，免 multipart）
+          const r = await fetch('/api/data/import/preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name) },
+            body: await file.arrayBuffer(),
+          });
+          const j = await r.json();
+          if (!r.ok) throw new Error((j.detail && j.detail.message) || j.message || ('HTTP ' + r.status));
+          const line = (arr) => arr.map((n) => '「' + n + '」').join('、');
+          let detail = `导出时间：${j.exported_at || '—'}\n共 ${j.projects.length} 个项目\n`;
+          if (j.new.length) detail += `新增导入 ${j.new.length} 个：${line(j.new)}\n`;
+          if (j.overwrite.length) detail += `覆盖现有 ${j.overwrite.length} 个（同名项目数据将被覆盖）：${line(j.overwrite)}\n`;
+          detail += '备份历史快照一并导入（同名文件覆盖）\n现有其他不冲突的项目不受影响、不会被移除\nCookie 凭据不在导出包内，导入后需重新配置';
+          try {
+            await ElMessageBox.confirm(h('p', { style: 'white-space:pre-line;line-height:1.7;margin:0' }, detail), '确认导入', {
+              confirmButtonText: '开始导入', cancelButtonText: '取消', type: 'warning',
+            });
+          } catch (_) { return; }
+          const r2 = await fetch('/api/data/import/apply', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: j.token }),
+          });
+          const j2 = await r2.json();
+          if (!r2.ok) throw new Error((j2.detail && j2.detail.message) || j2.message || ('HTTP ' + r2.status));
+          ElMessage.success(`导入完成：新增 ${j2.added} 个、覆盖 ${j2.overwritten} 个项目`);
+          this.loadProjects();
+        } catch (e) { ElMessage.error(e.message); }
+      };
+      input.click();
     },
 
     /* ---------- 网盘目录浏览器 ---------- */

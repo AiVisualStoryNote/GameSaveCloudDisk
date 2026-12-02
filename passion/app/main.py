@@ -4,7 +4,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config
-from .api import backup, cloud, cookies, explorer, misc, projects
+from .api import backup, cloud, cookies, data, explorer, misc, projects
+from .core.data_transfer import DataError, cleanup_staging as data_transfer_cleanup
 from .core.project_store import ProjectError
 from .core.scheduler import scheduler
 from .providers.base import ProviderError
@@ -20,6 +21,7 @@ app.include_router(explorer.router, prefix="/api")
 app.include_router(cookies.router, prefix="/api")
 app.include_router(cloud.router, prefix="/api")
 app.include_router(backup.router, prefix="/api")
+app.include_router(data.router, prefix="/api")
 app.include_router(misc.router, prefix="/api")
 
 
@@ -42,9 +44,15 @@ async def project_error_handler(request: Request, exc: ProjectError):
     return JSONResponse(status_code=exc.status, content={"code": "PROJECT_ERROR", "message": exc.message})
 
 
+@app.exception_handler(DataError)
+async def data_error_handler(request: Request, exc: DataError):
+    return JSONResponse(status_code=exc.status, content={"code": "DATA_ERROR", "message": exc.message})
+
+
 @app.on_event("startup")
 def on_startup():
     config.ensure_dirs()
+    data_transfer_cleanup()
     # 凭据库已随模块导入加载；恢复运行中的调度任务
     result = scheduler.boot_restore()
     if result["restored"]:

@@ -1,0 +1,22 @@
+{
+  "version": "1.10.0",
+  "date": "2026-12-02",
+  "title": "全量项目数据导入导出（ZIP 打包含备份历史）",
+  "summary": "左栏新增「导入」「导出」按钮组：导出把全部在册项目（注册表 + 项目配置 + 文件状态基线 + 备份历史快照）打包为 ZIP 到用户选择的目录（复用本地目录浏览器对话框，仅可选文件夹）；导入选择 ZIP 后先预览校验（识别新增/覆盖项目、快照文件数），确认后覆盖式合并导入——同名项目整体覆盖（调度状态复位为停止）、新项目追加、现有不冲突项目原样保留，解压逐条防路径穿越。Cookie 凭据出于安全不进导出包，导入后需重新配置。",
+  "changes": [
+    { "type": "feature", "desc": "core/data_transfer.py：export_zip（全量打包）/ stage_import（校验暂存预览）/ apply_import（覆盖合并导入 + zip-slip 防护 + token 一次性）" },
+    { "type": "feature", "desc": "api/data.py 三接口：POST /data/export、POST /data/import/preview（octet-stream 原始字节上传，零 multipart 依赖）、POST /data/import/apply" },
+    { "type": "feature", "desc": "前端 aside 按钮组（新建项目主按钮 + 导入/导出并排小按钮）；导出模式复用 dlgExplorer（标题/确定文案动态化、必须选文件夹）；导入流程文件上传→预览确认→应用→刷新列表" },
+    { "type": "docs", "desc": "docs/04-API接口说明文档.md 更新至 v1.8（新增第 6 章导入导出接口）" }
+  ],
+  "files": [
+    "passion/app/core/data_transfer.py",
+    "passion/app/api/data.py",
+    "passion/app/main.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.10.0.json"
+  ]
+}

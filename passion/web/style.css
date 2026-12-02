@@ -77,7 +77,9 @@ body {
 .v-num { color: var(--primary); font-weight: 600; font-family: Consolas, monospace; }
 
 .aside-actions { padding: 14px 18px 6px; }
-.aside-actions .el-button { width: 100%; }
+.aside-actions .aa-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.aside-actions .aa-row .el-button { flex: 1; margin-left: 0; width: auto; }
+.aside-actions .aa-row:first-child .el-button { width: 100%; }
 
 /* 圆形爱心捐赠按钮：品牌区右上角，圆圈下方带「捐助」渐变小字 */
 .donate-btn {

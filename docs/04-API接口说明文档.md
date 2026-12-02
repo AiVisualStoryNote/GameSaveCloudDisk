@@ -1,6 +1,8 @@
 # API 接口说明文档 — GameSaveCloudDisk
 
-> 版本：v1.7 ｜ 日期：2026-11-25 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+> 版本：v1.8 ｜ 日期：2026-12-02 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+>
+> v1.8 变更：新增全量数据导入导出（6.x）——导出全部项目（注册表 + 配置 + 备份历史快照）为 ZIP 包；导入两段式（预览校验 + 覆盖式合并应用），上传采用原始字节流（octet-stream，零 multipart 依赖）；Cookie 凭据出于安全不进导出包。
 >
 > v1.4 变更：后台任务幂等加固——调度任务与自动刷新的启停全部幂等（重复启动/重复停止不重复创建、不报错），响应新增 `already_running`/`already_stopped` 标志；修复停止进行中被误判为运行中的竞态。
 >
@@ -539,6 +541,34 @@ History 条目（实测结构）：
 ### 5.5 `GET /api/projects/{name}/backup/history?cloud=baidu` — 备份历史
 
 响应：`{"history": [<History条目，最近20条，新的在前>]}`，条目结构见 1.1 节。
+
+---
+
+## 6. 全量数据导入导出（v1.8 新增）
+
+导出包为 ZIP：`manifest.json`（应用标识/导出时间/项目清单）+ `registry.json` + `projects/<项目名>/project.json` + `file_states.json`（如有）+ `备份历史/` 快照文件。**Cookie 凭据不包含**（导入后需重新配置）。
+
+### 6.1 `POST /api/data/export` — 导出全部项目
+
+请求：`{"dir": "D:\\导出目录"}`（必须为存在的文件夹）
+
+响应：`{"file": "D:\\导出目录\\GameSaveCloudDisk_导出_YYYYMMDD_HHMMSS.zip", "file_name": "...", "projects": 3, "snapshot_files": 44, "bytes": 123456}`
+
+### 6.2 `POST /api/data/import/preview` — 上传导出包并预览
+
+请求体：**原始 ZIP 字节流**（`Content-Type: application/octet-stream`，可选 `X-Filename` 头传递文件名）；后端校验清单与包结构、暂存并返回预览。
+
+响应：`{"token": "一次性导入凭证", "file_name": "...", "exported_at": "...", "projects": [{"name": "...", "snapshot_files": 2, "extra_files": 1}], "overwrite": ["与现有同名的项目"], "new": ["新增项目"]}`
+
+非法包（非 ZIP / 缺清单 / 应用标识不符 / 无有效项目）返回 400。
+
+### 6.3 `POST /api/data/import/apply` — 确认应用导入
+
+请求：`{"token": "<6.2 返回的凭证>"}`
+
+行为：**覆盖式合并**——同名项目整体覆盖（调度运行态复位为 stopped）、新项目追加；现有不冲突项目不受影响；解压逐条防 zip-slip。token 一次性，应用后即失效（重复使用返回 404）。
+
+响应：`{"imported": 1, "overwritten": 0, "added": 1}`
 
 ---
 

@@ -27,7 +27,13 @@
         <div class="v">当前版本 <span class="v-num">v{{ appVersion }}</span></div>
       </div>
       <div class="aside-actions">
-        <el-button type="primary" @click="openCreateProject"><el-icon><Plus /></el-icon>&nbsp;新建项目</el-button>
+        <div class="aa-row">
+          <el-button type="primary" class="aa-main" @click="openCreateProject"><el-icon><Plus /></el-icon>&nbsp;新建项目</el-button>
+        </div>
+        <div class="aa-row">
+          <el-button plain class="aa-sub" @click="importData" title="从导出包（ZIP）导入全部项目数据"><el-icon><Upload /></el-icon>&nbsp;导入</el-button>
+          <el-button plain class="aa-sub" @click="openExport" title="把全部项目数据（含备份历史）打包导出"><el-icon><Download /></el-icon>&nbsp;导出</el-button>
+        </div>
       </div>
       <div class="project-list">
         <div v-for="p in projects" :key="p.name" class="project-item" :class="{ active: p.name === selectedName }" @click="selectProject(p.name)">
@@ -416,7 +422,7 @@
     </el-dialog>
 
     <!-- ============ 本地资源管理器对话框 ============ -->
-    <el-dialog v-model="dlgExplorer.visible" title="选择同步目录（文件或文件夹）" width="920px" top="6vh">
+    <el-dialog v-model="dlgExplorer.visible" :title="dlgExplorer.mode === 'export' ? '选择导出目录' : '选择同步目录（文件或文件夹）'" width="920px" top="6vh">
       <div class="dlg-toolbar">
         <el-button size="small" :disabled="!dlgExplorer.path" @click="expUp"><el-icon><Back /></el-icon></el-button>
         <el-button size="small" @click="dlgExplorer.path && expList(dlgExplorer.path)"><el-icon><Refresh /></el-icon></el-button>
@@ -494,10 +500,17 @@
       </div>
       <template #footer>
         <span class="dlg-footer-hint" style="float:left;line-height:32px">
-          {{ dlgExplorer.selected ? '已选中：' + dlgExplorer.selected.path : '未选中（单击选择，双击文件夹进入）' }}
+          <template v-if="dlgExplorer.mode === 'export'">
+            {{ dlgExplorer.selected ? (dlgExplorer.selected.is_dir ? '导出到：' + dlgExplorer.selected.path : '请选择文件夹') : '选中一个文件夹作为导出目标（单击选择）' }}
+          </template>
+          <template v-else>
+            {{ dlgExplorer.selected ? '已选中：' + dlgExplorer.selected.path : '未选中（单击选择，双击文件夹进入）' }}
+          </template>
         </span>
         <el-button @click="dlgExplorer.visible = false">取消</el-button>
-        <el-button type="primary" :disabled="!dlgExplorer.selected" @click="expConfirm">确定</el-button>
+        <el-button type="primary" :disabled="!dlgExplorer.selected || (dlgExplorer.mode === 'export' && !dlgExplorer.selected.is_dir)" @click="expConfirm">
+          {{ dlgExplorer.mode === 'export' ? '导出到此目录' : '确定' }}
+        </el-button>
       </template>
     </el-dialog>
 
