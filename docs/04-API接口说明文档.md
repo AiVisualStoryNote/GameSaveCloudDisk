@@ -1,8 +1,10 @@
 # API 接口说明文档 — GameSaveCloudDisk
 
-> 版本：v1.8 ｜ 日期：2026-12-02 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
+> 版本：v1.9 ｜ 日期：2026-12-02 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
 >
-> v1.8 变更：新增全量数据导入导出（6.x）——导出全部项目（注册表 + 配置 + 备份历史快照）为 ZIP 包；导入两段式（预览校验 + 覆盖式合并应用），上传采用原始字节流（octet-stream，零 multipart 依赖）；Cookie 凭据出于安全不进导出包。
+> v1.9 变更：导入导出纳入 Cookie——导出包新增 credentials.json（全部 Cookie 记录 + 默认选用指针，明文）；导入合并语义（同名覆盖/异名追加/现有不删除/选用指针恢复）；预览与应用响应新增 credentials/cookies 统计。
+>
+> v1.8 变更：新增全量数据导入导出（6.x）——导出全部项目（注册表 + 配置 + 备份历史快照）为 ZIP 包；导入两段式（预览校验 + 覆盖式合并应用），上传采用原始字节流（octet-stream，零 multipart 依赖）。
 >
 > v1.4 变更：后台任务幂等加固——调度任务与自动刷新的启停全部幂等（重复启动/重复停止不重复创建、不报错），响应新增 `already_running`/`already_stopped` 标志；修复停止进行中被误判为运行中的竞态。
 >
@@ -544,9 +546,11 @@ History 条目（实测结构）：
 
 ---
 
-## 6. 全量数据导入导出（v1.8 新增）
+## 6. 全量数据导入导出（v1.8 新增，v1.10.2 增强）
 
-导出包为 ZIP：`manifest.json`（应用标识/导出时间/项目清单）+ `registry.json` + `projects/<项目名>/project.json` + `file_states.json`（如有）+ `备份历史/` 快照文件。**Cookie 凭据不包含**（导入后需重新配置）。
+导出包为 ZIP：`manifest.json`（应用标识/导出时间/项目清单）+ `registry.json` + `credentials.json`（Cookie 记录与默认选用，明文）+ `projects/<项目名>/project.json` + `file_states.json`（如有）+ `备份历史/` 快照文件。
+
+**Cookie（v1.10.2 起）**：导出包含全部 Cookie 记录（alias/raw/fields）与各网盘默认选用指针；导入为**合并语义**——同名覆盖、异名追加、现有 Cookie 一律不删除；包内 current 指针在别名存在时恢复选用，为空则不动现有。导入方按本机密钥重新加密落盘。
 
 ### 6.1 `POST /api/data/export` — 导出全部项目
 
@@ -558,7 +562,7 @@ History 条目（实测结构）：
 
 请求体：**原始 ZIP 字节流**（`Content-Type: application/octet-stream`，可选 `X-Filename` 头传递文件名）；后端校验清单与包结构、暂存并返回预览。
 
-响应：`{"token": "一次性导入凭证", "file_name": "...", "exported_at": "...", "projects": [{"name": "...", "snapshot_files": 2, "extra_files": 1}], "overwrite": ["与现有同名的项目"], "new": ["新增项目"]}`
+响应：`{"token": "一次性导入凭证", "file_name": "...", "exported_at": "...", "projects": [{"name": "...", "snapshot_files": 2, "extra_files": 1}], "overwrite": ["与现有同名的项目"], "new": ["新增项目"], "credentials": {"baidu": {"total": 3, "overwrite": ["主号"], "new": ["备用"], "current": "主号"}, "quark": {...}}}`
 
 非法包（非 ZIP / 缺清单 / 应用标识不符 / 无有效项目）返回 400。
 
@@ -568,7 +572,7 @@ History 条目（实测结构）：
 
 行为：**覆盖式合并**——同名项目整体覆盖（调度运行态复位为 stopped）、新项目追加；现有不冲突项目不受影响；解压逐条防 zip-slip。token 一次性，应用后即失效（重复使用返回 404）。
 
-响应：`{"imported": 1, "overwritten": 0, "added": 1}`
+响应：`{"imported": 1, "overwritten": 0, "added": 1, "cookies": {"added": 2, "overwritten": 1}}`
 
 ---
 

@@ -231,5 +231,52 @@ class CredentialStore:
             rec["raw"] = "; ".join(parts)
             self._save()
 
+    # ---------- 导入导出（明文 payload，落盘前统一走本机密钥加密） ----------
+    def export_payload(self) -> dict:
+        """导出全部 Cookie 记录与默认选用指针（深拷贝，含明文 raw，仅用于打包）。"""
+        import copy
+
+        with _LOCK:
+            return copy.deepcopy(self._data)
+
+    def merge_payload(self, payload: dict) -> dict:
+        """合并式导入：同名覆盖、异名追加、现有记录不删除；默认选用指针恢复为包内状态（该别名须存在）。"""
+        added = overwritten = 0
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with _LOCK:
+            for cloud, item in (payload or {}).items():
+                if cloud not in self._data or not isinstance(item, dict):
+                    continue
+                for c in item.get("cookies") or []:
+                    if not isinstance(c, dict):
+                        continue
+                    alias = (c.get("alias") or "").strip()
+                    raw = (c.get("raw") or "").strip()
+                    if not alias or not raw:
+                        continue
+                    fields = c.get("fields") if isinstance(c.get("fields"), dict) else parse_fields(raw)
+                    existing = self._find(cloud, alias)
+                    if existing:
+                        existing["raw"] = raw
+                        existing["fields"] = fields
+                        existing["updated_at"] = now  # 保留原 created_at
+                        overwritten += 1
+                    else:
+                        self._data[cloud]["cookies"].append({
+                            "alias": alias,
+                            "raw": raw,
+                            "fields": fields,
+                            "created_at": c.get("created_at") or now,
+                            "updated_at": now,
+                        })
+                        added += 1
+                cur = item.get("current")
+                if cur and self._find(cloud, cur):
+                    self._data[cloud]["current"] = cur
+                elif cur is None and not self._data[cloud]["cookies"]:
+                    self._data[cloud]["current"] = None
+            self._save()
+        return {"added": added, "overwritten": overwritten}
+
 
 credential_store = CredentialStore()

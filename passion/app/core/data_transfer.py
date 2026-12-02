@@ -21,10 +21,12 @@ from typing import Optional
 
 from .. import config
 from . import project_store
+from .credential_store import credential_store
 from .project_store import ProjectError
 
 APP_TAG = "GameSaveCloudDisk"
 STAGING_DIR_NAME = "import_staging"
+CREDENTIALS_FILE = "credentials.json"
 
 
 class DataError(Exception):
@@ -60,12 +62,15 @@ def export_zip(dest_dir: str) -> dict:
                 "kind": "full-export",
                 "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "projects": names,
-                "note": "Cookie 凭据出于安全不包含在导出包内，导入后需重新配置",
+                "credentials_included": True,
+                "note": "导出包含明文 Cookie 凭据（credentials.json），请妥善保管导出文件，避免泄露",
             }
             z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             reg = project_store._load_registry()
             z.writestr("registry.json", json.dumps(
                 {"projects": names}, ensure_ascii=False, indent=2))
+            # Cookie 记录（含各网盘默认选用指针）：明文写入，导入方合并时按本机密钥重新加密落盘
+            z.writestr(CREDENTIALS_FILE, json.dumps(credential_store.export_payload(), ensure_ascii=False, indent=2))
             for name in names:
                 base = project_store.save_proj_dir() / name
                 z.write(base / "project.json", f"projects/{name}/project.json")
@@ -137,7 +142,15 @@ def _read_zip_meta(z: zipfile.ZipFile) -> dict:
             continue  # 名字非法的条目跳过，不影响其余
     if not project_names:
         raise DataError("导出包内没有可导入的项目")
-    return {"manifest": manifest, "reg_names": reg_names, "project_names": project_names}
+    credentials = {}
+    if CREDENTIALS_FILE in names:
+        try:
+            raw_cred = json.loads(z.read(CREDENTIALS_FILE).decode("utf-8"))
+            if isinstance(raw_cred, dict):
+                credentials = raw_cred
+        except Exception:
+            credentials = {}  # Cookie 区块损坏不影响项目导入
+    return {"manifest": manifest, "reg_names": reg_names, "project_names": project_names, "credentials": credentials}
 
 
 def _proj_prefix(name: str) -> str:
@@ -178,6 +191,19 @@ def stage_import(data: bytes, filename: str) -> dict:
     existing = set(project_store.ensure_registry())
     conflicts = [p["name"] for p in projects if p["name"] in existing]
     fresh = [p["name"] for p in projects if p["name"] not in existing]
+    # Cookie 预览统计（逐网盘：同名覆盖 / 异名新增）
+    cred_preview = {}
+    for cloud, item in (meta.get("credentials") or {}).items():
+        if cloud not in config.CLOUD_IDS or not isinstance(item, dict):
+            continue
+        cookies = [c for c in item.get("cookies") or [] if isinstance(c, dict) and c.get("alias")]
+        names_now = set(credential_store.aliases(cloud))
+        cred_preview[cloud] = {
+            "total": len(cookies),
+            "overwrite": [c["alias"] for c in cookies if c.get("alias") in names_now],
+            "new": [c["alias"] for c in cookies if c.get("alias") not in names_now],
+            "current": item.get("current"),
+        }
     return {
         "token": token,
         "file_name": filename,
@@ -185,6 +211,7 @@ def stage_import(data: bytes, filename: str) -> dict:
         "projects": projects,
         "overwrite": conflicts,
         "new": fresh,
+        "credentials": cred_preview,
     }
 
 
@@ -237,9 +264,16 @@ def apply_import(token: str) -> dict:
                     reg.append(n)
             # 3) 注册表合并保存（现有不冲突项目保持原样）
             project_store._save_registry(reg)
+            # 4) Cookie 合并导入：同名覆盖、异名追加、现有记录不删除；默认选用指针恢复
+            cred_result = credential_store.merge_payload(meta.get("credentials") or {})
     finally:
         staged.unlink(missing_ok=True)
-    return {"imported": imported, "overwritten": overwritten, "added": imported - overwritten}
+    return {
+        "imported": imported,
+        "overwritten": overwritten,
+        "added": imported - overwritten,
+        "cookies": cred_result,
+    }
 
 
 def cleanup_staging(max_age_hours: float = 24) -> None:

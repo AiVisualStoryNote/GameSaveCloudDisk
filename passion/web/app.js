@@ -833,7 +833,7 @@ const AppRoot = {
         const dir = d.selected.path;
         try {
           await ElMessageBox.confirm(
-            `将把当前全部项目数据（项目配置 + 备份历史快照）打包导出到：\n${dir}\n\nCookie 凭据出于安全不包含在导出包内。`,
+            `将把当前全部项目数据（项目配置 + 备份历史快照 + Cookie 记录）打包导出到：\n${dir}\n\n注意：导出包含明文 Cookie 凭据（含各网盘默认选用），请妥善保管导出文件，避免泄露。`,
             '确认导出', { confirmButtonText: '开始导出', cancelButtonText: '取消', type: 'info' }
           );
         } catch (_) { return; }
@@ -890,7 +890,14 @@ const AppRoot = {
           let detail = `导出时间：${j.exported_at || '—'}\n共 ${j.projects.length} 个项目\n`;
           if (j.new.length) detail += `新增导入 ${j.new.length} 个：${line(j.new)}\n`;
           if (j.overwrite.length) detail += `覆盖现有 ${j.overwrite.length} 个（同名项目数据将被覆盖）：${line(j.overwrite)}\n`;
-          detail += '备份历史快照一并导入（同名文件覆盖）\n现有其他不冲突的项目不受影响、不会被移除\nCookie 凭据不在导出包内，导入后需重新配置';
+          detail += '备份历史快照一并导入（同名文件覆盖）\n现有其他不冲突的项目不受影响、不会被移除\n';
+          const cloudNames2 = { baidu: '百度网盘', quark: '夸克网盘' };
+          const cred = j.credentials || {};
+          const credLines = Object.keys(cred)
+            .filter((c) => cred[c] && cred[c].total)
+            .map((c) => `· ${cloudNames2[c] || c}：Cookie ${cred[c].total} 条（新增 ${(cred[c].new || []).length}、覆盖 ${(cred[c].overwrite || []).length}），默认选用恢复为「${cred[c].current || '无'}」`);
+          if (credLines.length) detail += `Cookie 记录合并导入（同名覆盖、异名追加，现有 Cookie 不会被删除）\n${credLines.join('\n')}\n`;
+          else detail += '导出包内无 Cookie 记录\n';
           try {
             await ElMessageBox.confirm(h('p', { style: 'white-space:pre-line;line-height:1.7;margin:0' }, detail), '确认导入', {
               confirmButtonText: '开始导入', cancelButtonText: '取消', type: 'warning',
@@ -902,7 +909,8 @@ const AppRoot = {
           });
           const j2 = await r2.json();
           if (!r2.ok) throw new Error((j2.detail && j2.detail.message) || j2.message || ('HTTP ' + r2.status));
-          ElMessage.success(`导入完成：新增 ${j2.added} 个、覆盖 ${j2.overwritten} 个项目`);
+          const ck = j2.cookies ? `；Cookie 新增 ${j2.cookies.added} 条、覆盖 ${j2.cookies.overwritten} 条` : '';
+          ElMessage.success(`导入完成：新增 ${j2.added} 个、覆盖 ${j2.overwritten} 个项目${ck}`);
           this.loadProjects();
         } catch (e) { ElMessage.error(e.message); }
       };

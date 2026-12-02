@@ -1,0 +1,17 @@
+{
+  "version": "1.10.2",
+  "date": "2026-12-02",
+  "title": "导出包含 Cookie 记录（合并式导入）",
+  "summary": "导出包新增 credentials.json：全部 Cookie 记录（含 raw/fields）与各网盘默认选用指针一并导出；导入改为合并语义——同名覆盖、异名追加、现有 Cookie 一律不删除不改动，包内默认选用指针恢复（该别名须存在，包内为空则不动现有选用）。导入方按本机密钥重新加密落盘。预览确认框逐网盘展示 Cookie 新增/覆盖统计，导出确认框提示明文凭据保管。",
+  "changes": [
+    { "type": "feature", "desc": "credential_store 新增 export_payload/merge_payload：深拷贝导出与合并式导入（同名覆盖保留原 created_at、异名追加、current 恢复）" },
+    { "type": "feature", "desc": "data_transfer 导出写 credentials.json（manifest 标记 credentials_included）；预览响应新增 credentials 逐网盘统计（total/overwrite/new/current）；apply 返回 cookies 合并结果" },
+    { "type": "feat", "desc": "前端导出确认文案改为含 Cookie 说明与明文保管警示；导入确认框展示各网盘 Cookie 统计；成功提示带 Cookie 计数" }
+  ],
+  "files": [
+    "passion/app/core/credential_store.py",
+    "passion/app/core/data_transfer.py",
+    "passion/web/app.js",
+    ".versions/1.10.2.json"
+  ]
+}
