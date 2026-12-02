@@ -1,0 +1,15 @@
+{
+  "version": "1.10.3",
+  "date": "2026-12-02",
+  "title": "修复本地对话框删除文件假成功问题",
+  "summary": "修复「选择同步目录/选择导出目录」对话框删除文件或文件夹无效却提示已删除的问题。根因：delete_entry 文件分支调用 _force_remove(str(p), None) 参数顺序传反（func 位传了路径、path 位传了 None），os.chmod(None) 抛 TypeError 被静默吞掉，文件删除自实现起始终无效。修复：文件分支直接 chmod 清只读后 unlink（失败如实抛错）；目录 rmtree 改用 onexc 回调（Python 3.13 规范，旧 onerror 已弃用）；删除完成后增加存在性兜底校验，被占用等部分失败场景返回 409 并提示「文件或文件夹可能正被其他程序占用，请关闭占用程序后重试」，不再假成功。",
+  "changes": [
+    { "type": "fix", "desc": "explorer.delete_entry 文件分支参数顺序修复（原 _force_remove(str(p), None) 传反）" },
+    { "type": "fix", "desc": "目录删除改 shutil.rmtree(onexc=...)（3.13 弃用 onerror）；删除后 exists 兜底校验，占用场景 409 如实报错" },
+    { "type": "fix", "desc": "单文件删除不再静默吞异常，失败带具体原因抛 500" }
+  ],
+  "files": [
+    "passion/app/core/explorer.py",
+    ".versions/1.10.3.json"
+  ]
+}

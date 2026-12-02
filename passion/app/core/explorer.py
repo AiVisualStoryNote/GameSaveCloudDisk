@@ -153,30 +153,33 @@ def mkdir(parent: str, name: str) -> str:
 
 
 def delete_entry(path: str) -> None:
-    """删除文件或文件夹（递归）。根目录与不存在的路径拒绝。"""
+    """删除文件或文件夹（递归）。根目录与不存在的路径拒绝；删除后校验，部分失败如实报错。"""
     p = Path(path)
     if not p.exists():
         raise ExplorerError(f"路径不存在：{path}", status=404)
     if p.parent == p:  # 盘符根目录
         raise ExplorerError("不能删除磁盘根目录")
-    try:
-        if p.is_dir():
-            shutil.rmtree(str(p), onerror=_force_remove)
-        else:
-            _force_remove(str(p), None)
-    except Exception as e:
-        raise ExplorerError(f"删除失败：{e}", status=500)
+    if p.is_dir():
+        try:
+            shutil.rmtree(str(p), onexc=_force_remove)
+        except Exception as e:
+            raise ExplorerError(f"删除失败：{e}", status=500)
+    else:
+        try:
+            os.chmod(str(p), stat.S_IWRITE)  # 清除只读属性
+            p.unlink()
+        except Exception as e:
+            raise ExplorerError(f"删除失败：{e}", status=500)
+    # 兜底校验：子项被占用等场景 rmtree 借助回调"尽力而为"后目录可能仍在，必须如实报错而非假成功
+    if p.exists():
+        raise ExplorerError("删除失败：文件或文件夹可能正被其他程序占用，请关闭占用程序后重试", status=409)
 
 
-def _force_remove(func, path, exc_info=None):
-    """处理只读属性的删除。"""
+def _force_remove(func, path, exc):
+    """rmtree onexc 回调：清除只读属性后重试删除；仍失败则静默跳过（由 delete_entry 的 exists 校验兜底报错）。"""
     try:
-        if func is None:
-            os.chmod(path, stat.S_IWRITE)
-            os.unlink(path)
-        else:
-            os.chmod(path, stat.S_IWRITE)
-            func(path)
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
     except Exception:
         pass
 
