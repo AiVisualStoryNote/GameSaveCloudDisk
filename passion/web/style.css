@@ -458,13 +458,13 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .hist-ops .el-button + .el-button { margin-left: 0; }
 
 /* 覆盖性恢复操作的按钮配色（暗色主题定制，替换默认 warning 黄底白字）：
-   同步文件=琥珀实底+深色粗体字（行动入口，对比最强）；
+   同步文件=透明底+绿描边+亮绿粗体字（绿色为行动色，与 primary 蓝区分且醒目）；
    还原=半透明琥珀底+亮琥珀粗体字+实描边（表格行内高频，醒目不喧宾夺主） */
 .el-button.btn-sync {
-  background: #f0a52e; border-color: #f0a52e; color: #2b1d00; font-weight: 600;
+  background: transparent; border-color: rgba(63, 178, 127, 0.75); color: #5fd8a8; font-weight: 600;
 }
 .el-button.btn-sync:hover, .el-button.btn-sync:focus {
-  background: #ffb84d; border-color: #ffb84d; color: #2b1d00;
+  background: rgba(63, 178, 127, 0.16); border-color: #3fb27f; color: #85e8bd;
 }
 .el-button.btn-restore {
   background: rgba(240, 165, 46, 0.14); border-color: rgba(240, 165, 46, 0.7);
