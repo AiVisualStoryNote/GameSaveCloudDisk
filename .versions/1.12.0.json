@@ -1,0 +1,20 @@
+{
+  "version": "1.12.0",
+  "date": "2026-12-03",
+  "title": "同步目录一键打开（Windows 资源管理器定位）",
+  "summary": "同步目录卡的「文件状态」行新增「打开目录」按钮（主题蓝 plain 风格 + FolderOpened 图标）：点击后调用 Windows 资源管理器打开当前项目的同步目录，方便用户直接查看存档文件。目录项目直接打开该目录；单文件项目 /select 定位到文件所在目录并选中。前提约束：同步目录未设置时按钮禁用（该行仅在已设置目录项目时渲染，双保险）；目录已被移动/删除返回 400 如实提示。新增 POST /api/projects/{name}/open-dir 接口，explorer 以 Popen 非阻塞调用。",
+  "changes": [
+    { "type": "feature", "desc": "文件状态行新增「打开目录」按钮：打开/定位当前同步目录（目录直接打开；单文件 /select 定位）" },
+    { "type": "feature", "desc": "新增 POST /api/projects/{name}/open-dir：未设置同步目录 400、目录不存在 400、项目不存在 404，explorer Popen 非阻塞" },
+    { "type": "docs", "desc": "README 功能特性、使用说明、API 文档同步补充打开目录说明" }
+  ],
+  "files": [
+    "passion/app/api/projects.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md",
+    "README.md",
+    ".versions/1.12.0.json"
+  ]
+}

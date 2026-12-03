@@ -1,4 +1,5 @@
 """项目 CRUD 与配置更新 API（含跨网盘目录同步、一致性检查）。"""
+import subprocess
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -126,6 +127,30 @@ def refresh_file_states(name: str):
     """
     try:
         return project_store.scan_file_states(name)
+    except ProjectError as e:
+        http_err(e)
+
+
+@router.post("/projects/{name}/open-dir")
+def open_sync_dir(name: str):
+    """用 Windows 资源管理器打开/定位当前项目的同步目录。
+
+    目录项目：直接打开该目录；单文件项目：/select 定位到文件所在目录并选中文件。
+    explorer 返回码恒为 1，不作为成败依据；Popen 非阻塞，不拖慢接口响应。
+    """
+    try:
+        data = project_store.load(name)
+        path = data.get("sync_path")
+        if not path:
+            raise ProjectError("尚未设置同步目录，请先选择同步目录")
+        p = Path(path)
+        if not p.exists():
+            raise ProjectError("同步目录不存在（可能已被移动、重命名或删除）")
+        if p.is_file():
+            subprocess.Popen(f'explorer /select,"{p}"')
+        else:
+            subprocess.Popen(["explorer", str(p)])
+        return {"ok": True}
     except ProjectError as e:
         http_err(e)
 

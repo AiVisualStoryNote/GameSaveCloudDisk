@@ -77,6 +77,9 @@
             <el-button size="small" :loading="scanning" @click="refreshFileStates">
               <el-icon><Refresh /></el-icon>&nbsp;刷新文件状态
             </el-button>
+            <el-button size="small" type="primary" plain :disabled="!projectDetail.sync_path" @click="openSyncDir">
+              <el-icon><FolderOpened /></el-icon>&nbsp;打开目录
+            </el-button>
             <span class="dlg-footer-hint">{{ fileScanHint() }}</span>
           </div>
         </div>
@@ -676,6 +679,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261203a"></script>
+  <script src="/app.js?v=20261203b"></script>
 </body>
 </html>

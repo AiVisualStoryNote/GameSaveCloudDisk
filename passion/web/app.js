@@ -361,6 +361,14 @@ const AppRoot = {
     },
 
     /* ---------- 文件状态监控（本地变化检测 → 一致性标记刷新） ---------- */
+    async openSyncDir() {
+      if (!this.selectedName || !this.projectDetail.sync_path) return;
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/open-dir`);
+        ElMessage.success('已在 Windows 资源管理器中打开同步目录');
+      } catch (e) { ElMessage.error(e.message); }
+    },
+
     async refreshFileStates() {
       if (!this.selectedName) return;
       this.scanning = true;
@@ -1208,7 +1216,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203a 加载：路径输入定位/凭据折叠/选中目标确定/历史分页筛选/历史收藏别名/还原预检/暂停式通知');
+console.log('[GSCD] app.js v20261203b 加载：路径输入定位/凭据折叠/选中目标确定/历史分页筛选/历史收藏别名/还原预检/打开同步目录/暂停式通知');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
