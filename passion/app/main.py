@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config
-from .api import backup, cloud, cookies, data, explorer, misc, projects
+from .api import backup, cloud, cookies, data, explorer, misc, projects, update
 from .core.data_transfer import DataError, cleanup_staging as data_transfer_cleanup
 from .core.project_store import ProjectError
 from .core.scheduler import scheduler
@@ -23,6 +23,7 @@ app.include_router(cloud.router, prefix="/api")
 app.include_router(backup.router, prefix="/api")
 app.include_router(data.router, prefix="/api")
 app.include_router(misc.router, prefix="/api")
+app.include_router(update.router, prefix="/api")
 
 
 @app.middleware("http")

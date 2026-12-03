@@ -622,3 +622,42 @@ History 条目（实测结构）：
 | 定时状态机（关网页不停/开关联动停止/持久化自恢复） | 5.2-5.4 + 0.1 boot_restore |
 | 同步目录不存在红色警告并禁用网盘区 | 2.6 + 前端 checkSyncPath |
 | 严禁误删网盘已有文件 | 引擎层约束：仅删除备份目标目录内的同名项与 `.GameSaveCloudDisk`，不暴露任何网盘删除 API |
+| 应用自动更新（GitHub 检查/下载/静默部署） | 7.1-7.4 |
+
+---
+
+## 7. 应用自动更新（api/update.py，v1.13.0 新增）
+
+基于 GitHub Releases 的应用自更新。整体流程：启动时前端调 7.1 检查 → 有新版本时左栏版本号旁显示「可更新」标签 → 点击弹出更新对话框 → 选择自动更新后调 7.2 下载（前端轮询 7.3 展示进度）→ 下载解压完成后前端自动调 7.4 部署：服务退出、部署脚本逐项覆盖安装目录并重启服务。**仅发布目录（安装根存在 `.packaged` 标记）支持下载与部署**，开发目录仅提供版本检查（7.2/7.4 返回 400）。
+
+安全约束：部署脚本只覆盖更新包内存在的顶层项（目录 robocopy /E、文件 copy /Y），绝不整目录镜像，安装目录内的 `save_proj/` 用户数据不受影响；部署前检查引擎任务，有备份/还原任务进行中时拒绝安装（409）。
+
+### 7.1 `GET /api/update/check` — 检查最新版本
+
+行为：查询 GitHub `releases/latest`（5 分钟缓存），与本地版本按语义版本逐段比较。**网络失败不报错**：返回 `offline=true`，前端静默处理。
+
+响应：`{"has_update": true, "offline": false, "current_version": "1.12.0", "latest_version": "1.13.0", "notes": "<Release 说明 markdown，截取前 1200 字>", "published_at": "...", "asset": {"name": "GameSaveCloudDisk_v1.13.0.zip", "size": 42495225, "download_url": "https://github.com/.../releases/download/..."}, "can_auto_update": true}`
+
+### 7.2 `POST /api/update/download` — 开始下载
+
+行为：后端重新查询 latest 并选取 ZIP 附件（不信任前端传参），后台线程下载到 `%TEMP%\gscd_update\` 并解压校验（更新包必须含 `GameSaveCloudDisk/` 顶层目录），完成后生成部署脚本等待部署。
+
+响应：`{"state": "downloading", "percent": 0, "downloaded": 0, "total": 42495225, "message": "正在下载 v1.13.0 更新包…", "error": "", "latest_version": "1.13.0"}`
+
+错误：400 开发目录 / 当前已最新 / Release 无 ZIP 附件 / 无法连接 GitHub；409 已有更新在进行中。
+
+### 7.3 `GET /api/update/download/status` — 下载/部署进度
+
+响应（state 状态机）：`{"state": "idle|downloading|extracting|ready|deploying|error", "percent": 0-100, "downloaded": 123, "total": 42495225, "message": "...", "error": "", "latest_version": "1.13.0"}`
+
+- `ready`：更新包就绪，前端自动调 7.4 部署
+- `error`：`error` 字段含失败原因，前端提供重新下载/手动更新入口
+
+### 7.4 `POST /api/update/apply` — 部署更新并重启服务
+
+前置：state 必须为 `ready`；无进行中的备份/还原任务。
+
+行为：脱离启动部署脚本（等待本服务进程退出 → 逐项覆盖安装目录 → 拉起启动器 exe → 清理临时目录并自删）→ 本服务进程约 1.5 秒后自动退出。前端随即转入"服务重启中"等待态，轮询 `/api/version` 直到服务恢复。
+
+响应：`{"exiting": true}`；错误：400 未就绪/开发目录；409 有任务进行中。
+

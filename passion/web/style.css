@@ -479,3 +479,21 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .sw-stamp { font-family: Consolas, monospace; font-size: 12px; color: var(--text); word-break: break-all; }
 .sw-time { font-size: 12px; color: #ffd479; margin-top: 4px; }
 .sw-tip { margin-top: 10px; font-size: 12px; color: var(--text-dim); }
+
+/* ============ 应用自动更新 ============ */
+/* 版本号旁的"可更新"标签：可点击、悬浮上浮高亮 */
+.upd-tag { margin-left: 6px; cursor: pointer; vertical-align: middle; transition: transform .15s, box-shadow .15s; }
+.upd-tag:hover { transform: translateY(-1px); box-shadow: 0 2px 10px rgba(217, 161, 60, .45); }
+/* 更新对话框：版本对比行 */
+.upd-versions { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-dim); margin-bottom: 12px; }
+.upd-versions .upd-new { color: var(--success); font-size: 15px; }
+/* 更新说明滚动区（Release markdown 原文，保留换行） */
+.upd-notes {
+  background: var(--panel); border: 1px solid var(--border-soft); border-radius: 8px;
+  padding: 10px 12px; margin-bottom: 14px; max-height: 180px; overflow-y: auto;
+}
+.upd-notes-title { font-size: 12px; color: var(--text-faint); margin-bottom: 6px; }
+.upd-notes pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 12px; line-height: 1.7; color: var(--text-dim); }
+/* 开发目录下自动更新选项禁用态 */
+.sync-choice.upd-disabled { opacity: .55; filter: grayscale(.5); }
+.sync-choice.upd-disabled:hover { border-color: var(--border); background: var(--card); transform: none; }

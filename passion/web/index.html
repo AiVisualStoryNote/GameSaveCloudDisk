@@ -24,7 +24,7 @@
         </div>
         <div class="t"><el-icon><Cpu /></el-icon>游戏存档云备份管理器</div>
         <div class="s">GameSaveCloudDisk · save_proj 项目库</div>
-        <div class="v">当前版本 <span class="v-num">v{{ appVersion }}</span></div>
+        <div class="v">当前版本 <span class="v-num">v{{ appVersion }}</span><el-tag v-if="updateInfo.has_update" class="upd-tag" type="warning" effect="dark" size="small" @click="openUpdateDlg" title="发现新版本，点击查看并更新">可更新 v{{ updateInfo.latest_version }}</el-tag></div>
       </div>
       <div class="aside-actions">
         <div class="aa-row">
@@ -49,7 +49,7 @@
         </div>
       </div>
       <div class="aside-footer">
-        <div class="af-version">当前版本 <span class="v-num">v{{ appVersion }}</span></div>
+        <div class="af-version">当前版本 <span class="v-num">v{{ appVersion }}</span><el-tag v-if="updateInfo.has_update" class="upd-tag" type="warning" effect="dark" size="small" @click="openUpdateDlg" title="发现新版本，点击查看并更新">可更新 v{{ updateInfo.latest_version }}</el-tag></div>
         <div>项目存放于工程 save_proj/ 目录 · {{ projects.length }} 个项目</div>
       </div>
     </el-aside>
@@ -672,6 +672,74 @@
         <el-button type="primary" :loading="dlgCookieEditor.saving" @click="saveCookie">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- ============ 应用更新对话框（自动更新 / 手动更新两个选项） ============ -->
+    <el-dialog v-model="dlgUpdate.visible" title="发现新版本" width="560px" align-center>
+      <div class="upd-versions">
+        <span>当前版本 <b class="v-num">v{{ appVersion }}</b></span>
+        <el-icon><ArrowRight /></el-icon>
+        <span>最新版本 <b class="v-num upd-new">v{{ dlgUpdate.latest }}</b></span>
+      </div>
+      <div class="upd-notes" v-if="dlgUpdate.notes">
+        <div class="upd-notes-title">更新说明</div>
+        <pre>{{ dlgUpdate.notes }}</pre>
+      </div>
+      <div class="sync-choice" :class="{ 'upd-disabled': !updateInfo.can_auto_update }" @click="startAutoUpdate" :title="updateInfo.can_auto_update ? '' : '开发目录运行不支持自动更新'">
+        <el-icon class="sc-icon"><Download /></el-icon>
+        <div class="sc-main">
+          <div class="sc-title">自动更新（GitHub 下载）<el-tag v-if="!updateInfo.can_auto_update" size="small" type="info" plain style="margin-left:8px">开发目录不可用</el-tag></div>
+          <div class="sc-desc">{{ updateInfo.can_auto_update ? '自动从 GitHub 下载最新版本并覆盖安装（保留 save_proj 用户数据），完成后服务自动重启，约需 1-2 分钟' : '开发目录运行不支持自动更新，请通过 Git 拉取源码更新' }}</div>
+        </div>
+        <el-icon class="sc-arrow"><ArrowRight /></el-icon>
+      </div>
+      <div class="sync-choice" @click="goManualUpdate">
+        <el-icon class="sc-icon"><Link /></el-icon>
+        <div class="sc-main">
+          <div class="sc-title">手动更新（官网下载）</div>
+          <div class="sc-desc">点击后将在浏览器新页签打开官网：在「常用工具」分类搜索「游戏存档云备份」，下载最新版压缩包，完整解压后覆盖本程序目录即可完成更新（save_proj 用户数据会自动保留）</div>
+        </div>
+        <el-icon class="sc-arrow"><ArrowRight /></el-icon>
+      </div>
+      <template #footer>
+        <el-button @click="dlgUpdate.visible = false">稍后再说</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 更新进度对话框（下载进度条 / 部署重启状态） ============ -->
+    <el-dialog v-model="dlgUpd.visible" title="正在更新" width="520px" align-center :close-on-click-modal="false" :show-close="dlgUpd.state === 'error' || !dlgUpd.busy">
+      <div class="sync-progress-box">
+        <template v-if="dlgUpd.state === 'error'">
+          <el-alert type="error" :closable="false" show-icon :title="'更新失败：' + dlgUpd.error" />
+        </template>
+        <template v-else-if="dlgUpd.state === 'restarting'">
+          <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;正在部署更新并重启服务，请耐心等待…</div>
+          <el-progress :percentage="100" :stroke-width="14" striped striped-flow :indeterminate="true" :duration="2" />
+          <div class="sp-file">正在覆盖安装程序文件（保留用户数据），约需 1-2 分钟，完成后会自动提示</div>
+        </template>
+        <template v-else>
+          <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;{{ dlgUpd.message || '正在更新…' }}</div>
+          <el-progress :percentage="dlgUpd.percent" :stroke-width="14" striped striped-flow />
+          <div class="sp-file">{{ fmtBytes(dlgUpd.downloaded) }} / {{ fmtBytes(dlgUpd.total) }}</div>
+          <div class="sp-sub" v-if="dlgUpd.applyFailed">{{ dlgUpd.message }}</div>
+        </template>
+      </div>
+      <template #footer>
+        <template v-if="dlgUpd.state === 'error'">
+          <el-button @click="goManualUpdate">手动更新</el-button>
+          <el-button type="primary" @click="startAutoUpdate">重新下载</el-button>
+        </template>
+        <template v-else-if="dlgUpd.applyFailed">
+          <el-button @click="dlgUpd.visible = false">稍后再说</el-button>
+          <el-button type="primary" @click="applyUpdateNow">立即安装</el-button>
+        </template>
+        <template v-else-if="dlgUpd.state === 'restarting'">
+          <el-button disabled>更新中…</el-button>
+        </template>
+        <template v-else>
+          <el-button @click="dlgUpd.visible = false">后台运行</el-button>
+        </template>
+      </template>
+    </el-dialog>
   </el-container>
   </script>
 
@@ -679,6 +747,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261203b"></script>
+  <script src="/app.js?v=20261203c"></script>
 </body>
 </html>

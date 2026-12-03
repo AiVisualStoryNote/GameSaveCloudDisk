@@ -1,0 +1,25 @@
+{
+  "version": "1.13.0",
+  "date": "2026-12-03",
+  "title": "应用自动更新（GitHub 检查 / 下载 / 静默部署）",
+  "summary": "新增基于 GitHub Releases 的应用自更新：启动即检查最新版本，发现新版本时左栏版本号旁显示「可更新」标签；点击弹出更新对话框，提供「自动更新（GitHub 下载）」与「手动更新（官网下载）」两个选项。自动更新带下载进度条，下载解压校验完成后自动部署：部署脚本等待服务退出后逐项覆盖安装目录（robocopy /E + copy /Y，绝不整目录镜像，save_proj 用户数据完整保留），随后拉起启动器重启服务。部署前检查引擎任务，有备份/还原进行中时拒绝安装（409）。开发目录（无 .packaged）仅提供版本检查，下载/部署返回 400。",
+  "changes": [
+    { "type": "feature", "desc": "新增 core/update.py：GitHub releases/latest 版本检查（5 分钟缓存、网络失败静默 offline）、后台线程下载（512KB 分块实时进度）、ZIP 解压校验（必须含 GameSaveCloudDisk 顶层目录）、部署脚本生成（GBK 编码中文路径、按 PID 等待服务退出、目录 robocopy /E 文件 copy /Y、exe 最后覆盖、自删清理）" },
+    { "type": "feature", "desc": "新增 4 个接口：GET /api/update/check（检查最新版本）、POST /api/update/download（开始下载，后端自查 latest 防伪造）、GET /api/update/download/status（进度轮询状态机 idle/downloading/extracting/ready/deploying/error）、POST /api/update/apply（部署更新并重启服务）" },
+    { "type": "feature", "desc": "前端：品牌区与左栏底部版本号旁新增「可更新 vX.Y.Z」可点击标签（悬浮上浮高亮）；「发现新版本」对话框（版本对比 + 更新说明滚动区 + 自动/手动两个选项卡片）；更新进度对话框（进度条 + MB 文本 + 部署重启等待态 + 失败重试/手动更新入口）；启动时静默检查更新" },
+    { "type": "feature", "desc": "自动更新全程保障：部署前检查引擎任务拒绝并发安装；前端在服务退出后自动轮询 /api/version 等待重启并提示更新成功（超时 8 分钟给出手动恢复指引）；手动更新新页签打开官网「常用工具」分类页并给出搜索指引" },
+    { "type": "docs", "desc": "docs/04-API接口说明文档.md 新增第 7 章（自动更新 4 接口）；docs/使用说明.md 新增第 11 节「应用自动更新」；README 功能特性补自动更新条目" }
+  ],
+  "files": [
+    "passion/app/core/update.py",
+    "passion/app/api/update.py",
+    "passion/app/main.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md",
+    "README.md",
+    ".versions/1.13.0.json"
+  ]
+}

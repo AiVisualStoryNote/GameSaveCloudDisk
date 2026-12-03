@@ -145,8 +145,13 @@ const AppRoot = {
       appVersion: '—',
       dlgDonate: { visible: false },
       donateQrUrl: '',
-      donateQrFailed: false,        // 一致性校验结果
-      consistencyChecking: { baidu: false, quark: false },
+      donateQrFailed: false,
+      /* 自动更新 */
+      MANUAL_URL: 'https://www.winvpet.top/shop/tools?category=%E5%B8%B8%E7%94%A8%E5%B7%A5%E5%85%B7',
+      updateInfo: { has_update: false, latest_version: '', can_auto_update: false, notes: '' },
+      dlgUpdate: { visible: false, latest: '', notes: '' },
+      dlgUpd: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', applyFailed: false, busy: false },
+      consistencyChecking: { baidu: false, quark: false },  // 一致性校验进行中标记
     };
   },
   computed: {
@@ -1155,6 +1160,125 @@ const AppRoot = {
       }
     },
 
+    /* ---------- 自动更新（GitHub Release 检查 / 下载 / 部署） ---------- */
+    async checkUpdate(silent) {
+      try {
+        const j = await api('GET', '/api/update/check');
+        this.updateInfo = {
+          has_update: !!j.has_update,
+          latest_version: j.latest_version || '',
+          can_auto_update: !!j.can_auto_update,
+          notes: j.notes || '',
+        };
+        if (!silent && j.offline) ElMessage.warning(j.message || '无法连接 GitHub，请检查网络后重试');
+      } catch (e) {
+        if (!silent) ElMessage.error(e.message);
+      }
+    },
+    openUpdateDlg() {
+      this.dlgUpdate.latest = this.updateInfo.latest_version;
+      this.dlgUpdate.notes = this.updateInfo.notes;
+      this.dlgUpdate.visible = true;
+    },
+    goManualUpdate() {
+      // 新页签打开官网工具页：用户在「常用工具」分类搜索应用名自行下载
+      window.open(this.MANUAL_URL, '_blank');
+    },
+    async startAutoUpdate() {
+      if (this.dlgUpd.busy) return;
+      if (!this.updateInfo.can_auto_update) {
+        ElMessage.warning('开发目录运行不支持自动更新，请通过 Git 拉取源码更新');
+        return;
+      }
+      this.dlgUpdate.visible = false;
+      this.dlgUpd = { visible: true, state: 'downloading', percent: 0, downloaded: 0, total: 0, message: '正在连接 GitHub…', error: '', applyFailed: false, busy: true };
+      try {
+        await api('POST', '/api/update/download');
+      } catch (e) {
+        this.dlgUpd.busy = false;
+        this.dlgUpd.state = 'error';
+        this.dlgUpd.error = e.message;
+        return;
+      }
+      this.pollUpdate();
+    },
+    /* 下载/部署进度轮询：ready 自动触发安装；连接失败转入等待服务重启 */
+    async pollUpdate() {
+      if (!this.dlgUpd.busy) return;
+      try {
+        const j = await api('GET', '/api/update/download/status');
+        this.dlgUpd.percent = j.percent || 0;
+        this.dlgUpd.downloaded = j.downloaded || 0;
+        this.dlgUpd.total = j.total || 0;
+        const prev = this.dlgUpd.state;
+        this.dlgUpd.state = j.state;
+        this.dlgUpd.message = j.message || '';
+        if (j.state === 'ready') {
+          if (prev !== 'ready') {
+            // 就绪后自动安装（无需用户再点击）
+            this.dlgUpd.message = '更新包已就绪，正在自动安装…';
+            this.applyUpdateNow();
+          }
+          return;
+        }
+        if (j.state === 'error') {
+          this.dlgUpd.busy = false;
+          this.dlgUpd.error = j.error || '未知错误';
+          return;
+        }
+      } catch (e) {
+        // 服务已退出（部署脚本接管）→ 转入等待服务重启
+        this.dlgUpd.state = 'restarting';
+        this.dlgUpd.visible = true;
+        this.waitRestart();
+        return;
+      }
+      setTimeout(() => this.pollUpdate(), 700);
+    },
+    async applyUpdateNow() {
+      try {
+        await api('POST', '/api/update/apply');
+        this.dlgUpd.applyFailed = false;
+        this.dlgUpd.state = 'deploying';
+        this.dlgUpd.message = '正在部署更新，服务即将自动重启…';
+        setTimeout(() => this.pollUpdate(), 700);
+      } catch (e) {
+        // 安装被拒绝（如备份任务进行中）：停止自动链，展示"立即安装"按钮等待用户重试
+        this.dlgUpd.applyFailed = true;
+        this.dlgUpd.busy = false;
+        this.dlgUpd.message = e.message || '安装被拒绝';
+        this.dlgUpd.visible = true;
+      }
+    },
+    /* 服务重启等待：每 2 秒探测 /api/version，成功即收尾提示 */
+    waitRestart() {
+      const t0 = Date.now();
+      const tryOnce = async () => {
+        try {
+          const j = await api('GET', '/api/version');
+          this.appVersion = j.version;
+          this.dlgUpd.busy = false;
+          this.dlgUpd.visible = false;
+          this.dlgUpd.state = 'idle';
+          if (j.version === this.updateInfo.latest_version) {
+            ElMessage.success('已成功更新到 v' + j.version + '，服务已自动重启');
+          } else {
+            ElMessage.info('服务已重启（当前 v' + j.version + '）');
+          }
+          this.checkUpdate(true); // 重新检查：更新后应无新版本
+        } catch (e) {
+          if (Date.now() - t0 > 8 * 60 * 1000) {
+            this.dlgUpd.busy = false;
+            this.dlgUpd.state = 'error';
+            this.dlgUpd.error = '等待服务重启超时，请手动打开「启动游戏存档云备份.exe」重新启动服务';
+            return;
+          }
+          setTimeout(tryOnce, 2000);
+        }
+      };
+      setTimeout(tryOnce, 3000); // 先给服务退出留出时间
+    },
+
     /* ---------- 轮询 ---------- */
     async poll() {
       let j = null;
@@ -1204,6 +1328,8 @@ const AppRoot = {
     this.loadProjects();
     this.poll();
     api('GET', '/api/version').then((j) => { this.appVersion = j.version; }).catch(() => {});
+    // 启动即检查 GitHub 最新版本（静默）：有新版本时版本号旁显示"可更新"标签
+    this.checkUpdate(true);
     // 首次运行：无使用标记时自动弹出"支持开发者"对话框，关闭后写入标记不再弹
     api('GET', '/api/app/first-run').then((j) => {
       if (j.first_run) {
@@ -1216,7 +1342,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203b 加载：路径输入定位/凭据折叠/选中目标确定/历史分页筛选/历史收藏别名/还原预检/打开同步目录/暂停式通知');
+console.log('[GSCD] app.js v20261203c 加载：应用自动更新（GitHub 检查/下载进度/静默部署重启）/手动更新官网入口');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
