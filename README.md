@@ -2,9 +2,9 @@
 
 **游戏存档云备份 · 通用文件同步网盘工具** —— 把本地任意文件夹定时 / 手动备份到 **百度网盘 / 夸克网盘 / 迅雷云盘**，一切都由自己做主。
 
-![版本](https://img.shields.io/badge/当前版本-v1.18.0-4A9EFF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440) [![视频演示](https://img.shields.io/badge/视频演示-Bilibili-FB7299)](https://bilibili.com/video/BV1x6y2zqESN/)
+![版本](https://img.shields.io/badge/当前版本-v1.18.1-4A9EFF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440) [![视频演示](https://img.shields.io/badge/视频演示-Bilibili-FB7299)](https://bilibili.com/video/BV1x6y2zqESN/)
 
-> **当前版本：v1.18.0**（发布日期 2026-12-03）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
+> **当前版本：v1.18.1**（发布日期 2026-12-03）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
 
 **它不只是游戏存档同步工具，更是一套通用的「本地 ↔ 网盘」文件同步方案**：游戏存档、文档、配置目录、工作资料……任何本地文件夹都能项目化管理。自动校验一致性防止误备份，本地快照随时还原任意旧版本，全量打包一键迁移换机。纯本地运行，数据只落在你自己的网盘，无需命令行，界面所见即所得。
 

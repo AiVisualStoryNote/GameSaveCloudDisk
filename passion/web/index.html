@@ -483,6 +483,7 @@
         <el-button size="small" @click="dlgExplorer.path && expList(dlgExplorer.path)"><el-icon><Refresh /></el-icon></el-button>
         <el-button size="small" type="primary" plain :disabled="!dlgExplorer.path" @click="expMkdir"><el-icon><FolderAdd /></el-icon>&nbsp;新建文件夹</el-button>
         <el-button size="small" type="danger" plain :disabled="!dlgExplorer.selected" @click="expDelete"><el-icon><Delete /></el-icon>&nbsp;删除</el-button>
+        <el-button size="small" class="btn-opendir" :disabled="!dlgExplorer.path" @click="expOpenDir" title="用 Windows 资源管理器打开当前浏览的目录"><el-icon><FolderOpened /></el-icon>&nbsp;打开目录</el-button>
         <div class="flex-sp"></div>
         <el-input v-model="dlgExplorer.keyword" size="small" style="width:220px" placeholder="搜索当前目录（含子目录）"
                   clearable @keyup.enter="expSearch" @clear="expSearch">

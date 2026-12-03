@@ -877,6 +877,14 @@ const AppRoot = {
       if (entry.is_dir) this.expList(entry.path);
       else this.dlgExplorer.selected = entry;
     },
+    /* 用 Windows 资源管理器打开当前浏览的目录（导出/同步目录对话框通用） */
+    async expOpenDir() {
+      const d = this.dlgExplorer;
+      if (!d.path) return;
+      try {
+        await api('POST', '/api/local/open-dir', { path: d.path });
+      } catch (e) { ElMessage.error(e.message); }
+    },
     expCrumbSegments() {
       const p = this.dlgExplorer.path;
       if (!p) return [];

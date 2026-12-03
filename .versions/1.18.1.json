@@ -1,0 +1,18 @@
+{
+  "version": "1.18.1",
+  "date": "2026-12-03",
+  "title": "目录浏览对话框新增「打开目录」按钮",
+  "summary": "导出/同步目录选择对话框工具栏新增「打开目录」按钮：用 Windows 资源管理器打开当前浏览的目录，半透明蓝底描边暗色主题样式。",
+  "changes": [
+    {"type": "feature", "desc": "新增 POST /api/local/open-dir：校验目标为存在的目录（非法路径按不存在处理返回 404，空路径 400）后用 explorer 非阻塞打开"},
+    {"type": "feature", "desc": "本地目录浏览对话框（导出/选择同步目录共用）工具栏「删除」旁新增「打开目录」按钮：打开当前浏览目录，未进入目录时禁用"},
+    {"type": "style", "desc": "按钮样式：半透明蓝底 + 蓝描边 + 亮蓝粗体字，hover 提亮（与还原按钮同风格语言）"}
+  ],
+  "files": [
+    "passion/app/api/explorer.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "README.md"
+  ]
+}
