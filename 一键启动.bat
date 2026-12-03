@@ -18,13 +18,12 @@ if not exist "%APP%" (
     exit /b 1
 )
 
-rem 已有服务实例在运行时直接打开页面，避免端口冲突
+rem 已有服务实例在运行时聚焦已有页面（无则新开），避免重复开新页签
 netstat -ano | findstr ":8765" | findstr "LISTENING" >nul 2>&1
 if not errorlevel 1 (
     echo [提示] 服务已在运行中：http://127.0.0.1:8765/
-    echo 正在打开管理页面...
-    start "" http://127.0.0.1:8765/
-    ping -n 3 127.0.0.1 >nul
+    echo 正在聚焦已有页面，没有则新开...
+    "%PY%" "%~dp0passion\open_page.py"
     exit /b 0
 )
 

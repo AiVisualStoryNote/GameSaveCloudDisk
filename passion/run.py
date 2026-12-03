@@ -1,17 +1,16 @@
-"""入口：启动 uvicorn 并自动打开浏览器。"""
+"""入口：启动 uvicorn 并自动打开/聚焦管理页面。"""
 import logging
 import sys
 import threading
-import time
-import webbrowser
 from pathlib import Path
 
-# 确保 passion 目录在 sys.path（app 包可导入）
+# 确保 passion 目录在 sys.path（app 包与 open_page 可导入）
 PASSION_DIR = Path(__file__).resolve().parent
 if str(PASSION_DIR) not in sys.path:
     sys.path.insert(0, str(PASSION_DIR))
 
 from app import config  # noqa: E402
+from open_page import open_page as open_page_url  # noqa: E402
 
 
 class _QuietAccessFilter(logging.Filter):
@@ -37,9 +36,9 @@ class _QuietAccessFilter(logging.Filter):
 
 
 def _open_browser():
-    time.sleep(1.5)
+    # 统一入口：浏览器已有本应用页面窗口 → 聚焦，否则等服务就绪后新开页签
     try:
-        webbrowser.open(f"http://{config.HOST}:{config.PORT}/")
+        open_page_url(f"http://{config.HOST}:{config.PORT}/", config.PORT)
     except Exception:
         pass
 
