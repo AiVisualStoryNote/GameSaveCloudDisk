@@ -67,6 +67,10 @@
 
 服务启动后访问 `http://127.0.0.1:8765/docs`（Swagger 在线调试）；接口设计说明见 [docs/04-API接口说明文档.md](docs/04-API接口说明文档.md)。
 
+## 参与贡献
+
+欢迎 Issue 与 Pull Request！`main` 分支已开启保护：请 Fork 后从功能分支发起 PR（无法直接 push）。流程、提交信息规范与验证要求见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源发布——可自由使用、修改、分发，请保留版权声明。
