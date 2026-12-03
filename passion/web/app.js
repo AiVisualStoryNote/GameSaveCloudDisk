@@ -191,6 +191,8 @@ const AppRoot = {
       dlgUpdate: { visible: false, latest: '', notes: '' },
       dlgUpd: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', applyFailed: false, busy: false },
       consistencyChecking: { baidu: false, quark: false, xunlei: false },  // 一致性校验进行中标记
+      dragProj: null,               // 项目拖拽中：{ name, starred }
+      dropHint: null,               // 拖拽插入位置指示：{ group, idx, after }
     };
   },
   computed: {
@@ -227,6 +229,15 @@ const AppRoot = {
       const spec = KEY_FIELDS[d.cloud] || { required: [] };
       const fields = parseCookieFields(d.raw, d.cloud);
       return spec.required.filter((k) => !(k in fields));
+    },
+    /* 项目列表分组：收藏置顶组 / 普通组，组内按 sort_no 升序（缺失时按名称兜底） */
+    starredProjects() {
+      return this.projects.filter((p) => p.starred)
+        .sort((a, b) => (a.sort_no || 0) - (b.sort_no || 0) || a.name.localeCompare(b.name));
+    },
+    normalProjects() {
+      return this.projects.filter((p) => !p.starred)
+        .sort((a, b) => (a.sort_no || 0) - (b.sort_no || 0) || a.name.localeCompare(b.name));
     },
   },
   methods: {
@@ -297,6 +308,83 @@ const AppRoot = {
         ElMessage.success('项目已删除');
         this.loadProjects();
       } catch (e) { ElMessage.error(e.message); }
+    },
+
+    /* ---------- 项目收藏置顶与组内拖拽排序 ---------- */
+    /* 星标开关（样式与备份历史收藏星一致）：收藏后项目固定在顶部收藏组 */
+    async toggleStar(p) {
+      try {
+        const j = await api('PATCH', '/api/projects/' + encodeURIComponent(p.name) + '/star', { starred: !p.starred });
+        await this.loadProjects();
+        ElMessage({ type: 'success', message: j.project.starred ? '已收藏置顶，可在收藏组内拖拽排序' : '已取消收藏', duration: 6000 });
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    projDragStart(e, p) {
+      this.dragProj = { name: p.name, starred: !!p.starred };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', p.name);   // 非空 data：Firefox 等浏览器需要
+    },
+    /* 仅同组 dragover 才 preventDefault（允许 drop）；跨组放行默认行为 → 禁止光标且 drop 不触发 */
+    projDragOver(e, groupStarred) {
+      const d = this.dragProj;
+      if (!d || d.starred !== groupStarred) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      this.dropHint = { group: groupStarred, ...this._dropPos(e, groupStarred) };
+    },
+    projDrop(e, groupStarred) {
+      const d = this.dragProj;
+      this.dropHint = null;
+      if (!d || d.starred !== groupStarred) return;
+      e.preventDefault();
+      const list = groupStarred ? this.starredProjects : this.normalProjects;
+      const from = list.findIndex((p) => p.name === d.name);
+      if (from < 0) return;
+      const { idx, after } = this._dropPos(e, groupStarred);
+      let target = idx + (after ? 1 : 0);
+      if (target > from) target -= 1;   // 原项先移除，目标索引修正
+      if (target === from) return;      // 位置未变化，不落盘
+      const names = list.map((p) => p.name);
+      names.splice(from, 1);
+      names.splice(target, 0, d.name);
+      names.forEach((n, i) => {
+        const p = this.projects.find((x) => x.name === n);
+        if (p) p.sort_no = i + 1;
+      });
+      this.saveProjectOrder();
+    },
+    projDragEnd() {
+      this.dragProj = null;
+      this.dropHint = null;
+    },
+    /* 指针垂直位置 → 插入位置：上半区插到该项前，下半区插到该项后；空白处插到末尾 */
+    _dropPos(e, groupStarred) {
+      const items = e.currentTarget.querySelectorAll(':scope > .project-item');
+      for (let i = 0; i < items.length; i++) {
+        const r = items[i].getBoundingClientRect();
+        if (e.clientY < r.top + r.height / 2) return { idx: i, after: false };
+      }
+      return { idx: Math.max(items.length - 1, 0), after: true };
+    },
+    isDropTop(groupStarred, i) {
+      const h = this.dropHint;
+      return !!(h && h.group === groupStarred && h.idx === i && !h.after);
+    },
+    isDropBottom(groupStarred, i) {
+      const h = this.dropHint;
+      return !!(h && h.group === groupStarred && h.idx === i && h.after);
+    },
+    /* 持久化两组顺序：收藏组/普通组全量传回，各组 1..n 重编号；失败回滚为服务端顺序 */
+    async saveProjectOrder() {
+      try {
+        await api('POST', '/api/projects/order', {
+          starred: this.starredProjects.map((p) => p.name),
+          normal: this.normalProjects.map((p) => p.name),
+        });
+      } catch (e) {
+        ElMessage.error(e.message);
+        this.loadProjects();
+      }
     },
 
     /* ---------- 配置保存 ---------- */
@@ -1406,7 +1494,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203f 加载：同步到其他网盘遍历全部其余网盘（修复迅雷不被同步）+ 迅雷云盘支持');
+console.log('[GSCD] app.js v20261203g 加载：项目收藏置顶分组 + 组内拖拽排序 + 双滚动条');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

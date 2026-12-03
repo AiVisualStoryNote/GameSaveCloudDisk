@@ -42,6 +42,15 @@ class CloudSyncTarget(BaseModel):
     target_cloud: str | None = None  # 目标网盘；不传时取第一个非源网盘
 
 
+class StarPatch(BaseModel):
+    starred: bool  # True 收藏置顶 / False 取消收藏
+
+
+class OrderPatch(BaseModel):
+    starred: list[str] = []   # 收藏组项目名顺序（前端全量传回）
+    normal: list[str] = []    # 普通组项目名顺序（前端全量传回）
+
+
 def http_err(e: Exception):
     raise HTTPException(
         status_code=getattr(e, "status", 400),
@@ -71,6 +80,25 @@ def list_projects():
 def create_project(body: ProjectCreate):
     try:
         return {"project": project_store.create(body.name)}
+    except ProjectError as e:
+        http_err(e)
+
+
+@router.patch("/projects/{name}/star")
+def set_project_star(name: str, body: StarPatch):
+    """收藏/取消收藏项目：收藏时排到收藏组末尾，取消时排到普通组末尾。"""
+    try:
+        return {"project": project_store.set_starred(name, body.starred)}
+    except ProjectError as e:
+        http_err(e)
+
+
+@router.post("/projects/order")
+def reorder_projects(body: OrderPatch):
+    """持久化两组（收藏组/普通组）的拖拽排序结果，各组内 1..n 重编号。"""
+    try:
+        project_store.reorder(body.starred, body.normal)
+        return {"projects": project_store.list_projects()}
     except ProjectError as e:
         http_err(e)
 

@@ -53,6 +53,8 @@ def _default_project(name: str) -> dict:
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "sync_path": None,
         "is_file": False,
+        "starred": False,   # 收藏置顶：True 时项目固定在列表顶部收藏组
+        "sort_no": 0,       # 组内排序号：同组内 1..n，与 starred 共同决定列表顺序
         "clouds": {cid: _cloud_default() for cid in config.CLOUD_IDS},
     }
 
@@ -157,10 +159,65 @@ def list_projects() -> list[dict]:
             if not f.exists():
                 continue  # 已登记但数据目录丢失：跳过，不影响其余项目
             try:
-                result.append(json.loads(f.read_text(encoding="utf-8")))
+                data = json.loads(f.read_text(encoding="utf-8"))
             except Exception:
                 continue
+            # 旧版本数据无收藏字段：仅内存补默认值（不落盘），首次 star/order 操作时自然持久化
+            data.setdefault("starred", False)
+            data.setdefault("sort_no", 0)
+            result.append(data)
         return result
+
+
+# ============ 项目收藏置顶与分组排序 ============
+# 数据存于各项目 project.json（starred/sort_no 字段），随导入导出整体打包，天然不遗漏
+
+
+def _group_max_sort_no(starred: bool, exclude: str = "") -> int:
+    """目标组内（排除指定项目）的最大 sort_no，组内无项目则为 0。"""
+    return max(
+        (
+            int(p.get("sort_no") or 0)
+            for p in list_projects()
+            if p["name"] != exclude and bool(p.get("starred")) == starred
+        ),
+        default=0,
+    )
+
+
+def set_starred(name: str, starred: bool) -> dict:
+    """收藏/取消收藏项目：排到目标组末尾（组内最大 sort_no + 1）。"""
+    with _LOCK:
+        data = load(name)
+        data["starred"] = bool(starred)
+        data["sort_no"] = _group_max_sort_no(bool(starred), exclude=name) + 1
+        save(name, data)
+        return data
+
+
+def reorder(starred_names: list, normal_names: list) -> None:
+    """按前端传回的两组名称顺序持久化排序，各组内 1..n 重编号。
+
+    请求未覆盖到的项目（如导入并发新增）：保持原组，追加到组尾兜底。
+    """
+    with _LOCK:
+        known = {p["name"] for p in list_projects()}
+        seen: set = set()
+        for is_starred, names in ((True, starred_names), (False, normal_names)):
+            no = 0
+            for n in names:
+                if n in known and n not in seen:
+                    seen.add(n)
+                    no += 1
+                    data = load(n)
+                    data["starred"] = is_starred
+                    data["sort_no"] = no
+                    save(n, data)
+        for n in known - seen:
+            data = load(n)
+            is_starred = bool(data.get("starred"))
+            data["sort_no"] = _group_max_sort_no(is_starred, exclude=n) + 1
+            save(n, data)
 
 
 def exists(name: str) -> bool:

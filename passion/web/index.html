@@ -36,16 +36,46 @@
         </div>
       </div>
       <div class="project-list">
-        <div v-for="p in projects" :key="p.name" class="project-item" :class="{ active: p.name === selectedName }" @click="selectProject(p.name)">
-          <el-icon style="color: var(--primary)"><FolderOpened /></el-icon>
-          <div class="pi-main">
-            <div class="pi-name">{{ p.name }}</div>
-            <div class="pi-path">{{ p.sync_path || '未选择同步目录' }}</div>
+        <!-- 收藏组：加星项目置顶，组内可拖拽排序（跨组禁止） -->
+        <div v-if="starredProjects.length" class="plist-group plist-starred"
+             @dragover="projDragOver($event, true)" @drop="projDrop($event, true)">
+          <div v-for="(p, i) in starredProjects" :key="p.name" class="project-item"
+               :class="{ active: p.name === selectedName, 'drop-top': isDropTop(true, i), 'drop-bottom': isDropBottom(true, i) }"
+               draggable="true" @dragstart="projDragStart($event, p)" @dragend="projDragEnd" @click="selectProject(p.name)">
+            <button type="button" class="hist-star pi-star" :class="{ on: p.starred }"
+                    :title="p.starred ? '取消收藏（不再置顶）' : '收藏置顶'" @click.stop="toggleStar(p)">
+              <svg viewBox="0 0 24 24" width="15" height="15" :fill="p.starred ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.6"><path d="M12 2.7l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.57l-5.8 3.03 1.1-6.47L2.6 9.55l6.5-.95L12 2.7z"/></svg>
+            </button>
+            <el-icon style="color: var(--primary)"><FolderOpened /></el-icon>
+            <div class="pi-main">
+              <div class="pi-name">{{ p.name }}</div>
+              <div class="pi-path">{{ p.sync_path || '未选择同步目录' }}</div>
+            </div>
+            <el-icon class="pi-del" @click.stop="delProject(p.name)"><Delete /></el-icon>
           </div>
-          <el-icon class="pi-del" @click.stop="delProject(p.name)"><Delete /></el-icon>
         </div>
-        <div v-if="!projects.length" style="text-align:center;color:var(--text-faint);padding:30px 10px;font-size:12px;">
-          暂无项目<br>点击上方「新建项目」开始
+        <!-- 分组分割线：仅两组都非空时显示（无标题，只靠分割线区分） -->
+        <div v-if="starredProjects.length && normalProjects.length" class="plist-divider"></div>
+        <!-- 普通组：未收藏项目，组内可拖拽排序（跨组禁止） -->
+        <div class="plist-group plist-normal"
+             @dragover="projDragOver($event, false)" @drop="projDrop($event, false)">
+          <div v-for="(p, i) in normalProjects" :key="p.name" class="project-item"
+               :class="{ active: p.name === selectedName, 'drop-top': isDropTop(false, i), 'drop-bottom': isDropBottom(false, i) }"
+               draggable="true" @dragstart="projDragStart($event, p)" @dragend="projDragEnd" @click="selectProject(p.name)">
+            <button type="button" class="hist-star pi-star" :class="{ on: p.starred }"
+                    :title="p.starred ? '取消收藏（不再置顶）' : '收藏置顶'" @click.stop="toggleStar(p)">
+              <svg viewBox="0 0 24 24" width="15" height="15" :fill="p.starred ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.6"><path d="M12 2.7l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.57l-5.8 3.03 1.1-6.47L2.6 9.55l6.5-.95L12 2.7z"/></svg>
+            </button>
+            <el-icon style="color: var(--primary)"><FolderOpened /></el-icon>
+            <div class="pi-main">
+              <div class="pi-name">{{ p.name }}</div>
+              <div class="pi-path">{{ p.sync_path || '未选择同步目录' }}</div>
+            </div>
+            <el-icon class="pi-del" @click.stop="delProject(p.name)"><Delete /></el-icon>
+          </div>
+          <div v-if="!projects.length" style="text-align:center;color:var(--text-faint);padding:30px 10px;font-size:12px;">
+            暂无项目<br>点击上方「新建项目」开始
+          </div>
         </div>
       </div>
       <div class="aside-footer">
@@ -747,6 +777,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261203f"></script>
+  <script src="/app.js?v=20261203g"></script>
 </body>
 </html>

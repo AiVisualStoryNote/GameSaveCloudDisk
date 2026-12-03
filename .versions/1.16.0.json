@@ -1,0 +1,21 @@
+{
+  "version": "1.16.0",
+  "date": "2026-12-03",
+  "title": "项目收藏置顶与分组拖拽排序",
+  "summary": "左侧项目列表新增五角星收藏：加星项目置顶分组、组内拖拽排序、双滚动区，导入导出自动携带收藏与排序数据。",
+  "changes": [
+    {"type": "feature", "desc": "项目列表每个项目行最左侧新增收藏星标（与备份历史收藏星同款视觉），空心星点击变实心点亮，再点取消收藏"},
+    {"type": "feature", "desc": "加星项目自动置顶为收藏组，与普通组之间用暗色细分割线区分（无分组标题）；两组各自有独立垂直滚动区，收藏组最高约 40%，超出后各自出现滚动条"},
+    {"type": "feature", "desc": "收藏组与普通组各自支持拖拽自定义排序（仅限组内，跨组禁止），插入位置按指针上下半区实时显示指示线，顺序持久化到各项目 project.json（新增 starred/sort_no 字段）"},
+    {"type": "feature", "desc": "新增 API：PATCH /api/projects/{name}/star（收藏开关，排到目标组末尾）、POST /api/projects/order（两组全量顺序重编号持久化）"},
+    {"type": "feature", "desc": "导入导出无需改造：收藏与排序数据随各项目 project.json 整体打包合并，天然不遗漏"}
+  ],
+  "files": [
+    "passion/app/core/project_store.py",
+    "passion/app/api/projects.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "README.md"
+  ]
+}
