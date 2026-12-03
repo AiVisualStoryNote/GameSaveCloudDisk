@@ -34,7 +34,10 @@ GITHUB_REPO = "AiVisualStoryNote/GameSaveCloudDisk"
 LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 _HTTP_HEADERS = {"User-Agent": "GameSaveCloudDisk-Updater", "Accept": "application/vnd.github+json"}
 
-# 启动器 exe 名称（部署完成后由脚本重新拉起）
+# 启动脚本名称（部署完成后由脚本直接以新控制台拉起，跳过启动器 exe）
+_START_BAT = "一键启动.bat"
+
+# 启动器 exe 名称（更新包内容之一，部署时最后覆盖）
 _LAUNCHER_EXE = "启动游戏存档云备份.exe"
 
 # 更新工作目录（TEMP 下独立目录：下载的 ZIP / 解压结果 / 部署脚本都放这里）
@@ -212,7 +215,8 @@ def _worker(download_url: str, latest_version: str) -> None:
 def _write_updater_bat(new_pkg_dir: Path, wait_pid: int) -> Path:
     """生成部署脚本（GBK 编码：cmd 默认代码页 CP936 可正确解析中文路径）。
 
-    脚本职责：等待服务进程退出 → 逐项覆盖安装目录 → 拉起启动器 → 清理工作目录 → 自删。
+    脚本职责：等待服务进程退出 → 逐项覆盖安装目录 → 直接以新控制台拉起一键启动.bat →
+    清理 TEMP 下载缓存与解压目录 → 自删。
     覆盖范围为更新包内存在的顶层项（目录用 robocopy /E，文件用 copy /Y），
     绝不整目录镜像（/MIR），避免误删安装目录内的 save_proj 用户数据。
     """
@@ -250,8 +254,13 @@ def _write_updater_bat(new_pkg_dir: Path, wait_pid: int) -> Path:
         lines.append(f'copy /Y "%NEW%\\GameSaveCloudDisk\\{f_.name}" "%INST%\\{f_.name}" >nul')
     lines += [
         "",
-        f'start "" "%INST%\\{_LAUNCHER_EXE}"',
+        # 直接以新控制台运行一键启动.bat：等价"双击启动器 exe"的最终效果（exe 仅是转发到该 bat），
+        # 但跳过 PyInstaller onefile 的自我解压环节——实测"文件刚被覆盖即重新拉起 exe"时
+        # 偶发 python DLL 加载失败弹窗（进程驻留、服务不重启），直启 bat 无此脆弱性且更快。
+        # /D 显式设定工作目录（部署脚本工作目录在 TEMP，启动脚本需在安装根内运行）。
+        f'start "" /D "%INST%" "%INST%\\{_START_BAT}"',
         'rd /s /q "%NEW%"',
+        "del /q \"%~dp0GameSaveCloudDisk_*.zip\" >nul 2>&1",
         'del "%~f0"',
     ]
     bat_path = WORK_DIR / "updater.bat"
