@@ -23,7 +23,7 @@
 - **每完成一轮功能/修复，必须新建版本文件**：`.versions/<版本号>.json`，文件名与版本号完全一致
 - JSON 字段：`version / date / title / summary / changes[]（type: feature|fix|refactor|docs|chore + desc）/ files[]（本次变更文件清单）`
 - 版本号递增：**跟功能挂钩**——小修复/样式微调 +0.0.1（如 1.1.3→1.1.4）；新功能 +0.1.0；大改版 +1.0.0
-- **纯文档/协议类改动不升版本号**（LICENSE、README、AGENTS 规则、docs/ 说明等）：不新建 `.versions/` 文件、不改程序版本号，以 `docs` 类型提交并随当次改动说明即可
+- **纯文档/协议类改动不升版本号**（LICENSE、README、AGENTS 规则、docs/ 说明等，与程序功能无关的一切文档改动）：不新建 `.versions/` 文件、不改程序版本号、**不打包 ZIP、不发布 GitHub Release**，只需以 `docs` 类型 commit 并 push 推送到远程分支即可，流程到此结束
 - 首页顶部与左栏底部自动显示 `.versions/` 中最新版本号（后端 `GET /api/version`）
 - **README 版本同步（必做）**：每次新建 `.versions/<版本号>.json` 更新版本时，必须同步更新根目录 [README.md](../README.md) **顶部显眼位置**的版本号（徽章 + "当前版本"行及发布日期）——README 面向远程仓库展示，版本号必须与 `.versions/` 最新记录一致；遗漏同步视为提交不合格
 
