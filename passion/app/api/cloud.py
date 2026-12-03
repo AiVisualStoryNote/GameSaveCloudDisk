@@ -24,6 +24,34 @@ def nodes(cloud: str, dir: str = ""):
         http_err(e)
 
 
+@router.get("/resolve")
+def resolve_path(cloud: str, path: str):
+    """按显示路径（/段1/段2）只读解析目录链，供网盘浏览对话框自动定位备份目标。
+
+    逐级 list_dir 查找同名子目录（与跨网盘目录同步的 _ensure_remote_path 同模式，只读不建）；
+    中途某层缺失时截断到最后存在的层并标记 found=False，前端定位到最近一级可达父目录。
+    """
+    try:
+        provider = get_provider(cloud)
+        parts = [p for p in (path or "").split("/") if p]
+        root = getattr(provider, "root_handle", None)
+        cur = root if root is not None else ("/" if provider.cloud == "baidu" else "0")
+        chain = []
+        for part in parts:
+            found = None
+            for n in provider.list_dir(cur):
+                if n["name"] == part and n["is_dir"]:
+                    found = n["id"]
+                    break
+            if found is None:
+                return {"cloud": cloud, "chain": chain, "found": False}
+            chain.append({"name": part, "id": found})
+            cur = found
+        return {"cloud": cloud, "chain": chain, "found": True}
+    except ProviderError as e:
+        http_err(e)
+
+
 @router.post("/mkdir")
 def mkdir(cloud: str, body: dict):
     try:

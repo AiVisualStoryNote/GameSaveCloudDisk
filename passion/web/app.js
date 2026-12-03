@@ -1088,7 +1088,20 @@ const AppRoot = {
       d.cloud = cloud;
       d.stack = [{ id: '', name: '网盘根目录' }];
       d.keyword = '';
+      d.selected = null;
       d.visible = true;
+      // 自动定位：已选备份目标时按显示路径逐级解析并直接定位过去；未选/解析失败显示根目录
+      const cfg = this.projectDetail && this.projectDetail.clouds[cloud];
+      const label = cfg && cfg.target_dir_label;
+      if (label && cfg.target_dir) {
+        try {
+          const j = await api('GET', `/api/cloud/${cloud}/resolve?path=${encodeURIComponent(label)}`);
+          if (j.chain && j.chain.length) {
+            d.stack = [{ id: '', name: '网盘根目录' }, ...j.chain];
+            if (!j.found) ElMessage.info('原备份目标目录在网盘中已不存在，已定位到最近一级存在的目录');
+          }
+        } catch (e) { /* 解析失败：留在根目录，不影响浏览 */ }
+      }
       this.cloudLoad();
     },
     async cloudLoad() {
