@@ -1227,10 +1227,15 @@ const AppRoot = {
           return;
         }
       } catch (e) {
-        // 服务已退出（部署脚本接管）→ 转入等待服务重启
-        this.dlgUpd.state = 'restarting';
-        this.dlgUpd.visible = true;
-        this.waitRestart();
+        // 状态接口失败：先确认服务是否真的已退出（下载阶段的瞬时抖动不应误判为重启）
+        try {
+          await api('GET', '/api/version');
+          setTimeout(() => this.pollUpdate(), 1000); // 服务仍在线：短暂抖动，继续轮询
+        } catch (_) {
+          this.dlgUpd.state = 'restarting';
+          this.dlgUpd.visible = true;
+          this.waitRestart();
+        }
         return;
       }
       setTimeout(() => this.pollUpdate(), 700);
@@ -1238,6 +1243,7 @@ const AppRoot = {
     async applyUpdateNow() {
       try {
         await api('POST', '/api/update/apply');
+        this.dlgUpd.busy = true; // 重试成功：恢复轮询链（此前 apply 失败时已置 false）
         this.dlgUpd.applyFailed = false;
         this.dlgUpd.state = 'deploying';
         this.dlgUpd.message = '正在部署更新，服务即将自动重启…';
@@ -1342,7 +1348,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203c 加载：应用自动更新（GitHub 检查/下载进度/静默部署重启）/手动更新官网入口');
+console.log('[GSCD] app.js v20261203d 加载：应用自动更新（GitHub 检查/下载进度/静默部署重启）+ 重试安装恢复轮询/重启误判防护');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
