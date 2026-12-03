@@ -231,7 +231,11 @@ def create(name: str) -> dict:
         if exists(name):
             raise ProjectError(f"项目名称 {name} 已存在，请更换名称")
         pdir = save_proj_dir() / name
-        pdir.mkdir(parents=True)
+        try:
+            pdir.mkdir(parents=True)
+        except FileExistsError:
+            # 并发竞态防御：校验与创建之间目录被外部/并发操作创建
+            raise ProjectError(f"项目名称 {name} 已存在，请更换名称")
         data = _default_project(name)
         _write(pdir / "project.json", data)
         _registry_add(name)

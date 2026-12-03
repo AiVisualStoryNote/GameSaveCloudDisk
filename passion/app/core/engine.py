@@ -13,6 +13,10 @@ from . import project_store
 from .registry import get_provider
 
 
+class _Cancelled(Exception):
+    """任务被用户取消：循环检查点抛出，由 _worker 转为 cancelled 状态。"""
+
+
 class BackupEngine:
     """进程内单例：维护任务状态与页签级互斥锁。"""
 
@@ -54,10 +58,25 @@ class BackupEngine:
             "current_file": "",
             "logs": [],
             "progress": 0,
+            "cancel": False,  # 用户取消请求：各执行循环在文件粒度检查点发现后中断任务
             "stamp": None,
             "snapshot": None,  # 备份：生成的快照标签 / 快照还原：正在还原的快照标签
         }
         return jid
+
+    def cancel_job(self, job_id: str) -> bool:
+        """请求取消运行中的任务：仅设置标志，由执行线程在文件粒度检查点响应。"""
+        job = self.jobs.get(job_id)
+        if not job or job["status"] != "running" or job.get("cancel"):
+            return False
+        job["cancel"] = True
+        self.log(job, "收到取消请求，将在当前文件完成后中断任务…")
+        return True
+
+    def _check_cancel(self, job: dict):
+        """取消检查点：在循环中调用，用户已请求取消时中断本次任务。"""
+        if job.get("cancel"):
+            raise _Cancelled()
 
     def log(self, job: dict, msg: str):
         job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
@@ -180,6 +199,10 @@ class BackupEngine:
             job["status"] = "failed"
             job["message"] = e.message
             self.log(job, f"失败：{e.message}")
+        except _Cancelled:
+            job["status"] = "cancelled"
+            job["message"] = "任务已取消（已完成的部分保留，重新执行会自动补齐）"
+            self.log(job, "任务已由用户取消")
         except Exception as e:
             job["status"] = "failed"
             job["message"] = f"未预期错误：{e}"
@@ -190,7 +213,7 @@ class BackupEngine:
                 max(0.0, time.time() - _parse_time(job["started_at"])), 1
             )
             job["_done_ts"] = time.time()  # 结束时刻（/backup/tasks 近期结束任务提示用）
-            if job["status"] != "failed":
+            if job["status"] not in ("failed", "cancelled"):
                 job["progress"] = 100
             self._write_history(job)
             lock.release()
@@ -296,12 +319,14 @@ class BackupEngine:
         done = 0
         failed = 0
         if sync_path.is_file():
+            self._check_cancel(job)
             provider.upload_file(sync_path, target_handle, root_name, self._bytes_progress(job))
             job["done_files"] = 1
         else:
             root_fid = provider.mkdir(target_handle, root_name)
             dir_cache = {"": root_fid}
             for fpath, rel_dirs in files:
+                self._check_cancel(job)
                 rel_key = "/".join(rel_dirs)
                 if rel_key not in dir_cache:
                     # 逐级创建父目录
@@ -493,6 +518,7 @@ class BackupEngine:
             job["progress"] = min(99, int((done + frac) / max(1, job["total_files"]) * 100))
 
         for f in remote_files:
+            self._check_cancel(job)
             job["current_file"] = f["rel"]
             self.log(job, f"下载 {f['rel']}")
             try:
@@ -633,6 +659,7 @@ class BackupEngine:
         # 逐文件复制覆盖（进度按文件数推进）
         done = failed = 0
         for src, rel in snap_files:
+            self._check_cancel(job)
             job["current_file"] = rel
             self.log(job, f"还原 {rel}")
             dst = sync_path / rel
@@ -740,6 +767,7 @@ class BackupEngine:
                         "failed": "失败",
                         "skipped": "无变化",
                         "running": "运行中",
+                        "cancelled": "已取消",
                     }[job["status"]],
                     "message": job["message"],
                     "duration_s": job["duration_s"],

@@ -233,6 +233,7 @@
                   <span v-if="jobFor(c)" class="progress-inline">
                     <el-progress :percentage="jobFor(c).progress" style="width:220px" />
                     <span>{{ jobFor(c).current_file || '上传中…' }}</span>
+                    <el-button size="small" type="danger" plain @click="cancelJob(jobFor(c).job_id)" title="中断本次任务（当前文件完成后停止）">取消</el-button>
                   </span>
                   <span v-if="jobFor(c)" class="dlg-footer-hint">{{ jobFor(c).done_files }}/{{ jobFor(c).total_files }} 文件</span>
                 </div>
@@ -430,7 +431,10 @@
           <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;正在同步中，请稍后…（{{ dlgSync.direction === 'download' ? '网盘 → 本地' : '本地 → 网盘' }}）</div>
           <el-progress :percentage="jobProgress(dlgSync.cloud).progress" :stroke-width="14" striped striped-flow />
           <div class="sp-file">{{ jobProgress(dlgSync.cloud).current_file || '准备中…' }}</div>
-          <div class="sp-sub">{{ jobProgress(dlgSync.cloud).done_files }}/{{ jobProgress(dlgSync.cloud).total_files }} 个文件 · {{ jobProgress(dlgSync.cloud).percent_bytes }}% 流量</div>
+          <div class="sp-sub">
+            {{ jobProgress(dlgSync.cloud).done_files }}/{{ jobProgress(dlgSync.cloud).total_files }} 个文件 · {{ jobProgress(dlgSync.cloud).percent_bytes }}% 流量
+            <el-button size="small" type="danger" plain class="sp-cancel" @click="cancelJob(jobProgress(dlgSync.cloud).job_id || '')" title="中断本次任务（当前文件完成后停止）">取消</el-button>
+          </div>
         </div>
       </template>
       <template #footer>
@@ -464,7 +468,10 @@
           <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;正在还原备份快照，请稍后…（{{ dlgRestore.label }}）</div>
           <el-progress :percentage="jobProgress('snapshot').progress" :stroke-width="14" striped striped-flow />
           <div class="sp-file">{{ jobProgress('snapshot').current_file || '准备中…' }}</div>
-          <div class="sp-sub">{{ jobProgress('snapshot').done_files }}/{{ jobProgress('snapshot').total_files }} 个文件</div>
+          <div class="sp-sub">
+            {{ jobProgress('snapshot').done_files }}/{{ jobProgress('snapshot').total_files }} 个文件
+            <el-button size="small" type="danger" plain class="sp-cancel" @click="cancelJob(jobProgress('snapshot').job_id)" title="中断本次任务（当前文件完成后停止）">取消</el-button>
+          </div>
         </div>
       </template>
       <template #footer>

@@ -1,0 +1,22 @@
+{
+  "version": "1.19.0",
+  "date": "2026-12-03",
+  "title": "备份/同步/还原任务支持中途取消",
+  "summary": "所有备份动作（立即备份、同步文件双向、快照还原）运行中的任务新增取消按钮：协作式文件粒度取消，当前文件完成后中断，已完成部分保留，重新执行自动补齐。",
+  "changes": [
+    {"type": "feature", "desc": "任务引擎新增协作式取消：job 增加取消标志，上传/下载/快照还原三个执行循环均在文件粒度设置检查点，收到取消请求后中断任务并标记 cancelled 状态"},
+    {"type": "feature", "desc": "新增 POST /api/backup/cancel：对运行中任务发起取消请求；任务不存在或已结束返回 404"},
+    {"type": "feature", "desc": "三处任务进度区新增「取消」按钮（红描边透明底）：页签「立即执行」行、同步文件对话框（本地覆盖网盘/网盘覆盖本地）、快照还原对话框，点击有确认弹窗说明后果"},
+    {"type": "feature", "desc": "取消后的任务在备份历史留痕（结果=已取消）；前端轮询收到 cancelled 结束任务时弹出一次性提示；快照还原取消时本地多余文件清理步骤不执行，保留现状可重跑补齐"},
+    {"type": "chore", "desc": "项目创建接口竞态防御：校验与创建之间目录被外部创建时返回友好的 409 提示而非 500"}
+  ],
+  "files": [
+    "passion/app/core/engine.py",
+    "passion/app/core/project_store.py",
+    "passion/app/api/backup.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "README.md"
+  ]
+}

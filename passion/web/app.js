@@ -506,6 +506,21 @@ const AppRoot = {
         this.poll();
       } catch (e) { ElMessage.error(e.message); }
     },
+    /* 取消运行中的任务（文件粒度：当前文件完成后中断，已完成部分保留，重跑自动补齐） */
+    async cancelJob(jobId) {
+      try {
+        await ElMessageBox.confirm(
+          '取消后本次任务将在当前文件完成后中断，已上传/已下载的部分保留；重新执行时会自动补齐并覆盖为完整版本。确认取消？',
+          '取消任务',
+          { confirmButtonText: '确认取消', cancelButtonText: '继续任务', type: 'warning' }
+        );
+      } catch (_) { return; }
+      try {
+        await api('POST', '/api/backup/cancel', { job_id: jobId });
+        ElMessage.info('取消请求已发送，任务将在当前文件完成后中断');
+        this.poll();
+      } catch (e) { ElMessage.error(e.message); }
+    },
 
     /* ---------- 文件状态监控（本地变化检测 → 一致性标记刷新） ---------- */
     async openSyncDir() {
@@ -581,6 +596,7 @@ const AppRoot = {
       const j = this.jobs[this.selectedName + '::' + cloud] || null;
       const percentBytes = j && j.total_bytes ? Math.min(100, Math.round((j.done_bytes / j.total_bytes) * 100)) : 0;
       return {
+        job_id: j ? j.job_id : '',
         progress: j ? (j.progress || 0) : 100,
         current_file: j ? j.current_file : '',
         done_files: j ? j.done_files : 0,
@@ -1491,6 +1507,7 @@ const AppRoot = {
           if (this._toastJobs[job.job_id]) return;
           this._toastJobs[job.job_id] = true;
           if (job.status === 'skipped') ElMessage.success(job.message || '网盘和本地文件完全一致，无需备份');
+          else if (job.status === 'cancelled') ElMessage.warning(job.message || '任务已取消');
           else if (job.status === 'failed' && job.direction !== 'snapshot') this.showErrDialog('备份失败', job);
           else if (job.direction === 'snapshot') {
             if (job.status === 'success') ElMessage.success(job.message || '快照还原完成：本地已回滚到该次备份');
@@ -1534,7 +1551,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203h 加载：服务重启后页面自动刷新（boot-id 心跳比对）');
+console.log('[GSCD] app.js v20261203i 加载：备份/同步/还原任务支持中途取消');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

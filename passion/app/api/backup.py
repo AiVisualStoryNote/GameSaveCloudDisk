@@ -116,6 +116,17 @@ def schedule_stop(name: str, cloud: str):
     return scheduler.stop(name, cloud)
 
 
+@router.post("/backup/cancel")
+def cancel_task(body: dict):
+    """请求取消运行中的任务（文件粒度协作式取消：当前文件完成后中断）。"""
+    job_id = body.get("job_id", "")
+    if not job_id:
+        raise HTTPException(status_code=400, detail={"code": "API_ERROR", "message": "缺少 job_id 参数"})
+    if not engine.cancel_job(job_id):
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "任务不存在或已结束，无需取消"})
+    return {"ok": True}
+
+
 @router.get("/backup/tasks")
 def tasks():
     """进行中任务 + 调度状态 + 文件扫描信息（前端自适应轮询）。"""

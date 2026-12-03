@@ -481,6 +481,10 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .el-button.btn-opendir:hover, .el-button.btn-opendir:focus {
   background: rgba(74, 158, 255, 0.22); border-color: rgba(74, 158, 255, 0.85); color: #9cc9ff;
 }
+/* 进度区「取消」按钮：与统计文字同行，右对齐 */
+.sp-sub { display: flex; align-items: center; gap: 8px; }
+.sp-sub .sp-cancel { margin-left: auto; }
+.progress-inline .el-button { margin-left: 12px; }
 
 /* 网盘浏览表格：选中行高亮强化（明显、好看） */
 .dlg-cloud-table .el-table__body tr.current-row > td {
