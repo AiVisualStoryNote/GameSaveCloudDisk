@@ -176,7 +176,7 @@
                   </template>
                   <span v-else class="dlg-footer-hint">时间戳校验可确认云端与本地内容一致</span>
                   <div class="flex-sp"></div>
-                  <el-button type="warning" size="small" @click="openSyncFiles(c)">
+                  <el-button class="btn-sync" size="small" @click="openSyncFiles(c)">
                     <el-icon><Switch /></el-icon>&nbsp;同步文件
                   </el-button>
                   <el-button size="small" :loading="consistencyChecking[c]" @click="checkConsistency(c)">
@@ -301,7 +301,7 @@
                           <el-button size="small" plain @click="editHistAlias(row)"><el-icon><EditPen /></el-icon></el-button>
                         </el-tooltip>
                         <el-tooltip v-if="row.snapshot" content="把同步目录还原到这次备份的文件状态" placement="top">
-                          <el-button size="small" type="warning" plain @click="openRestoreSnapshot(row)">还原</el-button>
+                          <el-button size="small" class="btn-restore" @click="openRestoreSnapshot(row)">还原</el-button>
                         </el-tooltip>
                       </div>
                     </template>
