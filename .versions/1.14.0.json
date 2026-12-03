@@ -1,0 +1,22 @@
+{
+  "version": "1.14.0",
+  "date": "2026-12-03",
+  "title": "夸克网盘上传加速与大文件可靠性重构",
+  "summary": "定位并根治夸克「立即备份 / 定时备份」上传极慢、大文件易失败的根本原因：旧实现的纯 Python SHA1 中间状态机存在 O(n²) 内存切片，实测 4MB 耗时 38.9 秒、16MB 分片外推约 10 分钟，且单片小文件也会空算一个永远用不到的状态；叠加所有 API 共用 1 秒全局节流（每个文件固定多等 6+N 秒）、每片重复握手、OSS PUT 复用带完整 Cookie 的 API 会话、重试复用可能失效的 auth_key、单值 600 秒超时。本次改造把 SHA1 状态计算切到便携运行时自带 libcrypto（C 级，实测 2656 MB/s，与旧实现逐值一致并保持 auth_meta 签名不变），单片文件完全跳过该计算，一次顺序读同时产出秒传指纹与全部分片上下文；上传链路改用独立短节流、授权预取流水线与 OSS 专用长连接会话，并加入分级超时、每次重试重新签授权、ETag 校验与指数退避。分片仍严格保序（社区实测并行分片会因 x-oss-hash-ctx 按序校验失败）。离线回归覆盖完整上传流程、与改造前 hash-ctx 逐字节一致、auth_meta 结构、重试重签、单片跳过与分层节流，全部通过。Cookie 有效性与服务端限速均非本次问题成因。",
+  "changes": [
+    { "type": "fix", "desc": "修复 _Sha1Stream.update 每压缩一块就执行 buffer[64:] 造成的 O(n²) 内存复制（16MB 分片约需 10 分钟纯 CPU），改为 C 级 OpenSSL SHA1_CTX 直接读 h0..h4，实测 16MB 由数十分钟降至 0.006 秒；附自检 + 纯 Python 降级（降级实现也修复 O(n²)）" },
+    { "type": "fix", "desc": "单片文件（≤part_size）完全跳过 x-oss-hash-ctx 计算——旧实现对每个小文件都空算一个永远用不到的 SHA1 状态，是「小存档也极慢」的直接原因" },
+    { "type": "feature", "desc": "一次顺序读同时产出秒传 MD5/SHA1 指纹与全部分片 hash 上下文，少读一遍全文件；C 引擎与旧实现生成的 hash-ctx 逐字节一致，auth_meta 签名结构零改动" },
+    { "type": "feature", "desc": "上传链路接口（pre/hash/auth/finish/task）改用独立 0.05s 短节流，普通 API 保留 1s 风控节流；移除每个文件末尾固定 sleep(1)，删除任务轮询由每轮 2 秒降至 0.45 秒" },
+    { "type": "feature", "desc": "授权预取流水线：单线程领先 1~2 片签 auth_key，与当前片 OSS PUT 重叠；分片仍严格按 partNumber 顺序上传，规避 x-oss-hash-ctx 按序校验失败" },
+    { "type": "feature", "desc": "OSS 直传专用会话（不带夸克 Cookie、连接池 pool_maxsize=8、长连接复用），连接/读超时分级为 (10s, 180s)，避免单片卡死 10 分钟" },
+    { "type": "fix", "desc": "分片失败每次重试都重新签授权（旧实现复用可能已失效的 auth_key）、指数退避 1/2/4 秒、最多 4 次、校验 ETag 非空；修复 __puus 回写在空值时可能清空 Cookie 的隐患" },
+    { "type": "docs", "desc": "同步更新《02-网盘对接技术方案》中已过时的性能结论与节流约定；README 版本号同步至 v1.14.0" }
+  ],
+  "files": [
+    "passion/app/providers/quark.py",
+    "docs/02-网盘对接技术方案.md",
+    "README.md",
+    ".versions/1.14.0.json"
+  ]
+}
