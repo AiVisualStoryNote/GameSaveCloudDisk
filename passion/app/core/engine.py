@@ -4,6 +4,7 @@ import shutil
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
@@ -315,7 +316,7 @@ class BackupEngine:
             job["total_files"] = len(files)
         self.log(job, f"共 {job['total_files']} 个文件，{job['total_bytes']} 字节")
 
-        # 目录树上传
+        # 目录树上传（v1.20.0：文件级并发，仅对声明并发能力的网盘启用）
         done = 0
         failed = 0
         if sync_path.is_file():
@@ -325,27 +326,67 @@ class BackupEngine:
         else:
             root_fid = provider.mkdir(target_handle, root_name)
             dir_cache = {"": root_fid}
-            for fpath, rel_dirs in files:
-                self._check_cancel(job)
-                rel_key = "/".join(rel_dirs)
-                if rel_key not in dir_cache:
-                    # 逐级创建父目录
-                    cur = ""
-                    parent_fid = root_fid
-                    for part in rel_dirs:
-                        cur = f"{cur}/{part}" if cur else part
-                        if cur not in dir_cache:
-                            dir_cache[cur] = provider.mkdir(parent_fid, part)
-                        parent_fid = dir_cache[cur]
-                remote_dir = dir_cache[rel_key]
-                job["current_file"] = str(fpath.relative_to(sync_path))
+            # ① 先单线程建好整棵目录树：mkdir 串行互不竞争，并发上传时只读缓存
+            for _fpath, rel_dirs in files:
+                cur = ""
+                parent_fid = root_fid
+                for part in rel_dirs:
+                    cur = f"{cur}/{part}" if cur else part
+                    if cur not in dir_cache:
+                        dir_cache[cur] = provider.mkdir(parent_fid, part)
+                    parent_fid = dir_cache[cur]
+            # ② 并发上传：进度按「累计已完成字节 / 总字节」聚合，全部写操作加锁
+            workers = max(1, int(getattr(provider, "parallel_upload_files", 1)))
+            state_lock = threading.Lock()
+            file_progress = [0] * len(files)
+            total_done = [0]
+            cancelled = [False]
+
+            def make_progress(idx: int, fsize: int):
+                def cb(cur_bytes: int, _total_bytes: int):
+                    with state_lock:
+                        target = min(cur_bytes, fsize) if fsize else cur_bytes
+                        if target > file_progress[idx]:
+                            total_done[0] += target - file_progress[idx]
+                            file_progress[idx] = target
+                        job["done_bytes"] = total_done[0]
+                        if job["total_bytes"]:
+                            job["progress"] = min(99, int(total_done[0] / job["total_bytes"] * 100))
+                return cb
+
+            def upload_one(item):
+                idx, (fpath, rel_dirs) = item
+                if job.get("cancel"):
+                    return ("skipped", fpath, None)
+                if workers == 1:
+                    job["current_file"] = str(fpath.relative_to(sync_path))
+                remote_dir = dir_cache["/".join(rel_dirs)]
                 try:
-                    provider.upload_file(fpath, remote_dir, fpath.name, self._bytes_progress(job))
-                    done += 1
+                    provider.upload_file(fpath, remote_dir, fpath.name, make_progress(idx, fpath.stat().st_size))
+                    return ("ok", fpath, None)
                 except (PermissionError, OSError) as e:
-                    failed += 1
-                    self.log(job, f"跳过（被占用或不可读）：{fpath} — {e}")
-                job["done_files"] = done + failed
+                    return ("failed", fpath, e)
+
+            items = list(enumerate(files))
+            if workers > 1:
+                job["current_file"] = f"并发上传 {len(files)} 个文件…"
+            with ThreadPoolExecutor(max_workers=min(workers, max(1, len(items)))) as pool:
+                futures = [pool.submit(upload_one, it) for it in items]
+                for fut in as_completed(futures):
+                    status, fpath, err = fut.result()
+                    with state_lock:
+                        if status == "ok":
+                            done += 1
+                        elif status == "failed":
+                            failed += 1
+                            self.log(job, f"跳过（被占用或不可读）：{fpath} — {err}")
+                        job["done_files"] = done + failed
+                    if job.get("cancel") and not cancelled[0]:
+                        cancelled[0] = True
+                        for f in futures:
+                            f.cancel()  # 未开始的任务立即丢弃，已开始的跑完即中断
+                if cancelled[0]:
+                    raise _Cancelled()
         job["done_files"] = job["total_files"] if sync_path.is_file() else done + failed
         # ---------- 云端时间戳：目标目录下确保 .GameSaveCloudDisk 并上传当前 TST ----------
         stamp_note = ""
@@ -509,25 +550,61 @@ class BackupEngine:
         for rel in remote_dirs:
             (sync_path / rel).mkdir(parents=True, exist_ok=True)
 
-        # 逐文件下载覆盖（进度按文件数平滑推进：当前文件字节比例折算到文件级）
+        # 逐文件下载覆盖（v1.20.0：文件级并发 + 累计字节进度，全部写操作加锁）
         done = 0
         failed = 0
+        workers = max(1, int(getattr(provider, "parallel_download_files", 1)))
+        state_lock = threading.Lock()
+        file_progress = [0] * len(remote_files)
+        total_done = [0]
+        cancelled = [False]
 
-        def _dl_progress(_done: int, _total: int):
-            frac = (_done / _total) if _total else 0
-            job["progress"] = min(99, int((done + frac) / max(1, job["total_files"]) * 100))
+        def make_dl_progress(idx: int, fsize: int):
+            def cb(cur_bytes: int, _total_bytes: int):
+                with state_lock:
+                    target = min(cur_bytes, fsize) if fsize else cur_bytes
+                    if target > file_progress[idx]:
+                        total_done[0] += target - file_progress[idx]
+                        file_progress[idx] = target
+                    job["done_bytes"] = total_done[0]
+                    if job["total_bytes"]:
+                        job["progress"] = min(99, int(total_done[0] / job["total_bytes"] * 100))
+            return cb
 
-        for f in remote_files:
-            self._check_cancel(job)
-            job["current_file"] = f["rel"]
-            self.log(job, f"下载 {f['rel']}")
+        def download_one(item):
+            idx, f = item
+            if job.get("cancel"):
+                return ("skipped", f, None)
+            with state_lock:
+                self.log(job, f"下载 {f['rel']}")
+                if workers == 1:
+                    job["current_file"] = f["rel"]
             try:
-                provider.download_file(f["id"], sync_path / f["rel"], _dl_progress)
-                done += 1
+                provider.download_file(f["id"], sync_path / f["rel"], make_dl_progress(idx, f["size"]))
+                return ("ok", f, None)
             except ProviderError as e:
-                failed += 1
-                self.log(job, f"下载失败 {f['rel']}：{e.message}")
-            job["done_files"] = done + failed
+                return ("failed", f, e)
+
+        items = list(enumerate(remote_files))
+        if workers > 1:
+            job["current_file"] = f"并发下载 {len(remote_files)} 个文件…"
+        with ThreadPoolExecutor(max_workers=min(workers, max(1, len(items)))) as pool:
+            futures = [pool.submit(download_one, it) for it in items]
+            for fut in as_completed(futures):
+                status, f, err = fut.result()
+                with state_lock:
+                    if status == "ok":
+                        done += 1
+                    elif status == "failed":
+                        failed += 1
+                        self.log(job, f"下载失败 {f['rel']}：{err.message}")
+                    job["done_files"] = done + failed
+                if job.get("cancel") and not cancelled[0]:
+                    cancelled[0] = True
+                    for fut2 in futures:
+                        fut2.cancel()  # 未开始的任务立即丢弃，已开始的跑完即中断
+            if cancelled[0]:
+                raise _Cancelled()
         job["done_files"] = done + failed
 
         # 清理本地多余文件（云端没有、本地有的 → 删除，确保与云端一致；排除时间戳文件夹）
