@@ -1082,24 +1082,38 @@ const AppRoot = {
       d.visible = false;
       this.checkConsistency(d.cloud, { autoOpenSync: true });  // 选定目标后自动校验；检出不一致 → 自动弹同步文件对话框
     },
-    /* ---------- 同步到其他网盘 ---------- */
+    /* ---------- 同步到其他网盘（一键同步到除当前页签外的所有网盘） ---------- */
     async syncTargetToOther(cloud) {
       const label = (this.cfg && this.cfg.target_dir_label) || this.cfg.target_dir || '';
-      const otherId = this.cloudIds.find((c) => c !== cloud);
-      const other = this.cloudNames[otherId] || '其他网盘';
+      const others = this.cloudIds.filter((c) => c !== cloud);
+      if (!others.length) { ElMessage.warning('没有其他网盘可同步'); return; }
+      // 与后端同款的快速前置校验：避免逐个网盘调用时重复报同一错误
+      if (!label) { ElMessage.error('当前页签备份目标缺少显示名称，请先重新浏览选择一次备份目标目录'); return; }
+      if (label === '网盘根目录') { ElMessage.error('备份目标为网盘根目录，无法同步目录结构'); return; }
+      const names = others.map((c) => this.cloudNames[c] || c);
       try {
         await ElMessageBox.confirm(
-          `是否将当前备份目标目录“${label}”同步到${other}？\n在该网盘逐级检查同名文件夹：已存在则复用不做任何改动，缺失则自动新建；完成后${other}页签的备份目标将自动指向该目录。仅同步文件夹结构，不复制存档内容。`,
+          `是否将当前备份目标目录“${label}”同步到 ${names.join('、')}？\n在各网盘逐级检查同名文件夹：已存在则复用不做任何改动，缺失则自动新建；完成后各网盘页签的备份目标将自动指向该目录。仅同步文件夹结构，不复制存档内容。`,
           '同步到其他网盘',
           { confirmButtonText: '开始同步', cancelButtonText: '取消', type: 'info' }
         );
       } catch (e) { return; }
-      try {
-        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/cloud-sync-target`, { cloud, target_cloud: otherId });
-        if (j.already) ElMessage.info(`${other}已存在同名目录，未做任何改动`);
-        else ElMessage.success(`同步完成：${other} 新建 ${j.created.length} 级目录（${j.created.join(' / ')}），备份目标已指向该目录`);
-        this.loadProject();
-      } catch (e) { ElMessage.error(e.message); }
+      const ok = [], dup = [], fail = [];
+      for (const otherId of others) {
+        const name = this.cloudNames[otherId] || otherId;
+        try {
+          const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/cloud-sync-target`, { cloud, target_cloud: otherId });
+          if (j.already) dup.push(name);
+          else ok.push(`${name}（新建 ${j.created.length} 级目录）`);
+        } catch (e) {
+          fail.push(`${name}：${e.message}`);
+        }
+      }
+      if (ok.length) ElMessage.success(`同步完成：${ok.join('、')}，各网盘页签的备份目标已指向该目录`);
+      else if (dup.length && !fail.length) ElMessage.info(`${dup.join('、')}已存在同名目录，未做任何改动`);
+      if (dup.length && ok.length) ElMessage.info(`${dup.join('、')}已存在同名目录，未做改动`);
+      if (fail.length) ElMessage.error(`同步失败：${fail.join('；')}`);
+      this.loadProject();
     },
     /* ---------- 一致性校验 ---------- */
     async checkConsistency(cloud, opts) {
@@ -1392,7 +1406,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203e 加载：迅雷云盘支持（凭据/备份/同步目标/导入导出/前端页签）+ 应用自动更新');
+console.log('[GSCD] app.js v20261203f 加载：同步到其他网盘遍历全部其余网盘（修复迅雷不被同步）+ 迅雷云盘支持');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
