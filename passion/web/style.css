@@ -403,7 +403,20 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .restore-snap-meta { margin-top: 12px; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 10px; }
 
 /* 备份历史本地记录提示条 */
-.hist-local-alert { margin-bottom: 10px; }
+/* 备份历史说明卡：暗色主题化——深色底 + 主题蓝亮边框 + 左强调条，高对比清晰文字（参考专业管理系统信息条设计） */
+.hist-local-alert.el-alert--info {
+  margin-bottom: 10px;
+  background-color: rgba(74, 158, 255, 0.08);
+  border: 1px solid rgba(74, 158, 255, 0.45);
+  border-left: 3px solid var(--primary);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.hist-local-alert .el-alert__icon { color: var(--primary); font-size: 15px; width: auto; }
+.hist-local-alert .el-alert__title { color: var(--text); font-size: 12.5px; line-height: 1.8; }
+.hist-local-alert .el-alert__title b { color: var(--primary); font-weight: 600; }
+.hist-local-alert .hist-local-desc { font-size: 12px; line-height: 1.8; word-break: break-all; color: var(--text-dim); }
+.hist-local-alert .hist-local-desc b { color: var(--text); font-weight: 600; }
 
 /* 备份历史：时间筛选行 + 分页器 */
 .hist-filter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
@@ -466,5 +479,3 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .sw-stamp { font-family: Consolas, monospace; font-size: 12px; color: var(--text); word-break: break-all; }
 .sw-time { font-size: 12px; color: #ffd479; margin-top: 4px; }
 .sw-tip { margin-top: 10px; font-size: 12px; color: var(--text-dim); }
-.hist-local-title { font-size: 13px; }
-.hist-local-desc { font-size: 12px; line-height: 1.8; word-break: break-all; }

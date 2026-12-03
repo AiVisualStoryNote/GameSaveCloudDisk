@@ -1,8 +1,8 @@
 # 游戏存档云备份管理器（GameSaveCloudDisk）
 
-![版本](https://img.shields.io/badge/当前版本-v1.11.0-4A9EFF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440)
+![版本](https://img.shields.io/badge/当前版本-v1.11.1-4A9EFF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440)
 
-> **当前版本：v1.11.0**（发布日期 2026-12-03）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
+> **当前版本：v1.11.1**（发布日期 2026-12-03）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
 
 把本地游戏存档一键备份到 **百度网盘 / 夸克网盘** 的桌面级管理工具：项目化管理存档目录、一致性校验防误备、本地备份历史快照随时还原、全量数据导入导出迁移。
 

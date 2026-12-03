@@ -1,0 +1,17 @@
+{
+  "version": "1.11.1",
+  "date": "2026-12-03",
+  "title": "备份历史说明卡片暗色主题化",
+  "summary": "备份历史区域顶部的说明文字原为 Element Plus info 告警默认浅灰白底、浅灰蓝文字（暗色主题下对比度差、阅读吃力），且收藏规则重点字使用内联橙色，与整体暗色主题不协调。本次按专业管理系统信息条风格暗色主题化：深蓝半透明底 + 四边亮蓝边框 + 左侧 3px 实色强调条；正文改高对比浅灰白，加粗重点统一主题蓝，移除内联橙色；快照目录第二行按主次分层配色。仅样式调整，逻辑不变。",
+  "changes": [
+    { "type": "style", "desc": "备份历史说明卡暗色主题化：rgba(74,158,255,.08) 深蓝底 + 1px 亮蓝边框 + 左 3px 强调条 + 8px 圆角" },
+    { "type": "style", "desc": "正文 --text 高对比浅色，加粗重点统一主题蓝（--primary），移除收藏规则的内联橙色 #f7ba2a；图标、快照目录行同步配色分层" },
+    { "type": "chore", "desc": "清理失效的 .hist-local-title 死规则与 .hist-local-desc 重复规则" }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "README.md",
+    ".versions/1.11.1.json"
+  ]
+}

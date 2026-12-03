@@ -213,7 +213,7 @@
                 </div>
                 <el-alert v-if="(projectDetail.clouds[c].history || []).length" type="info" :closable="false" show-icon class="hist-local-alert">
                   <template #title>
-                    <span>备份历史为<b>本地记录</b>（以本机为准，有效备份保留最近 100 条，「无变化」不计入名额；<b style="color:#f7ba2a">已收藏的记录不会被自动清理</b>，不受上限影响、会一直保留），对应的备份快照文件存放在<b>本地当前项目文件夹</b>中</span>
+                    <span>备份历史为<b>本地记录</b>（以本机为准，有效备份保留最近 100 条，「无变化」不计入名额；<b>已收藏的记录不会被自动清理</b>，不受上限影响、会一直保留），对应的备份快照文件存放在<b>本地当前项目文件夹</b>中</span>
                   </template>
                   <div v-if="projectDetail.snapshot_summary && projectDetail.snapshot_summary.count" class="hist-local-desc">
                     快照目录：<b>{{ projectDetail.snapshot_summary.dir }}</b>（当前共 <b>{{ projectDetail.snapshot_summary.count }}</b> 份快照 · 占用 {{ fmtBytes(projectDetail.snapshot_summary.bytes) }}）
