@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from .. import config
 from ..core import project_store
 from ..core import version as version_store
 from ..core.project_store import ProjectError
@@ -38,6 +39,7 @@ class ConfigPatch(BaseModel):
 
 class CloudSyncTarget(BaseModel):
     cloud: str  # 源页签（把该页签的备份目标目录同步到另一个网盘）
+    target_cloud: str | None = None  # 目标网盘；不传时取第一个非源网盘
 
 
 def http_err(e: Exception):
@@ -160,14 +162,21 @@ def cloud_sync_target(name: str, body: CloudSyncTarget):
     """把当前页签的备份目标目录结构同步到另一个网盘：
 
     按显示路径逐级检查，已存在同名文件夹则复用（不做任何改动），缺失则自动新建；
-    完成后自动把另一网盘页签的备份目标设置为该目录。
+    完成后自动把目标网盘页签的备份目标设置为该目录。三网盘下可由前端指定 target_cloud。
     """
     try:
         data = project_store.load(name)
         src = data["clouds"].get(body.cloud)
         if not src:
             raise ProjectError(f"未知网盘 {body.cloud}")
-        other = "quark" if body.cloud == "baidu" else "baidu"
+        target = (body.target_cloud or "").strip()
+        if target and target != body.cloud and target in config.CLOUD_IDS:
+            other = target
+        else:
+            other = next((c for c in config.CLOUD_IDS if c != body.cloud), None)
+        if not other:
+            raise ProjectError("没有可同步的其他网盘")
+        other_name = config.CLOUD_NAMES.get(other, other)
         src_label = (src.get("target_dir_label") or "").strip()
         if not src_label and body.cloud == "baidu" and src.get("target_dir"):
             src_label = src["target_dir"]  # 百度路径可直接作为显示路径回退
@@ -180,6 +189,7 @@ def cloud_sync_target(name: str, body: CloudSyncTarget):
         if other_cfg.get("target_dir_label") == src_label and other_cfg.get("target_dir"):
             return {
                 "cloud": other,
+                "other_name": other_name,
                 "target_dir": other_cfg["target_dir"],
                 "target_dir_label": src_label,
                 "created": [],
@@ -195,6 +205,7 @@ def cloud_sync_target(name: str, body: CloudSyncTarget):
         )
         return {
             "cloud": other,
+            "other_name": other_name,
             "target_dir": handle,
             "target_dir_label": src_label,
             "created": created,
@@ -208,7 +219,8 @@ def cloud_sync_target(name: str, body: CloudSyncTarget):
 def _ensure_remote_path(provider, path: str):
     """在网盘上按路径逐级确保目录存在（同名复用、缺失新建）。返回 (handle, created 段列表)。"""
     parts = [p for p in path.split("/") if p]
-    cur = "/" if provider.cloud == "baidu" else "0"
+    root = getattr(provider, "root_handle", None)
+    cur = root if root is not None else ("/" if provider.cloud == "baidu" else "0")
     created = []
     for part in parts:
         found = None

@@ -3,6 +3,7 @@ import threading
 import time
 from typing import Optional
 
+from .. import config
 from . import project_store
 from .engine import engine
 from .registry import get_provider
@@ -116,7 +117,7 @@ class Scheduler:
 
     def stop_for_project(self, project: str):
         """删除项目前停止其全部页签任务。"""
-        for cloud in ("baidu", "quark"):
+        for cloud in config.CLOUD_IDS:
             try:
                 if self.is_running(project, cloud):
                     self.stop(project, cloud)
@@ -157,7 +158,7 @@ class Scheduler:
         """后端重启：恢复上次运行中且开关仍开启的调度任务。"""
         restored, skipped = [], []
         for p in project_store.list_projects():
-            for cloud in ("baidu", "quark"):
+            for cloud in config.CLOUD_IDS:
                 cfg = p.get("clouds", {}).get(cloud, {})
                 if cfg.get("enabled") and cfg.get("run_state") == "running":
                     try:

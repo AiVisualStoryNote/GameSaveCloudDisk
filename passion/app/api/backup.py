@@ -3,6 +3,7 @@ import time
 
 from fastapi import APIRouter, HTTPException
 
+from .. import config
 from ..core import project_store
 from ..core.engine import engine
 from ..core.project_store import ProjectError
@@ -30,8 +31,8 @@ def _err(e: Exception):
 def backup_now(name: str, body: dict):
     try:
         cloud = body.get("cloud", "")
-        if cloud not in ("baidu", "quark"):
-            raise ProjectError("cloud 参数必须为 baidu 或 quark")
+        if cloud not in config.CLOUD_IDS:
+            raise ProjectError("cloud 参数必须为 " + " / ".join(config.CLOUD_IDS))
         job_id = engine.start_backup(name, cloud, source="manual")
         if job_id is None:
             raise HTTPException(status_code=409, detail={"code": "BUSY", "message": "该页签已有备份任务进行中"})
@@ -47,8 +48,8 @@ def restore_now(name: str, body: dict):
     """网盘覆盖本地（下载恢复）：把网盘备份目标内容下载覆盖到本地同步目录。"""
     try:
         cloud = body.get("cloud", "")
-        if cloud not in ("baidu", "quark"):
-            raise ProjectError("cloud 参数必须为 baidu 或 quark")
+        if cloud not in config.CLOUD_IDS:
+            raise ProjectError("cloud 参数必须为 " + " / ".join(config.CLOUD_IDS))
         job_id = engine.start_restore(name, cloud)
         if job_id is None:
             raise HTTPException(status_code=409, detail={"code": "BUSY", "message": "该页签已有任务进行中"})

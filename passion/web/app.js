@@ -89,13 +89,51 @@ async function api(method, url, body) {
 const KEY_FIELDS = {
   baidu: { required: ['BDUSS'], optional: ['STOKEN', 'PTOKEN'] },
   quark: { required: ['__pus', '__puus', '__kp'], optional: ['kps', 'sign', 'vcode'] },
+  xunlei: { required: ['access_token'], optional: ['refresh_token', 'user_id', 'device_id', 'exp'] },
 };
 function maskVal(v) {
   if (!v) return '(空)';
   if (v.length <= 10) return v.slice(0, 2) + '***';
   return v.slice(0, 4) + '***' + v.slice(-4);
 }
-function parseCookieFields(raw) {
+/* 迅雷凭据是网页版 Bearer JWT / JSON，不是 Cookie 串，单独解析以便实时预览字段 */
+function parseXunleiFields(raw) {
+  const text = (raw || '').trim();
+  const fields = {};
+  if (text.startsWith('{')) {
+    try {
+      const obj = JSON.parse(text);
+      Object.keys(obj).forEach((k) => {
+        const v = obj[k];
+        if (v !== null && v !== undefined && String(v).trim()) fields[k.trim()] = String(v).trim();
+      });
+    } catch (e) { /* 非 JSON 时忽略 */ }
+  }
+  text.split(';').forEach((part) => {
+    const p = part.trim();
+    if (!p || !p.includes('=')) return;
+    const i = p.indexOf('=');
+    const name = p.slice(0, i).trim();
+    if (name && name.toLowerCase() !== 'authorization') fields[name] = p.slice(i + 1).trim();
+  });
+  const m = text.match(/(?:Bearer\s+)?(eyJ[A-Za-z0-9_\-.]+)/);
+  if (m) {
+    fields.access_token = m[1];
+    try {
+      let p = m[1].split('.')[1];
+      p += '='.repeat((4 - (p.length % 4)) % 4);
+      const bin = atob(p.replace(/-/g, '+').replace(/_/g, '/'));
+      const json = decodeURIComponent(Array.prototype.map.call(bin, (ch) =>
+        '%' + ('0' + ch.charCodeAt(0).toString(16)).slice(-2)).join(''));
+      const claims = JSON.parse(json);
+      if (claims.sub && !fields.user_id) fields.user_id = String(claims.sub);
+      if (claims.exp) fields.exp = String(claims.exp);
+    } catch (e) { /* JWT 解析失败不影响保存，后端会再次解析 */ }
+  }
+  return fields;
+}
+function parseCookieFields(raw, cloud) {
+  if (cloud === 'xunlei') return parseXunleiFields(raw);
   const fields = {};
   (raw || '').split(';').forEach((part) => {
     part = part.trim();
@@ -115,15 +153,16 @@ const AppRoot = {
       projectDetail: null,
       selectedName: null,
       activeCloud: 'baidu',
-      cloudNames: { baidu: '百度网盘', quark: '夸克网盘' },
+      cloudIds: ['baidu', 'quark', 'xunlei'],
+      cloudNames: { baidu: '百度网盘', quark: '夸克网盘', xunlei: '迅雷云盘' },
       caps: {},                     // cloud -> capabilities
-      cookies: { baidu: null, quark: null },     // {list, current}
-      accounts: { baidu: null, quark: null },
-      accountError: { baidu: null, quark: null },
+      cookies: { baidu: null, quark: null, xunlei: null },     // {list, current}
+      accounts: { baidu: null, quark: null, xunlei: null },
+      accountError: { baidu: null, quark: null, xunlei: null },
       schedStates: {},              // "project::cloud" -> running/stopped（后端权威）
-      schedBusy: { baidu: false, quark: false },  // 调度启停请求进行中（防连点）
+      schedBusy: { baidu: false, quark: false, xunlei: false },  // 调度启停请求进行中（防连点）
       jobs: {},                     // "project::cloud" -> job（运行中）
-      intervalDraft: { baidu: '', quark: '' },
+      intervalDraft: { baidu: '', quark: '', xunlei: '' },
       syncCheck: { path: null, exists: null, is_dir: null, checking: false },  // 当前项目同步目录存在性
       /* 对话框 */
       dlgCreate: { visible: false, name: '' },
@@ -132,15 +171,15 @@ const AppRoot = {
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '', selected: null, deleting: false },
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
-      consistency: { baidu: null, quark: null },
+      consistency: { baidu: null, quark: null, xunlei: null },
       dlgSync: { visible: false, busy: false, direction: '', cloud: '' },
       dlgRestore: { visible: false, busy: false, label: '', time: '', info: null },
       scanning: false,
       fileScans: {},
-      credOpen: { baidu: true, quark: true },  // 「凭据」卡片折叠状态（每页签独立，默认展开）
-      histDraft: { baidu: { start: null, end: null, alias: '' }, quark: { start: null, end: null, alias: '' } },      // 时间范围 + 别名草稿（点查询才生效）
-      histApplied: { baidu: { start: null, end: null, alias: '' }, quark: { start: null, end: null, alias: '' } },    // 已应用的筛选条件
-      histPageNo: { baidu: 1, quark: 1 },      // 备份历史当前页码（每页签独立）
+      credOpen: { baidu: true, quark: true, xunlei: true },  // 「凭据」卡片折叠状态（每页签独立，默认展开）
+      histDraft: { baidu: { start: null, end: null, alias: '' }, quark: { start: null, end: null, alias: '' }, xunlei: { start: null, end: null, alias: '' } },      // 时间范围 + 别名草稿（点查询才生效）
+      histApplied: { baidu: { start: null, end: null, alias: '' }, quark: { start: null, end: null, alias: '' }, xunlei: { start: null, end: null, alias: '' } },    // 已应用的筛选条件
+      histPageNo: { baidu: 1, quark: 1, xunlei: 1 },      // 备份历史当前页码（每页签独立）
       HIST_PAGE_SIZE: 20,
       appVersion: '—',
       dlgDonate: { visible: false },
@@ -151,7 +190,7 @@ const AppRoot = {
       updateInfo: { has_update: false, latest_version: '', can_auto_update: false, notes: '' },
       dlgUpdate: { visible: false, latest: '', notes: '' },
       dlgUpd: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', applyFailed: false, busy: false },
-      consistencyChecking: { baidu: false, quark: false },  // 一致性校验进行中标记
+      consistencyChecking: { baidu: false, quark: false, xunlei: false },  // 一致性校验进行中标记
     };
   },
   computed: {
@@ -173,7 +212,7 @@ const AppRoot = {
     /* Cookie 编辑器：解析字段列表 */
     editorFields() {
       const d = this.dlgCookieEditor;
-      const fields = parseCookieFields(d.raw);
+      const fields = parseCookieFields(d.raw, d.cloud);
       const spec = KEY_FIELDS[d.cloud] || { required: [], optional: [] };
       const names = Object.keys(fields);
       const order = [...spec.required, ...spec.optional.filter((x) => names.includes(x)), ...names.filter((n) => !spec.required.includes(n) && !spec.optional.includes(n))];
@@ -186,11 +225,13 @@ const AppRoot = {
     editorMissing() {
       const d = this.dlgCookieEditor;
       const spec = KEY_FIELDS[d.cloud] || { required: [] };
-      const fields = parseCookieFields(d.raw);
+      const fields = parseCookieFields(d.raw, d.cloud);
       return spec.required.filter((k) => !(k in fields));
     },
   },
   methods: {
+    /* 迅雷用「凭据」而非「Cookie」，统一文案 */
+    credTerm(cloud) { return cloud === 'xunlei' ? '凭据' : 'Cookie'; },
     /* ---------- 项目 ---------- */
     async loadProjects() {
       const j = await api('GET', '/api/projects');
@@ -208,7 +249,7 @@ const AppRoot = {
       if (!this.selectedName) return;
       const j = await api('GET', '/api/projects/' + encodeURIComponent(this.selectedName));
       this.projectDetail = j.project;
-      this.consistency = { baidu: null, quark: null };
+      this.consistency = { baidu: null, quark: null, xunlei: null };
       const c = this.activeCloud;
       if (this.projectDetail.clouds[c]) this.intervalDraft[c] = this.fmtInterval(this.projectDetail.clouds[c].interval || '00:05:00');
       this.loadCookies(this.activeCloud);
@@ -386,7 +427,7 @@ const AppRoot = {
             message: `已记录当前 ${r.total} 个文件的状态。今后文件有变化时，刷新状态即可检出并自动刷新一致性标记。`,
           });
         } else if (r.stamp_refreshed) {
-          this.consistency = { baidu: null, quark: null }; // 一致性状态已失效，待重新校验
+          this.consistency = { baidu: null, quark: null, xunlei: null }; // 一致性状态已失效，待重新校验
           const listV = (items, label) => h('div', { style: 'margin-top:8px;' }, [
             h('div', { style: 'font-weight:700;margin-bottom:4px;' }, `${label}（${items.length}）`),
             ...items.slice(0, 8).map((n) => h('div', { style: 'font-size:12px;line-height:1.7;word-break:break-all;' }, n)),
@@ -637,8 +678,10 @@ const AppRoot = {
     },
     async saveCookie() {
       const d = this.dlgCookieEditor;
-      if (!d.alias.trim()) { ElMessage.warning('请输入 Cookie 别名'); return; }
-      if (!d.raw.trim()) { ElMessage.warning('请粘贴完整 Cookie 字符串'); return; }
+      const term = this.credTerm(d.cloud);
+      if (!d.alias.trim()) { ElMessage.warning(`请输入${term}别名`); return; }
+      if (!d.raw.trim()) { ElMessage.warning(d.cloud === 'xunlei'
+        ? '请粘贴网页版 Authorization Bearer 令牌' : '请粘贴完整 Cookie 字符串'); return; }
       d.saving = true;
       try {
         if (d.editing) {
@@ -646,7 +689,7 @@ const AppRoot = {
         } else {
           await api('POST', `/api/cloud/${d.cloud}/cookies`, { alias: d.alias.trim(), raw: d.raw.trim() });
         }
-        ElMessage.success('Cookie 已保存');
+        ElMessage.success(`${term}已保存`);
         d.visible = false;
         this.cmReload();
         this.loadAccount(d.cloud);
@@ -904,7 +947,7 @@ const AppRoot = {
           if (j.new.length) detail += `新增导入 ${j.new.length} 个：${line(j.new)}\n`;
           if (j.overwrite.length) detail += `覆盖现有 ${j.overwrite.length} 个（同名项目数据将被覆盖）：${line(j.overwrite)}\n`;
           detail += '备份历史快照一并导入（同名文件覆盖）\n现有其他不冲突的项目不受影响、不会被移除\n';
-          const cloudNames2 = { baidu: '百度网盘', quark: '夸克网盘' };
+          const cloudNames2 = { baidu: '百度网盘', quark: '夸克网盘', xunlei: '迅雷云盘' };
           const cred = j.credentials || {};
           const credLines = Object.keys(cred)
             .filter((c) => cred[c] && cred[c].total)
@@ -1042,7 +1085,8 @@ const AppRoot = {
     /* ---------- 同步到其他网盘 ---------- */
     async syncTargetToOther(cloud) {
       const label = (this.cfg && this.cfg.target_dir_label) || this.cfg.target_dir || '';
-      const other = cloud === 'baidu' ? '夸克网盘' : '百度网盘';
+      const otherId = this.cloudIds.find((c) => c !== cloud);
+      const other = this.cloudNames[otherId] || '其他网盘';
       try {
         await ElMessageBox.confirm(
           `是否将当前备份目标目录“${label}”同步到${other}？\n在该网盘逐级检查同名文件夹：已存在则复用不做任何改动，缺失则自动新建；完成后${other}页签的备份目标将自动指向该目录。仅同步文件夹结构，不复制存档内容。`,
@@ -1051,7 +1095,7 @@ const AppRoot = {
         );
       } catch (e) { return; }
       try {
-        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/cloud-sync-target`, { cloud });
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/cloud-sync-target`, { cloud, target_cloud: otherId });
         if (j.already) ElMessage.info(`${other}已存在同名目录，未做任何改动`);
         else ElMessage.success(`同步完成：${other} 新建 ${j.created.length} 级目录（${j.created.join(' / ')}），备份目标已指向该目录`);
         this.loadProject();
@@ -1348,7 +1392,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203d 加载：应用自动更新（GitHub 检查/下载进度/静默部署重启）+ 重试安装恢复轮询/重启误判防护');
+console.log('[GSCD] app.js v20261203e 加载：迅雷云盘支持（凭据/备份/同步目标/导入导出/前端页签）+ 应用自动更新');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

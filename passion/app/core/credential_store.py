@@ -1,4 +1,7 @@
 """Cookie 记录库：按网盘分类的命名凭据（别名唯一、解析字段、加密落盘、选用）。"""
+import base64
+import json
+import re
 import threading
 import time
 from typing import Optional
@@ -15,11 +18,62 @@ KEY_FIELDS = {
         "required": ["__pus", "__puus", "__kp"],
         "optional": ["kps", "sign", "vcode"],
     },
+    "xunlei": {
+        "required": ["access_token"],
+        "optional": ["refresh_token", "user_id", "device_id", "exp"],
+    },
 }
 
 
-def parse_fields(raw: str) -> dict:
-    """将完整 Cookie 字符串解析为 {name: value} 字典。"""
+def _parse_xunlei_fields(raw: str) -> dict:
+    """解析迅雷凭据：支持 JSON / Bearer JWT / authorization 请求头 / key=value 串。
+
+    迅雷用的不是 Cookie 串，而是网页版 access_token（JWT）；从 payload 里补出
+    user_id 与 exp，便于 Provider 做 captcha 签名与凭据续期判断。
+    """
+    text = (raw or "").strip()
+    fields: dict = {}
+    # 1) JSON（凭据续期回写后统一落为此格式）
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    if isinstance(v, (str, int, float)) and str(v).strip():
+                        fields[str(k).strip()] = str(v).strip()
+        except Exception:
+            pass
+    # 2) name=value; ...（兼容手工拼接的凭据串）
+    for part in text.split(";"):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, _, value = part.partition("=")
+        name = name.strip()
+        if name and name.lower() != "authorization":
+            fields[name] = value.strip()
+    # 3) Bearer / 裸 JWT / authorization: Bearer ...
+    m = re.search(r"(?:Bearer\s+)?(eyJ[A-Za-z0-9_\-\.]+)", text)
+    if m:
+        tok = m.group(1)
+        fields["access_token"] = tok
+        try:
+            p = tok.split(".")[1]
+            p += "=" * (-len(p) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(p))
+            if claims.get("sub") and not fields.get("user_id"):
+                fields["user_id"] = str(claims["sub"])
+            if claims.get("exp"):
+                fields["exp"] = str(claims["exp"])
+        except Exception:
+            pass
+    return fields
+
+
+def parse_fields(raw: str, cloud: Optional[str] = None) -> dict:
+    """将完整 Cookie 字符串解析为 {name: value} 字典；迅雷走专用解析。"""
+    if cloud == "xunlei":
+        return _parse_xunlei_fields(raw)
     fields = {}
     for part in (raw or "").split(";"):
         part = part.strip()
@@ -139,15 +193,21 @@ class CredentialStore:
             raise CredentialError("Cookie 别名长度不能超过 50 个字符")
         return alias
 
+    @staticmethod
+    def _parse_hint(cloud: str) -> str:
+        if cloud == "xunlei":
+            return "请粘贴网页版 Authorization: Bearer <token>（或含 access_token 的 JSON）"
+        return "请粘贴完整形如 name=value; name2=value2 的字符串"
+
     def add(self, cloud: str, alias: str, raw: str) -> dict:
         self._check_cloud(cloud)
         alias = self._validate_alias(alias)
         raw = (raw or "").strip()
         if not raw:
             raise CredentialError("Cookie 字符串不能为空")
-        fields = parse_fields(raw)
+        fields = parse_fields(raw, cloud)
         if not fields:
-            raise CredentialError("无法解析 Cookie：请粘贴完整形如 name=value; name2=value2 的字符串")
+            raise CredentialError("无法解析 Cookie：" + self._parse_hint(cloud))
         with _LOCK:
             if self._find(cloud, alias):
                 raise CredentialError(f"Cookie 别名 {alias} 已存在，请更换名称")
@@ -181,9 +241,9 @@ class CredentialStore:
                 raw = raw.strip()
                 if not raw:
                     raise CredentialError("Cookie 字符串不能为空")
-                fields = parse_fields(raw)
+                fields = parse_fields(raw, cloud)
                 if not fields:
-                    raise CredentialError("无法解析 Cookie：请粘贴完整形如 name=value; name2=value2 的字符串")
+                    raise CredentialError("无法解析 Cookie：" + self._parse_hint(cloud))
                 rec["raw"] = raw
                 rec["fields"] = fields
             rec["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -210,13 +270,24 @@ class CredentialStore:
             self._save()
 
     def update_cookie_field(self, cloud: str, alias: str, name: str, value: str) -> None:
-        """滚动续期回写（如夸克 __puus）：更新 fields 与 raw 中的对应键值。"""
+        """滚动续期回写（如夸克 __puus、迅雷 refresh_token）：更新 fields 与 raw。
+
+        迅雷凭据统一以 JSON 形式回写，避免把 Bearer/JWT 拆成畸形 Cookie 串；
+        百度/夸克保持原有的 ``name=value; ...`` 重建逻辑不变。
+        """
         self._check_cloud(cloud)
         with _LOCK:
             rec = self._find(cloud, alias)
             if not rec:
                 return
             rec["fields"][name] = value
+            if cloud == "xunlei":
+                obj = _parse_xunlei_fields(rec.get("raw", ""))
+                obj[name] = value
+                rec["raw"] = json.dumps(obj, ensure_ascii=False)
+                rec["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                self._save()
+                return
             # 重建 raw：替换同名键，不存在则追加
             parts = [p.strip() for p in rec["raw"].split(";") if p.strip()]
             replaced = False
@@ -254,7 +325,7 @@ class CredentialStore:
                     raw = (c.get("raw") or "").strip()
                     if not alias or not raw:
                         continue
-                    fields = c.get("fields") if isinstance(c.get("fields"), dict) else parse_fields(raw)
+                    fields = c.get("fields") if isinstance(c.get("fields"), dict) else parse_fields(raw, cloud)
                     existing = self._find(cloud, alias)
                     if existing:
                         existing["raw"] = raw

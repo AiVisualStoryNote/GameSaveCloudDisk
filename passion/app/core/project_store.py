@@ -498,7 +498,15 @@ def load(name: str) -> dict:
         f = _proj_file(name)
         if not f.exists():
             raise ProjectError(f"项目 {name} 不存在", status=404)
-        return json.loads(f.read_text(encoding="utf-8"))
+        data = json.loads(f.read_text(encoding="utf-8"))
+        # 兼容旧项目：工程新增网盘页签后补齐默认配置（只在内存中补齐，不改动已有数据）
+        clouds = data.get("clouds")
+        if isinstance(clouds, dict):
+            for cid in config.CLOUD_IDS:
+                clouds.setdefault(cid, _cloud_default())
+        else:
+            data["clouds"] = {cid: _cloud_default() for cid in config.CLOUD_IDS}
+        return data
 
 
 def save(name: str, data: dict) -> None:

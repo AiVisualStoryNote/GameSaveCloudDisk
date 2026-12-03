@@ -16,8 +16,9 @@ class ProviderError(Exception):
 class CloudProvider(ABC):
     """目录标识（handle）：百度为网盘绝对路径，夸克为 fid。前端不感知差异。"""
 
-    cloud = ""  # "baidu" | "quark"
+    cloud = ""  # "baidu" | "quark" | "xunlei"
     cloud_name = ""
+    root_handle = None  # 各 Provider 的根目录 handle；None 时由调用方沿用旧规则
 
     def __init__(self, record: dict, on_cookie_refresh: Optional[Callable[[str, str], None]] = None):
         # record: credential_store 的一条记录 {alias, raw, fields, ...}

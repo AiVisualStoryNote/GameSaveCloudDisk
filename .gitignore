@@ -11,3 +11,6 @@ __pycache__/
 # ==== 本地截图/调试缓存 ====
 .screenshots/
 out_exe/
+
+# WorkBuddy 工具产物（不提交）
+.workbuddy/

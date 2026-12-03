@@ -25,8 +25,8 @@ PORT = 8765
 # 打包（发布）模式 → 服务运行日志静默（仅保留 error 级别）；开发模式 → 正常输出 info 日志。
 PACKAGED = (ROOT_DIR / ".packaged").exists()
 
-CLOUD_IDS = ("baidu", "quark")
-CLOUD_NAMES = {"baidu": "百度网盘", "quark": "夸克网盘"}
+CLOUD_IDS = ("baidu", "quark", "xunlei")
+CLOUD_NAMES = {"baidu": "百度网盘", "quark": "夸克网盘", "xunlei": "迅雷云盘"}
 
 
 def ensure_dirs() -> None:

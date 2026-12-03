@@ -701,7 +701,8 @@ class BackupEngine:
     def _ensure_dir(self, provider: CloudProvider, path: str) -> str:
         """按 / 分隔逐级创建目录（百度路径语义）。返回最终 handle。"""
         parts = [p for p in path.split("/") if p]
-        cur = "/" if provider.cloud == "baidu" else "0"
+        root = getattr(provider, "root_handle", None)
+        cur = root if root is not None else ("/" if provider.cloud == "baidu" else "0")
         for part in parts:
             cur = provider.mkdir(cur, part)
         return cur

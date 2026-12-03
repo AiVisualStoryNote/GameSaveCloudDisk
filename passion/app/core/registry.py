@@ -1,12 +1,18 @@
 """Provider 工厂：按网盘 ID + 生效 Cookie 构造适配器实例。"""
 from typing import Optional
 
+from .. import config
 from ..providers.baidu import BaiduProvider
 from ..providers.base import CloudProvider, ProviderError
 from ..providers.quark import QuarkProvider
+from ..providers.xunlei import XunleiProvider
 from .credential_store import credential_store
 
-PROVIDERS = {"baidu": BaiduProvider, "quark": QuarkProvider}
+PROVIDERS = {
+    "baidu": BaiduProvider,
+    "quark": QuarkProvider,
+    "xunlei": XunleiProvider,
+}
 
 
 def get_provider(cloud: str, alias: Optional[str] = None) -> CloudProvider:
@@ -25,4 +31,4 @@ def get_provider(cloud: str, alias: Optional[str] = None) -> CloudProvider:
 
 
 def cloud_display(cloud: str) -> str:
-    return {"baidu": "百度网盘", "quark": "夸克网盘"}.get(cloud, cloud)
+    return config.CLOUD_NAMES.get(cloud, cloud)

@@ -87,7 +87,7 @@
         <!-- 网盘页签（同步目录缺失时内容区整区禁用，仅页签头可切换查看） -->
         <div class="cloud-zone" :class="{ disabled: syncMissing }">
         <el-tabs v-model="activeCloud" class="cloud-tabs" @tab-change="loadCookies(activeCloud)">
-          <el-tab-pane v-for="c in ['baidu','quark']" :key="c" :name="c">
+          <el-tab-pane v-for="c in cloudIds" :key="c" :name="c">
             <template #label>
               <span class="tab-label"><el-icon><Coin /></el-icon>{{ cloudNames[c] }}</span>
             </template>
@@ -101,23 +101,23 @@
                 </div>
                 <div v-show="credOpen[c]" class="card-body-indent">
                 <div class="row">
-                  <span class="lbl">生效 Cookie</span>
+                  <span class="lbl">生效{{ credTerm(c) }}</span>
                   <template v-if="effectiveCookieAlias(c)">
                     <el-tag size="small" effect="dark" :type="projectDetail.clouds[c].credential_alias ? 'warning' : 'success'" class="ck-alias">{{ effectiveCookieAlias(c) }}</el-tag>
                     <el-tag v-if="projectDetail.clouds[c].credential_alias" type="warning" size="small">项目指定</el-tag>
-                    <el-tag v-else type="info" size="small">默认选用（Cookie 管理中切换）</el-tag>
+                    <el-tag v-else type="info" size="small">默认选用（{{ credTerm(c) }}管理中切换）</el-tag>
                   </template>
-                  <span v-else class="dlg-footer-hint">尚未配置 Cookie，请点击右侧「管理 Cookie」新增并选用</span>
-                  <el-button @click="openCookieManager(c)"><el-icon><Setting /></el-icon>&nbsp;管理 Cookie</el-button>
+                  <span v-else class="dlg-footer-hint">尚未配置{{ credTerm(c) }}，请点击右侧「管理{{ credTerm(c) }}」新增并选用</span>
+                  <el-button @click="openCookieManager(c)"><el-icon><Setting /></el-icon>&nbsp;管理{{ credTerm(c) }}</el-button>
                   <div class="flex-sp"></div>
                   <span v-if="accounts[c]" class="account-info">
                     <el-icon style="vertical-align:-2px"><User /></el-icon>
-                    {{ accounts[c].name || '已登录' }} · 已用 {{ fmtBytes(accounts[c].used) }} / {{ fmtBytes(accounts[c].total) }}
+                    {{ accounts[c].name || '已登录' }}<template v-if="!caps[c] || caps[c].capacity !== false"> · 已用 {{ fmtBytes(accounts[c].used) }} / {{ fmtBytes(accounts[c].total) }}</template>
                   </span>
                   <el-tooltip v-else-if="accountError[c]" :content="accountError[c]" placement="top">
                     <el-tag type="danger" size="small">凭据失效</el-tag>
                   </el-tooltip>
-                  <el-tag v-else-if="!hasCredential(c)" type="warning" size="small">未配置 Cookie</el-tag>
+                  <el-tag v-else-if="!hasCredential(c)" type="warning" size="small">未配置{{ credTerm(c) }}</el-tag>
                 </div>
                 </div>
               </div>
@@ -598,7 +598,7 @@
         <el-button type="primary" size="small" @click="cmAdd"><el-icon><Plus /></el-icon>&nbsp;新增 Cookie</el-button>
         <div class="flex-sp"></div>
         <span class="dlg-footer-hint">
-          粘贴自网页版 F12 的完整 Cookie；「选用」决定各项目未单独指定时默认使用的凭据
+          {{ dlgCookieMgr.cloud === 'xunlei' ? '粘贴网页版 F12 → Network 请求头中的 Authorization Bearer 令牌（首次保存后自动换发长期凭据）' : '粘贴自网页版 F12 的完整 Cookie' }}；「选用」决定各项目未单独指定时默认使用的凭据
         </span>
       </div>
       <el-table :data="dlgCookieMgr.list" size="small" empty-text="暂无 Cookie 记录，点击「新增 Cookie」添加">
@@ -633,18 +633,18 @@
     </el-dialog>
 
     <!-- ============ Cookie 编辑对话框（新增/编辑共用） ============ -->
-    <el-dialog v-model="dlgCookieEditor.visible" :title="(dlgCookieEditor.editing ? '编辑' : '新增') + ' Cookie · ' + (dlgCookieEditor.cloud ? cloudNames[dlgCookieEditor.cloud] : '')" width="680px">
+    <el-dialog v-model="dlgCookieEditor.visible" :title="(dlgCookieEditor.editing ? '编辑' : '新增') + ' ' + credTerm(dlgCookieEditor.cloud) + ' · ' + (dlgCookieEditor.cloud ? cloudNames[dlgCookieEditor.cloud] : '')" width="680px">
       <div style="padding:2px">
         <div style="margin-bottom:14px">
-          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">Cookie 别名（同网盘内唯一）</div>
+          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">{{ credTerm(dlgCookieEditor.cloud) }}别名（同网盘内唯一）</div>
           <el-input v-model="dlgCookieEditor.alias" placeholder="如：主账号 / 小号" />
         </div>
         <div style="margin-bottom:14px">
           <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">
-            完整 Cookie 字符串（浏览器登录网页版 → F12 → Network 任选请求 → 复制请求头 Cookie）
+            {{ dlgCookieEditor.cloud === 'xunlei' ? '网页版凭据：登录 pan.xunlei.com → F12 → Network 任选请求 → 复制请求头 Authorization（Bearer 开头的长串），可粘贴整行或仅令牌；首次使用会自动换发长期凭据' : '完整 Cookie 字符串（浏览器登录网页版 → F12 → Network 任选请求 → 复制请求头 Cookie）' }}
           </div>
           <el-input v-model="dlgCookieEditor.raw" type="textarea" :rows="6" class="cookie-editor-raw"
-                    placeholder="BDUSS=xxx; STOKEN=xxx    或    __pus=xxx; __puus=xxx; __kp=xxx; ..." />
+                    :placeholder="dlgCookieEditor.cloud === 'xunlei' ? 'Authorization: Bearer eyJhbGciOi...（也可粘贴含 access_token 的 JSON）' : 'BDUSS=xxx; STOKEN=xxx    或    __pus=xxx; __puus=xxx; __kp=xxx; ...'" />
         </div>
         <div>
           <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">自动解析的关键字段（实时）</div>
@@ -747,6 +747,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261203d"></script>
+  <script src="/app.js?v=20261203e"></script>
 </body>
 </html>

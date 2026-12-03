@@ -37,9 +37,9 @@ python\python.exe passion\run.py
 |----|------|
 | Base URL | `http://127.0.0.1:8765/api` |
 | 内容类型 | 请求/响应均为 JSON（`PUT /cookies/{alias}` 等表单类接口除外） |
-| cloud 参数 | 路径中的 `{cloud}` 取值 `baidu` 或 `quark`；非法值返回 400 |
+| cloud 参数 | 路径中的 `{cloud}` 取值 `baidu` / `quark` / `xunlei`；非法值返回 400 |
 | 凭据隔离 | 每个网盘独立 Cookie 库；项目页签可用 `credential_alias` 覆盖该网盘"当前选用"的 Cookie |
-| 目录标识 handle | 前端不感知差异：百度传网盘绝对路径（如 `/游戏存档`），夸克传 fid（根目录传 `0` 或空串） |
+| 目录标识 handle | 前端不感知差异：百度传网盘绝对路径（如 `/游戏存档`），夸克传 fid（根目录传 `0` 或空串），迅雷传文件/目录 ID（根目录传空串） |
 
 ### 0.3 错误响应结构
 
@@ -191,7 +191,9 @@ History 条目（实测结构）：
 - 两页签已指向同一显示路径时幂等返回 `already=true`，不做任何操作；
 - 源页签未设置目标目录、或目标为网盘根目录时返回 400；另一网盘凭据缺失/失效时返回 401，调用失败返回 502。
 
-请求体：`{"cloud": "baidu"}`（源页签；目标自动取另一网盘）
+请求体：`{"cloud": "baidu", "target_cloud": "xunlei"}`（源页签；`target_cloud` 可选，指定目标网盘，须与 `cloud` 不同，非法值回退自动选择；未携带时两网盘时代自动取另一网盘、三网盘时代取配置中下一个可用网盘）
+
+响应含 `other_name`（目标网盘显示名，v1.15.0 新增）。
 
 响应（实测）：
 
@@ -305,9 +307,9 @@ History 条目（实测结构）：
 
 请求体：`{"alias": "主账号", "raw": "<完整 Cookie 串>"}`
 
-- 自动解析 Cookie 串为字段表（如百度解析出 BDUSS/STOKEN，夸克解析出 `__pus`/`__puus`/`__kp`/`__kps` 等）；
+- 自动解析 Cookie/凭据串为字段表（如百度解析出 BDUSS/STOKEN，夸克解析出 `__pus`/`__puus`/`__kp`/`__kps` 等；迅雷识别 `Authorization: Bearer <JWT>` 或纯 JWT，本地解 payload 补 `user_id`/`exp`，raw 以 JSON 回写）；
 - 别名全网盘唯一，重复返回 400（`Cookie 别名 xxx 已存在，请更换名称`）；
-- 夸克 Cookie 缺少 `__pus`/`__puus` 字段时，调用接口时报 `NEED_CREDENTIAL`。
+- 夸克 Cookie 缺少 `__pus`/`__puus` 字段时，调用接口时报 `NEED_CREDENTIAL`；迅雷凭据缺少 access_token 时同样报 `NEED_CREDENTIAL`。
 
 响应：`{"ok": true, "current": "主账号"}`（首个添加的自动设为当前选用）
 
@@ -377,7 +379,7 @@ History 条目（实测结构）：
 请求体：`{"handle": "<节点自身handle>"}` → 响应 `{"ok": true}`
 
 - 删除文件夹及其**全部内容**（百度直接删除、夸克移入回收站，夸克删除任务轮询确认后返回）；
-- 根目录拒绝删除（百度 `/`、夸克 `0`），返回 502 `API_ERROR`「不能删除网盘根目录」；
+- 根目录拒绝删除（百度 `/`、夸克 `0`、迅雷空串），返回 502 `API_ERROR`「不能删除网盘根目录」；
 - 仅支持文件夹（前端「浏览网盘」对话框单击选中文件夹后经二次确认调用；目标为当前备份目录时前端额外警示）。
 
 ### 4.3 `GET /api/cloud/{cloud}/search?dir=&keyword=` — 目录内搜索
@@ -388,7 +390,7 @@ History 条目（实测结构）：
 
 ### 4.4 `GET /api/cloud/{cloud}/capabilities` — 能力矩阵
 
-响应：`{"cloud": "quark", "capabilities": {"search": "server", "download": true, "capacity": true}, "cloud_name": "夸克网盘"}`
+响应：`{"cloud": "quark", "capabilities": {"search": "server", "download": true, "capacity": true}, "cloud_name": "夸克网盘"}`；迅雷为 `{"cloud": "xunlei", "capabilities": {"search": "client", "download": true, "capacity": false}, "cloud_name": "迅雷云盘"}`（无官方容量接口，前端隐藏容量数值）
 
 ---
 
