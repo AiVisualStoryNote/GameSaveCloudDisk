@@ -1,0 +1,18 @@
+{
+  "version": "1.17.0",
+  "date": "2026-12-03",
+  "title": "服务重启后页面自动刷新",
+  "summary": "页面定时心跳比对服务实例标识，检测到服务重启（含自动更新重启）自动刷新页面，无需用户手动刷新即可使用新版本。",
+  "changes": [
+    {"type": "feature", "desc": "新增 GET /api/app/boot-id：服务实例标识（进程启动时生成，每次重启必然变化）"},
+    {"type": "feature", "desc": "前端每 5 秒心跳比对 boot-id：与页面基线不一致即服务重启过 → 自动 location.reload()；服务离线（重启中）时静默等待，恢复后比对自然触发刷新"},
+    {"type": "feature", "desc": "页面从后台回到前台（visibilitychange）立即补一次比对：后台页签定时器被浏览器节流时，切回页签瞬间完成刷新检查"},
+    {"type": "feature", "desc": "覆盖自动更新重启、手动重启等所有服务重启场景，页面始终与服务端版本一致，自动更新后不再需要手动刷新浏览器"}
+  ],
+  "files": [
+    "passion/app/api/misc.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "README.md"
+  ]
+}

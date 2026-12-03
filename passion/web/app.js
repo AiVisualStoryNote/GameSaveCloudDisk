@@ -193,6 +193,7 @@ const AppRoot = {
       consistencyChecking: { baidu: false, quark: false, xunlei: false },  // 一致性校验进行中标记
       dragProj: null,               // 项目拖拽中：{ name, starred }
       dropHint: null,               // 拖拽插入位置指示：{ group, idx, after }
+      bootId: null,                 // 服务实例标识基线（变化即服务重启过 → 自动刷新页面）
     };
   },
   computed: {
@@ -385,6 +386,18 @@ const AppRoot = {
         ElMessage.error(e.message);
         this.loadProjects();
       }
+    },
+
+    /* ---------- 服务实例心跳 ---------- */
+    /* 定时比对 /api/app/boot-id：与基线不一致（服务重启过）→ 自动刷新页面；
+       服务离线（重启中）时请求失败静默，恢复后比对自然触发刷新。
+       覆盖自动更新重启、手动重启等所有场景，页面始终与服务端版本一致 */
+    async watchBootId() {
+      try {
+        const j = await api('GET', '/api/app/boot-id');
+        if (this.bootId === null) { this.bootId = j.boot_id; return; }
+        if (this.bootId !== j.boot_id) location.reload();
+      } catch (e) { /* 服务离线，等恢复 */ }
     },
 
     /* ---------- 配置保存 ---------- */
@@ -1479,6 +1492,12 @@ const AppRoot = {
   mounted() {
     this.loadProjects();
     this.poll();
+    this.watchBootId();
+    setInterval(() => this.watchBootId(), 5000);
+    // 页面回到前台立即检查一次：后台页签定时器会被浏览器节流，切回时即时比对补齐
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this.watchBootId();
+    });
     api('GET', '/api/version').then((j) => { this.appVersion = j.version; }).catch(() => {});
     // 启动即检查 GitHub 最新版本（静默）：有新版本时版本号旁显示"可更新"标签
     this.checkUpdate(true);
@@ -1494,7 +1513,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203g 加载：项目收藏置顶分组 + 组内拖拽排序 + 双滚动条');
+console.log('[GSCD] app.js v20261203h 加载：服务重启后页面自动刷新（boot-id 心跳比对）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
