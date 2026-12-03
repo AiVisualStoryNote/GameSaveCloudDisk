@@ -176,7 +176,7 @@
                   </template>
                   <span v-else class="dlg-footer-hint">时间戳校验可确认云端与本地内容一致</span>
                   <div class="flex-sp"></div>
-                  <el-button v-if="canSyncFiles(c)" type="warning" size="small" @click="openSyncFiles(c)">
+                  <el-button type="warning" size="small" @click="openSyncFiles(c)">
                     <el-icon><Switch /></el-icon>&nbsp;同步文件
                   </el-button>
                   <el-button size="small" :loading="consistencyChecking[c]" @click="checkConsistency(c)">
@@ -383,7 +383,7 @@
     <el-dialog v-model="dlgSync.visible" :title="'同步文件 · ' + (dlgSync.cloud ? cloudNames[dlgSync.cloud] : '')" width="560px" align-center>
       <template v-if="!dlgSync.busy">
         <div class="sync-warn-box">
-          <div class="sw-title"><el-icon><WarningFilled /></el-icon>检测到本地与云端时间戳不一致</div>
+          <div class="sw-title"><el-icon><WarningFilled /></el-icon>{{ canSyncFiles(dlgSync.cloud) ? '检测到本地与云端时间戳不一致' : '本地与云端时间戳状态' }}</div>
           <div class="sw-grid">
             <div class="sw-group">
               <div class="sw-head">
