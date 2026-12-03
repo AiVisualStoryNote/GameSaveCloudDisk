@@ -1,0 +1,26 @@
+{
+  "version": "1.11.0",
+  "date": "2026-12-03",
+  "title": "备份历史收藏保护与别名搜索",
+  "summary": "备份历史新增收藏开关与别名功能：每条记录可收藏（默认关闭，收藏后永不被自动裁剪移除，突破 100 条上限一直保留），可编辑别名（默认空，最长 60 字）；筛选区新增别名模糊搜索（大小写不敏感），与时间范围筛选、重置按钮联动。新增 PATCH /projects/{name}/backup/history 接口（time+snapshot 定位条目，未命中返回 404 提示刷新重试）。备份历史说明文案（页面提示、README、使用说明、API 文档）同步写清楚保留规则：有效备份保留最近 100 条（「无变化」不计入名额），已收藏的记录不会被自动清理、不受上限影响。顺带修复 ProjectError 第二位置参数误传字符串导致本应 404 的场景返回 500 的隐患（历史条目未命中、快照不存在两处），并将历史表格操作列按钮改为水平排列、移除「详情」列（信息以结果标签与别名列呈现）。",
+  "changes": [
+    { "type": "feature", "desc": "备份历史收藏开关：星标切换，收藏条目在裁剪时全量保留（含无变化条目），不占 100/20 条名额" },
+    { "type": "feature", "desc": "备份历史别名：编辑对话框（≤60 字，留空清除），别名列展示，默认空" },
+    { "type": "feature", "desc": "筛选区新增别名模糊搜索（大小写不敏感），与时间范围筛选、重置联动" },
+    { "type": "feature", "desc": "新增 PATCH /projects/{name}/backup/history 接口：按 cloud+time+snapshot 定位条目更新 favorite/alias" },
+    { "type": "fix", "desc": "ProjectError 位置参数误传（status 位传 \"NOT_FOUND\"）导致 404 场景返回 500：update_history_entry 未命中、snapshot_restore 快照不存在两处改为显式 status=404, code=NOT_FOUND" },
+    { "type": "docs", "desc": "备份历史说明文案补齐收藏规则与别名搜索：页面顶部提示、README 功能特性、使用说明列表规则、API 文档（History 结构 + PATCH 接口）" },
+    { "type": "fix", "desc": "历史表格操作列按钮水平排列（flex + gap），修复 104px 列宽溢出导致的上下堆叠；移除「详情」列，别名列加宽" }
+  ],
+  "files": [
+    "passion/app/core/project_store.py",
+    "passion/app/api/backup.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md",
+    "README.md",
+    ".versions/1.11.0.json"
+  ]
+}

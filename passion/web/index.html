@@ -213,7 +213,7 @@
                 </div>
                 <el-alert v-if="(projectDetail.clouds[c].history || []).length" type="info" :closable="false" show-icon class="hist-local-alert">
                   <template #title>
-                    <span>备份历史为<b>本地记录</b>（以本机为准，有效备份保留最近 100 条，「无变化」不计入名额），对应的备份快照文件存放在<b>本地当前项目文件夹</b>中</span>
+                    <span>备份历史为<b>本地记录</b>（以本机为准，有效备份保留最近 100 条，「无变化」不计入名额；<b style="color:#f7ba2a">已收藏的记录不会被自动清理</b>，不受上限影响、会一直保留），对应的备份快照文件存放在<b>本地当前项目文件夹</b>中</span>
                   </template>
                   <div v-if="projectDetail.snapshot_summary && projectDetail.snapshot_summary.count" class="hist-local-desc">
                     快照目录：<b>{{ projectDetail.snapshot_summary.dir }}</b>（当前共 <b>{{ projectDetail.snapshot_summary.count }}</b> 份快照 · 占用 {{ fmtBytes(projectDetail.snapshot_summary.bytes) }}）
@@ -222,17 +222,29 @@
                     快照目录：save_proj/{{ selectedName }}/备份历史/（旧版本备份没有生成快照存档，做一次新备份即会生成）
                   </div>
                 </el-alert>
-                <!-- 时间范围筛选：点查询图标后才应用（默认全部） -->
+                <!-- 时间范围 + 别名筛选：点查询图标后才应用（默认全部） -->
                 <div class="hist-filter">
                   <span class="lbl">时间范围</span>
                   <el-date-picker v-model="histDraft[c].start" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" size="small" style="width:140px" :clearable="true" />
                   <span class="hist-sep">—</span>
                   <el-date-picker v-model="histDraft[c].end" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" size="small" style="width:140px" :clearable="true" />
+                  <span class="lbl" style="margin-left:14px">别名</span>
+                  <el-input v-model="histDraft[c].alias" size="small" placeholder="按别名模糊搜索" clearable style="width:160px"
+                            @keyup.enter="histApplyQuery(c)" @clear="histApplyQuery(c)" />
                   <el-button size="small" type="primary" plain @click="histApplyQuery(c)"><el-icon><Search /></el-icon>&nbsp;查询</el-button>
-                  <el-button v-if="histApplied[c].start || histApplied[c].end" size="small" @click="histResetQuery(c)">重置</el-button>
-                  <span class="dlg-footer-hint">开始/结束均为空时查询全部；仅填开始 → 该日期起；仅填结束 → 截止该日期</span>
+                  <el-button v-if="histApplied[c].start || histApplied[c].end || histApplied[c].alias" size="small" @click="histResetQuery(c)">重置</el-button>
+                  <span class="dlg-footer-hint">开始/结束均为空时查询全部；仅填开始 → 该日期起；仅填结束 → 截止该日期；别名模糊匹配</span>
                 </div>
                 <el-table :data="histPage(c)" size="small" empty-text="暂无备份记录">
+                  <el-table-column label="收藏" width="56" align="center">
+                    <template #default="{ row }">
+                      <el-tooltip :content="row.favorite ? '已收藏：不会被自动清理，点击取消' : '收藏这条记录：永不被自动清理'" placement="top">
+                        <button type="button" class="hist-star" :class="{ on: row.favorite }" @click="toggleHistFav(row)">
+                          <svg viewBox="0 0 24 24" width="16" height="16" :fill="row.favorite ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.6"><path d="M12 2.7l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.57l-5.8 3.03 1.1-6.47L2.6 9.55l6.5-.95L12 2.7z"/></svg>
+                        </button>
+                      </el-tooltip>
+                    </template>
+                  </el-table-column>
                   <el-table-column prop="time" label="时间" width="170" />
                   <el-table-column prop="source" label="来源" width="76" />
                   <el-table-column prop="mode" label="模式" width="76" />
@@ -243,12 +255,22 @@
                   </el-table-column>
                   <el-table-column prop="files" label="文件" width="70" />
                   <el-table-column prop="duration_s" label="耗时(s)" width="80" />
-                  <el-table-column prop="message" label="详情" min-width="180" show-overflow-tooltip />
-                  <el-table-column label="操作" width="80">
+                  <el-table-column label="别名" min-width="140">
                     <template #default="{ row }">
-                      <el-tooltip v-if="row.snapshot" content="把同步目录还原到这次备份的文件状态" placement="top">
-                        <el-button size="small" type="warning" plain @click="openRestoreSnapshot(row)">还原</el-button>
-                      </el-tooltip>
+                      <span v-if="row.alias" class="hist-alias-text">{{ row.alias }}</span>
+                      <span v-else class="hist-alias-empty">—</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="118">
+                    <template #default="{ row }">
+                      <div class="hist-ops">
+                        <el-tooltip content="编辑这条记录的别名（可用于搜索）" placement="top">
+                          <el-button size="small" plain @click="editHistAlias(row)"><el-icon><EditPen /></el-icon></el-button>
+                        </el-tooltip>
+                        <el-tooltip v-if="row.snapshot" content="把同步目录还原到这次备份的文件状态" placement="top">
+                          <el-button size="small" type="warning" plain @click="openRestoreSnapshot(row)">还原</el-button>
+                        </el-tooltip>
+                      </div>
                     </template>
                   </el-table-column>
                 </el-table>
@@ -654,6 +676,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261125b"></script>
+  <script src="/app.js?v=20261203a"></script>
 </body>
 </html>

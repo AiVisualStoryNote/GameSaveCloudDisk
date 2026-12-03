@@ -105,7 +105,7 @@ Project 对象结构（存于 `save_proj/<项目名>/project.json`）：
       "run_started_at": null,
       "last_backup_at": "2026-11-25 01:12:30",
       "last_backup_status": "成功",
-      "history": [ <History条目>, ... ]      // 有效备份最近 100 条 + 「无变化」最近 20 条，新的在前（v1.9.0）
+      "history": [ <History条目>, ... ]      // 有效备份最近 100 条 + 「无变化」最近 20 条 + 收藏条目（不限量、永不被自动裁剪），新的在前（v1.9.0，v1.11.0 增收藏/别名）
     },
     "quark": { ...同结构，target_dir 为 fid，target_dir_label 为显示路径... }
   }
@@ -124,7 +124,9 @@ History 条目（实测结构）：
   "duration_s": 70.8,
   "files": 3,
   "stamp": "TST_20261125_093223_711",  // 本次备份写入的一致性时间戳文件名；时间戳凭证缺失时为 null
-  "snapshot": "20261125_162129"        // 本次备份的本地快照目录名（save_proj/<项目名>/备份历史/<snapshot>/）；v1.5.0 前的旧条目无此字段
+  "snapshot": "20261125_162129",       // 本次备份的本地快照目录名（save_proj/<项目名>/备份历史/<snapshot>/）；v1.5.0 前的旧条目无此字段
+  "favorite": false,                   // 收藏开关（v1.11.0）：已收藏条目不参与自动裁剪、不占保留名额，永久保留；旧条目读时补 false
+  "alias": ""                          // 别名（v1.11.0）：默认空，≤60 字，可用于备份历史模糊搜索；旧条目读时补 ""
 }
 ```
 
@@ -542,7 +544,25 @@ History 条目（实测结构）：
 
 ### 5.5 `GET /api/projects/{name}/backup/history?cloud=baidu` — 备份历史
 
-响应：`{"history": [<History条目，最近20条，新的在前>]}`，条目结构见 1.1 节。
+响应：`{"history": [<History条目，全量，新的在前>]}`，条目结构见 1.1 节。保留规则：非收藏有效备份最近 100 条 + 非收藏「无变化」最近 20 条 + 收藏条目全保留（v1.9.0 起分页/筛选在前端进行）。
+
+### 5.6 `PATCH /api/projects/{name}/backup/history` — 更新收藏/别名（v1.11.0）
+
+按 `cloud + time + snapshot` 组合定位单条历史记录（snapshot 为 null 时匹配无快照的旧条目），更新收藏开关与别名；**PATCH 不触发裁剪**，收藏条目在后续每次备份裁剪时均被豁免保留。
+
+请求体（favorite / alias 至少传一个）：
+
+```json
+{
+  "cloud": "baidu",                    // 定位用：baidu | quark（未知网盘返回 400）
+  "time": "2026-11-25 01:12:30",       // 定位用：条目 time
+  "snapshot": "20261125_162129",       // 定位用：条目 snapshot（旧条目无快照传 null）
+  "favorite": true,                    // 可选：收藏开关（bool）
+  "alias": "通关存档"                   // 可选：别名（trim 后 ≤60 字，空串清除）
+}
+```
+
+响应：`{"ok": true, "entry": <更新后的 History条目>}`；cloud/time/snapshot 组合定位不到返回 404 `NOT_FOUND`（提示列表可能已刷新变化，请刷新后重试）。
 
 ---
 

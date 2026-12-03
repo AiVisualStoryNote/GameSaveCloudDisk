@@ -412,6 +412,22 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .hist-pager { display: flex; justify-content: flex-end; margin-top: 10px; }
 .hist-pager .el-pagination { --el-pagination-bg-color: transparent; }
 
+/* 备份历史：收藏星标（静态按钮，无动画）与别名文字 */
+.hist-star {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0;
+  border: none; background: transparent; border-radius: 6px;
+  color: var(--text-faint); cursor: pointer; line-height: 1;
+}
+.hist-star:hover { color: var(--text); background: var(--card-hover); }
+.hist-star.on { color: #f7ba2a; }
+.hist-star.on:hover { color: #ffc54d; }
+.hist-alias-text { color: var(--primary); font-size: 12px; word-break: break-all; }
+.hist-alias-empty { color: var(--text-faint); }
+/* 操作列：编辑/还原按钮水平排列，不换行 */
+.hist-ops { display: flex; align-items: center; gap: 6px; }
+.hist-ops .el-button + .el-button { margin-left: 0; }
+
 /* 网盘浏览表格：选中行高亮强化（明显、好看） */
 .dlg-cloud-table .el-table__body tr.current-row > td {
   background: rgba(74, 158, 255, 0.22) !important;

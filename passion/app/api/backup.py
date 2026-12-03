@@ -80,7 +80,7 @@ def snapshot_restore(name: str, body: dict):
         if not snapshot:
             raise ProjectError("缺少 snapshot 参数")
         if not project_store.snapshot_exists(name, snapshot):
-            raise ProjectError(f"备份快照不存在或已被删除：{snapshot}", "NOT_FOUND")
+            raise ProjectError(f"备份快照不存在或已被删除：{snapshot}", status=404, code="NOT_FOUND")
         skip_msg = engine.precheck_snapshot_restore(name, snapshot)
         if skip_msg:
             return {"skipped": True, "message": skip_msg}
@@ -159,5 +159,22 @@ def history(name: str, cloud: str):
     try:
         cfg = project_store.cloud_cfg(name, cloud)
         return {"history": cfg.get("history", [])}
+    except ProjectError as e:
+        _err(e)
+
+
+@router.patch("/projects/{name}/backup/history")
+def patch_history(name: str, body: dict):
+    """更新某条备份历史的收藏开关 / 别名（收藏条目永久保留，不被自动裁剪）。"""
+    try:
+        entry = project_store.update_history_entry(
+            name,
+            body.get("cloud", ""),
+            body.get("time", ""),
+            body.get("snapshot"),
+            favorite=body.get("favorite"),
+            alias=body.get("alias"),
+        )
+        return {"ok": True, "entry": entry}
     except ProjectError as e:
         _err(e)

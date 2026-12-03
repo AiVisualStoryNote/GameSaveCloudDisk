@@ -550,17 +550,44 @@ def append_history(name: str, cloud: str, entry: dict) -> None:
     """追加一条备份历史并更新 last_backup_*。
 
     裁剪规则：有效备份（成功/部分成功/失败等）保留最近 100 条；
-    「无变化」不占有效名额，另保留最近 20 条供回溯调度检查记录。
+    「无变化」不占有效名额，另保留最近 20 条供回溯调度检查记录；
+    **被收藏（favorite=True）的条目不参与裁剪，永久保留**（收藏不占用上述名额）。
     """
     with _LOCK:
         data = load(name)
         cfg = data["clouds"][cloud]
         hist: list = cfg.setdefault("history", [])
+        entry.setdefault("favorite", False)   # 收藏开关：默认关闭
+        entry.setdefault("alias", "")         # 别名：默认为空
         hist.insert(0, entry)
-        valid_idx = [i for i, h in enumerate(hist) if h.get("result") != "无变化"]
-        skip_idx = [i for i, h in enumerate(hist) if h.get("result") == "无变化"]
-        keep = sorted(set(valid_idx[:100]) | set(skip_idx[:20]))
+        fav_idx = [i for i, h in enumerate(hist) if h.get("favorite")]
+        valid_idx = [i for i, h in enumerate(hist) if h.get("result") != "无变化" and not h.get("favorite")]
+        skip_idx = [i for i, h in enumerate(hist) if h.get("result") == "无变化" and not h.get("favorite")]
+        keep = sorted(set(fav_idx) | set(valid_idx[:100]) | set(skip_idx[:20]))
         cfg["history"] = [hist[i] for i in keep]
         cfg["last_backup_at"] = entry.get("time")
         cfg["last_backup_status"] = entry.get("result")
         save(name, data)
+
+
+def update_history_entry(
+    name: str, cloud: str, time_key: str, snapshot: Optional[str],
+    favorite: Optional[bool] = None, alias: Optional[str] = None,
+) -> dict:
+    """更新某条备份历史的收藏开关 / 别名（收藏条目永久保留，不受裁剪上限约束）。
+
+    以 time + snapshot 组合定位条目（snapshot 可能不存在，传 None 匹配旧记录）；
+    定位失败说明列表已发生变化，由调用方刷新后重试。
+    """
+    with _LOCK:
+        data = load(name)
+        cfg = data["clouds"][cloud]
+        for h in cfg.setdefault("history", []):
+            if h.get("time") == time_key and h.get("snapshot") == snapshot:
+                if favorite is not None:
+                    h["favorite"] = bool(favorite)
+                if alias is not None:
+                    h["alias"] = str(alias).strip()
+                save(name, data)
+                return dict(h)
+        raise ProjectError("未找到该条历史记录（列表可能已刷新变化），请稍后重试", status=404, code="NOT_FOUND")

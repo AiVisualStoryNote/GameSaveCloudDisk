@@ -138,8 +138,8 @@ const AppRoot = {
       scanning: false,
       fileScans: {},
       credOpen: { baidu: true, quark: true },  // 「凭据」卡片折叠状态（每页签独立，默认展开）
-      histDraft: { baidu: { start: null, end: null }, quark: { start: null, end: null } },  // 时间范围草稿（点查询才生效）
-      histApplied: { baidu: { start: null, end: null }, quark: { start: null, end: null } }, // 已应用的时间范围筛选
+      histDraft: { baidu: { start: null, end: null, alias: '' }, quark: { start: null, end: null, alias: '' } },      // 时间范围 + 别名草稿（点查询才生效）
+      histApplied: { baidu: { start: null, end: null, alias: '' }, quark: { start: null, end: null, alias: '' } },    // 已应用的筛选条件
       histPageNo: { baidu: 1, quark: 1 },      // 备份历史当前页码（每页签独立）
       HIST_PAGE_SIZE: 20,
       appVersion: '—',
@@ -1070,27 +1070,30 @@ const AppRoot = {
       return c.reason || '尚未校验';
     },
 
-    /* ---------- 备份历史：时间范围筛选（点查询才应用）+ 分页 ---------- */
+    /* ---------- 备份历史：时间范围 + 别名筛选（点查询才应用）+ 分页 + 收藏/别名 ---------- */
     histApplyQuery(c) {
       const d = this.histDraft[c] || {};
-      this.histApplied[c] = { start: d.start || null, end: d.end || null };
+      this.histApplied[c] = { start: d.start || null, end: d.end || null, alias: (d.alias || '').trim() };
       this.histPageNo[c] = 1;
     },
     histResetQuery(c) {
-      this.histDraft[c] = { start: null, end: null };
-      this.histApplied[c] = { start: null, end: null };
+      this.histDraft[c] = { start: null, end: null, alias: '' };
+      this.histApplied[c] = { start: null, end: null, alias: '' };
       this.histPageNo[c] = 1;
     },
     histFiltered(c) {
       // 开始/结束都空 → 全部；仅开始 → >= 开始（含当天）；仅结束 → <= 结束（含当天）
+      // 别名非空 → 模糊匹配（不区分大小写的包含关系）
       const list = ((this.projectDetail && this.projectDetail.clouds[c]) || {}).history || [];
       const f = this.histApplied[c] || {};
       const start = f.start ? f.start + ' 00:00:00' : null;
       const end = f.end ? f.end + ' 23:59:59' : null;
+      const kw = (f.alias || '').toLowerCase();
       return list.filter((h) => {
         const t = h.time || '';
         if (start && t < start) return false;
         if (end && t > end) return false;
+        if (kw && !String(h.alias || '').toLowerCase().includes(kw)) return false;
         return true;
       });
     },
@@ -1100,6 +1103,48 @@ const AppRoot = {
       const maxPage = Math.max(1, Math.ceil(list.length / size));
       const pageNo = Math.min(this.histPageNo[c] || 1, maxPage);
       return list.slice((pageNo - 1) * size, pageNo * size);
+    },
+
+    /* 收藏开关：收藏条目永不被自动裁剪移除 */
+    async toggleHistFav(row) {
+      try {
+        const j = await api('PATCH', '/api/projects/' + encodeURIComponent(this.selectedName) + '/backup/history', {
+          cloud: this.activeCloud,
+          time: row.time,
+          snapshot: row.snapshot || null,
+          favorite: !row.favorite,
+        });
+        row.favorite = j.entry.favorite;
+        ElMessage({ type: 'success', message: j.entry.favorite ? '已收藏，该条记录不会被自动清理' : '已取消收藏', duration: 10000 });
+      } catch (e) {
+        ElMessage({ type: 'error', message: (e && e.message) || '操作失败，请重试', duration: 10000 });
+        this.loadProject();
+      }
+    },
+
+    /* 别名编辑：保存后用于模糊搜索 */
+    async editHistAlias(row) {
+      try {
+        const { value } = await ElMessageBox.prompt('给这条备份记录起一个别名（留空则清除别名），可在筛选区按别名模糊搜索', '编辑别名', {
+          inputValue: row.alias || '',
+          inputPlaceholder: '例如：通关前存档 / 版本回退点',
+          confirmButtonText: '保存',
+          cancelButtonText: '取消',
+          inputValidator: (v) => String(v || '').trim().length <= 60 || '别名最长 60 字',
+        });
+        const j = await api('PATCH', '/api/projects/' + encodeURIComponent(this.selectedName) + '/backup/history', {
+          cloud: this.activeCloud,
+          time: row.time,
+          snapshot: row.snapshot || null,
+          alias: String(value || '').trim(),
+        });
+        row.alias = j.entry.alias;
+        ElMessage({ type: 'success', message: j.entry.alias ? '别名已保存：' + j.entry.alias : '别名已清除', duration: 10000 });
+      } catch (e) {
+        if (e === 'cancel' || e === 'close') return;   // 用户主动取消
+        ElMessage({ type: 'error', message: (e && e.message) || '操作失败，请重试', duration: 10000 });
+        this.loadProject();
+      }
     },
 
     /* ---------- 轮询 ---------- */
@@ -1163,7 +1208,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261202a 加载：路径输入定位/凭据折叠/选中目标确定/历史分页筛选/还原预检/暂停式通知');
+console.log('[GSCD] app.js v20261203a 加载：路径输入定位/凭据折叠/选中目标确定/历史分页筛选/历史收藏别名/还原预检/暂停式通知');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
