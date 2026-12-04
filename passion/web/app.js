@@ -212,7 +212,15 @@ const AppRoot = {
         listMode: { baidu: false, quark: false, xunlei: false },   // 列表下载勾选框
         concurrency: { baidu: 1, quark: 1, xunlei: 1 },            // 并发下载量（1-3，默认 1）
       },
-      dlLists: { baidu: null, quark: null, xunlei: null },         // 每页签的列表下载解析状态
+      dlgDlPreview: {              // 「开始下载」后弹出的解析预览对话框
+        visible: false, cloud: null,
+        mode: 'list',              // list=列表勾选 / single=单视频信息
+        loading: false, starting: false,
+        error: '', errorAllowStart: false,
+        kind: '', title: '', context: null, hasMore: false,
+        items: [], checked: {}, bulk: 'all', rendered: 50,
+        info: null,
+      },
       dlTasks: {},                  // "project::cloud" -> 下载任务概要（轮询维护）
       dlStarting: { baidu: false, quark: false, xunlei: false },
       dlgDlTask: { visible: false, cloud: null, task: null, _timer: null },
@@ -498,13 +506,8 @@ const AppRoot = {
       const p = this.dlPlatforms.find((x) => x.id === id);
       return p ? p.label : '';
     },
-    /* 输入链接时：auto 模式下实时联动识别结果展示；列表模式已解析的列表标记失效 */
-    onDlInput(cloud) {
-      const L = this.dlLists[cloud];
-      if (this.dl.listMode[cloud] && L && (L.items || []).length) {
-        this.dlLists[cloud] = this.freshDlList(cloud, { stale: true });
-      }
-    },
+    /* 输入链接时：auto 模式下实时联动识别结果展示（列表解析在预览对话框中进行） */
+    onDlInput(cloud) { /* 展示层逻辑，platformSel 保持 auto，提交时后端兜底 */ },
     onPlatformChange(cloud) { /* 用户显式选择后以用户为准 */ },
     dlDetectHint(cloud) {
       const url = (this.dl.urlDraft[cloud] || '').trim();
@@ -609,49 +612,166 @@ const AppRoot = {
         ElMessage.warning('已开启「下载到网盘」：请先在「备份目标目录」中选择网盘文件夹');
         return;
       }
-      // 列表下载模式：校验解析结果与勾选项
-      const listMode = !!this.dl.listMode[cloud];
-      let items = null;
-      let concurrency = 1;
-      if (listMode) {
-        const L = this.dlLists[cloud];
-        if (!L || !(L.items || []).length || L.error) {
-          ElMessage.warning('列表尚未解析成功：请粘贴链接后点击「重新解析」');
-          return;
-        }
-        if (L.stale) { ElMessage.warning('链接已变更：请先点击「重新解析」更新列表'); return; }
-        items = L.items.filter((it) => L.checked[it.url] !== false)
-          .map((it) => ({ url: it.url, title: it.title }));
-        if (!items.length) { ElMessage.warning('当前为反选模式：请至少勾选一个要下载的条目'); return; }
-        concurrency = Math.max(1, Math.min(3, parseInt(this.dl.concurrency[cloud], 10) || 1));
-      }
-      const platformSel = this.dl.platformSel[cloud];
-      const platformText = platformSel === 'auto'
-        ? (this.detectDlPlatform(url) ? this.dlPlatformLabel(this.detectDlPlatform(url)) : '通用（自动识别）')
-        : (platformSel === 'general' ? '通用' : this.dlPlatformLabel(platformSel));
-      const tip = [
-        `下载链接：${url}`,
-        `识别平台：${platformText}`,
-        ...(listMode ? [`列表条目：已勾选 ${items.length} / ${this.dlLists[cloud].items.length} 条`, `并发下载量：${concurrency}`] : []),
-        `保存位置：${detail.sync_path}\\${settings.sub_dir}`,
-        toCloud ? '下载到网盘：开启（每个文件下载完成后自动上传到网盘备份目标目录）' : '下载到网盘：关闭（仅下载到本地）',
-        settings.skip_existing ? '同名文件：跳过已有文件' : '同名文件：覆盖重下',
-      ].join('\n');
+      // 打开解析预览对话框：列表模式解析列表勾选、单视频模式解析视频信息；确认后才真正开始下载
+      this.openDlPreview(cloud);
+    },
+
+    /* ---------- 下载预览对话框（列表勾选 / 单视频信息） ---------- */
+    dlPreviewUrl() {
+      const d = this.dlgDlPreview;
+      return (this.dl.urlDraft[d.cloud] || '').trim();
+    },
+    openDlPreview(cloud) {
+      const d = this.dlgDlPreview;
+      d.visible = true; d.cloud = cloud;
+      d.mode = this.dl.listMode[cloud] ? 'list' : 'single';
+      d.loading = true; d.starting = false;
+      d.error = ''; d.errorAllowStart = false;
+      d.kind = ''; d.title = ''; d.context = null; d.hasMore = false;
+      d.items = []; d.checked = {}; d.bulk = 'all'; d.rendered = 50;
+      d.info = null;
+      if (d.mode === 'list') this.dlpParse(); else this.dlpParseSingle();
+    },
+    dlpRetry() {
+      const d = this.dlgDlPreview;
+      d.loading = true; d.error = ''; d.errorAllowStart = false;
+      if (d.mode === 'list') this.dlpParse(); else this.dlpParseSingle();
+    },
+    async dlpParse() {
+      const d = this.dlgDlPreview;
+      const cloud = d.cloud;
+      const url = (this.dl.urlDraft[cloud] || '').trim();
       try {
-        await ElMessageBox.confirm(tip, '开始下载确认', { confirmButtonText: '开始下载', cancelButtonText: '取消', type: 'info', customStyle: { whiteSpace: 'pre-line' } });
-      } catch (_) { return; }
-      this.dlStarting[cloud] = true;
-      try {
-        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/start`, {
-          url, platform: platformSel, skip_existing: !!settings.skip_existing, cloud_upload: toCloud,
-          items: listMode ? items : undefined,
-          concurrency: listMode ? concurrency : undefined,
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/parse_list`, {
+          url, platform: this.dl.platformSel[cloud],
         });
+        const r = j.result || {};
+        d.kind = r.kind || ''; d.title = r.title || ''; d.context = r.context || null;
+        d.hasMore = !!r.has_more; d.items = r.videos || [];
+        const checked = {};
+        d.items.forEach((it) => { checked[it.url] = true; });   // 默认全选
+        d.checked = checked; d.bulk = 'all'; d.rendered = Math.min(50, d.items.length) || 50;
+        d.loading = false;
+        if (!d.items.length) d.error = '未解析到任何视频条目';
+      } catch (e) {
+        d.loading = false;
+        d.error = e.message;
+        d.items = []; d.checked = {};
+      }
+    },
+    async dlpParseMore() {
+      const d = this.dlgDlPreview;
+      const cloud = d.cloud;
+      if (!d.hasMore || d.loadingMore) return;
+      d.loadingMore = true;
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/parse_list_more`, {
+          kind: d.kind, context: d.context,
+        });
+        const r = j.result || {};
+        for (const it of (r.videos || [])) {
+          if (!d.items.find((x) => x.url === it.url)) {
+            d.checked[it.url] = d.bulk !== 'none';   // 新加载条目跟随当前批量勾选状态
+            d.items.push(it);
+          }
+        }
+        d.hasMore = !!r.has_more;
+        d.context = r.context || d.context;
+        if (r.title) d.title = r.title;
+      } catch (e) {
+        d.hasMore = false;
+        ElMessage.warning('加载更多失败：' + e.message);
+      } finally { d.loadingMore = false; }
+    },
+    async dlpParseSingle() {
+      const d = this.dlgDlPreview;
+      const cloud = d.cloud;
+      const url = (this.dl.urlDraft[cloud] || '').trim();
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/video_info`, {
+          url, platform: this.dl.platformSel[cloud],
+        });
+        d.info = j.info || null;
+        d.loading = false;
+        if (!d.info) d.error = '未能解析出视频信息';
+      } catch (e) {
+        d.loading = false;
+        d.error = e.message + '（若该平台为特殊直链，可选择「仍要开始下载」）';
+        d.errorAllowStart = true;
+        d.info = null;
+      }
+    },
+    dlpToggle(url, v) {
+      this.dlgDlPreview.checked[url] = v;
+    },
+    dlpCheckAll(all) {
+      const d = this.dlgDlPreview;
+      const c = {};
+      d.items.forEach((it) => { c[it.url] = !!all; });
+      d.checked = c; d.bulk = all ? 'all' : 'none';
+      ElMessage.success(all ? '已全部选中' : '已全部取消：请手动勾选要下载的条目');
+    },
+    dlpSelectedCount() {
+      const d = this.dlgDlPreview;
+      return d.items.filter((it) => d.checked[it.url] !== false).length;
+    },
+    onDlpScroll(e) {
+      const el = e.target;
+      const d = this.dlgDlPreview;
+      if (!d) return;
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 60) {
+        if (d.rendered < d.items.length) d.rendered = Math.min(d.items.length, d.rendered + 50);
+        else if (d.hasMore) this.dlpParseMore();
+      }
+    },
+    async copyToClipboard(text) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        ElMessage.success('已复制到剪贴板');
+        return;
+      } catch (_) { /* 非安全上下文走兜底 */ }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) ElMessage.success('已复制到剪贴板');
+        else ElMessage.error('复制失败，请手动选择复制');
+      } catch (_) {
+        ElMessage.error('复制失败，请手动选择复制');
+      }
+    },
+    async dlpStart() {
+      const d = this.dlgDlPreview;
+      const cloud = d.cloud;
+      const settings = this.dl.settings[cloud] || {};
+      const url = (this.dl.urlDraft[cloud] || '').trim();
+      d.starting = true;
+      try {
+        const body = {
+          url,
+          platform: this.dl.platformSel[cloud],
+          skip_existing: !!settings.skip_existing,
+          cloud_upload: !!settings.cloud_upload,
+        };
+        if (d.mode === 'list') {
+          const items = d.items.filter((it) => d.checked[it.url] !== false)
+            .map((it) => ({ url: it.url, title: it.title }));
+          if (!items.length) { ElMessage.warning('当前为反选模式：请至少勾选一个要下载的条目'); return; }
+          body.items = items;
+          body.concurrency = Math.max(1, Math.min(3, parseInt(this.dl.concurrency[cloud], 10) || 1));
+        }
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/start`, body);
+        d.visible = false;
         ElMessage.info('下载任务已开始');
         this.openDlTaskDlg(cloud);
         this.poll();
       } catch (e) { ElMessage.error(e.message); }
-      finally { this.dlStarting[cloud] = false; }
+      finally { d.starting = false; }
     },
 
     /* ---------- 下载任务对话框（运行中锁定，不可关闭/后台） ---------- */
@@ -860,108 +980,13 @@ const AppRoot = {
       finally { this.drawerDlHistory.uploading = false; }
     },
 
-    /* ---------- 列表下载（解析 / 勾选 / 懒加载） ---------- */
+    /* ---------- 已下载记录 / 凭证辅助 ---------- */
     dlIsVideoFile(file) {
       return /\.(mp4|mkv|webm|flv|avi|mov|m4v|ts|3gp|wmv|mpg|mpeg|m2ts)$/i.test(file || '');
     },
     dlCookiePreview(row) {
       const f = row.fields_masked || {};
       return Object.keys(f).map((k) => k + '=' + f[k]).join('  ');
-    },
-    freshDlList(cloud, extra) {
-      return Object.assign({
-        loading: false, loadingMore: false, error: '', stale: false,
-        kind: '', title: '', context: null, hasMore: false,
-        items: [], checked: {}, bulk: 'all', rendered: 50,
-      }, extra || {});
-    },
-    dlList(cloud) {
-      if (!this.dlLists[cloud]) this.dlLists[cloud] = this.freshDlList(cloud);
-      return this.dlLists[cloud];
-    },
-    async onListModeChange(cloud, v) {
-      if (!v) { this.dlLists[cloud] = null; return; }
-      const url = (this.dl.urlDraft[cloud] || '').trim();
-      if (!url) { ElMessage.info('请先粘贴列表链接（如 B 站空间 / YouTube 播放列表 / 抖音博主主页）'); return; }
-      await this.parseDlList(cloud);
-    },
-    async parseDlList(cloud) {
-      const url = (this.dl.urlDraft[cloud] || '').trim();
-      if (!url) { ElMessage.warning('请先粘贴视频列表链接'); return; }
-      this.dlLists[cloud] = this.freshDlList(cloud, { loading: true });
-      try {
-        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/parse_list`, {
-          url, platform: this.dl.platformSel[cloud],
-        });
-        const r = j.result || {};
-        const L = this.freshDlList(cloud);
-        L.kind = r.kind || ''; L.title = r.title || ''; L.context = r.context || null;
-        L.hasMore = !!r.has_more; L.items = r.videos || [];
-        L.items.forEach((it) => { L.checked[it.url] = true; });   // 默认全选
-        L.bulk = 'all';
-        if (!L.items.length) L.error = '未解析到任何视频条目';
-        this.dlLists[cloud] = L;
-        if (L.items.length) ElMessage.success(`列表解析成功：共 ${L.items.length} 条` + (L.hasMore ? '（可下滑加载更多）' : ''));
-      } catch (e) {
-        const L = this.freshDlList(cloud);
-        L.error = e.message;
-        this.dlLists[cloud] = L;
-        ElMessage.error(e.message);
-      }
-    },
-    async parseDlListMore(cloud) {
-      const L = this.dlLists[cloud];
-      if (!L || !L.hasMore || L.loadingMore) return;
-      L.loadingMore = true;
-      try {
-        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/parse_list_more`, {
-          kind: L.kind, context: L.context,
-        });
-        const r = j.result || {};
-        for (const it of (r.videos || [])) {
-          if (!L.items.find((x) => x.url === it.url)) {
-            L.checked[it.url] = L.bulk !== 'none';   // 新加载条目跟随当前批量勾选状态
-            L.items.push(it);
-          }
-        }
-        L.hasMore = !!r.has_more;
-        L.context = r.context || L.context;
-        if (r.title) L.title = r.title;
-      } catch (e) {
-        L.hasMore = false;
-        ElMessage.warning('加载更多失败：' + e.message);
-      } finally { L.loadingMore = false; }
-    },
-    onDlListScroll(cloud, e) {
-      const el = e.target;
-      const L = this.dlLists[cloud];
-      if (!L) return;
-      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 40) {
-        if (L.rendered < L.items.length) L.rendered = Math.min(L.items.length, L.rendered + 50);
-        else if (L.hasMore) this.parseDlListMore(cloud);
-      }
-    },
-    dlListToggle(cloud, url, v) {
-      this.dlList(cloud).checked[url] = v;
-    },
-    dlListAll(cloud) {
-      const L = this.dlList(cloud);
-      const c = {};
-      L.items.forEach((it) => { c[it.url] = true; });
-      L.checked = c; L.bulk = 'all';
-      ElMessage.success('已全部选中');
-    },
-    dlListNone(cloud) {
-      const L = this.dlList(cloud);
-      const c = {};
-      L.items.forEach((it) => { c[it.url] = false; });
-      L.checked = c; L.bulk = 'none';
-      ElMessage.info('已全部取消：请手动勾选要下载的条目');
-    },
-    dlSelectedCount(cloud) {
-      const L = this.dlLists[cloud];
-      if (!L) return 0;
-      return L.items.filter((it) => L.checked[it.url] !== false).length;
     },
 
     /* ---------- 视频观看播放器（页面内全屏 + 播放列表） ---------- */
@@ -2404,7 +2429,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261204c 加载：凭证全局化+列表下载+视频观看播放器');
+console.log('[GSCD] app.js v20261204d 加载：下载预览对话框（列表勾选/单视频信息）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

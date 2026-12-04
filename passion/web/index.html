@@ -154,38 +154,13 @@
                   </div>
                 </div>
                 <div class="row dl-row" style="align-items:center">
-                  <el-checkbox v-model="dl.listMode[c]" @change="v => onListModeChange(c, !!v)">列表下载</el-checkbox>
-                  <span class="dlg-footer-hint">勾选后自动解析链接中的视频列表，勾选要下载的条目（默认全选）</span>
+                  <el-checkbox v-model="dl.listMode[c]">列表下载</el-checkbox>
+                  <span class="dlg-footer-hint">勾选后点击「开始下载」将在对话框中解析视频列表并勾选条目</span>
                   <template v-if="dl.listMode[c]">
                     <span class="lbl" style="margin-left:14px">并发下载量</span>
                     <el-input-number v-model="dl.concurrency[c]" :min="1" :max="3" :step="1" step-strictly size="small" style="width:104px" />
                     <span class="dlg-footer-hint">同时下载的视频数（1 = 逐个下载）</span>
                   </template>
-                </div>
-                <div v-if="dl.listMode[c]" class="dl-list-panel">
-                  <div class="dl-list-toolbar">
-                    <span v-if="dlList(c).loading" class="dlg-footer-hint"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;正在解析列表…</span>
-                    <span v-else-if="dlList(c).error" style="color:var(--warn);font-size:12px">{{ dlList(c).error }}</span>
-                    <span v-else-if="dlList(c).stale" style="color:var(--warn);font-size:12px">链接已变更，请点击「重新解析」</span>
-                    <span v-else-if="dlList(c).items.length" class="dl-list-title">
-                      {{ dlList(c).title }}<span class="dlg-footer-hint" style="margin-left:8px">共 {{ dlList(c).items.length }} 条</span>
-                    </span>
-                    <span v-else class="dlg-footer-hint">粘贴链接后自动解析列表</span>
-                    <div class="flex-sp"></div>
-                    <span class="dlg-footer-hint">已选 <b style="color:var(--primary)">{{ dlSelectedCount(c) }}</b> / {{ dlList(c).items.length }} 条</span>
-                    <el-button size="small" :disabled="!dlList(c).items.length" @click="dlListAll(c)">全选</el-button>
-                    <el-button size="small" :disabled="!dlList(c).items.length" @click="dlListNone(c)">反选</el-button>
-                    <el-button size="small" type="primary" plain :loading="dlList(c).loading" @click="parseDlList(c)">重新解析</el-button>
-                  </div>
-                  <div v-if="dlList(c).items.length" class="dl-list-box" @scroll="e => onDlListScroll(c, e)">
-                    <label v-for="it in dlList(c).items.slice(0, dlList(c).rendered)" :key="it.url" class="dl-list-item">
-                      <el-checkbox :model-value="dlList(c).checked[it.url] !== false" @change="v => dlListToggle(c, it.url, !!v)" />
-                      <span class="dl-list-name" :title="it.title">{{ it.title }}</span>
-                      <span v-if="it.duration" class="dl-list-dur">{{ fmtDur(it.duration) }}</span>
-                    </label>
-                    <div v-if="dlList(c).rendered < dlList(c).items.length" class="dl-list-more">已显示 {{ dlList(c).rendered }} / {{ dlList(c).items.length }} 条，下滑加载更多…</div>
-                    <div v-if="dlList(c).items.length && !dlList(c).hasMore" class="dl-list-more">已加载全部 {{ dlList(c).items.length }} 条</div>
-                  </div>
                 </div>
                 <div class="row dl-row dl-actions" style="align-items:center">
                   <el-button type="primary" :loading="dlStarting[c]" @click="dlStart(c)"><el-icon><VideoPlay /></el-icon>&nbsp;开始下载</el-button>
@@ -1082,6 +1057,110 @@
       </el-tabs>
     </el-drawer>
 
+    <!-- ============ 下载预览对话框（开始下载后弹出：解析列表/视频信息，确认后才真正下载） ============ -->
+    <el-dialog v-model="dlgDlPreview.visible" class="dlp-dialog" append-to-body :close-on-click-modal="false"
+               :title="dlgDlPreview.mode === 'list' ? '列表下载 · 解析确认' : '下载预览 · 解析确认'"
+               width="min(1080px, 94vw)" top="3vh">
+      <div class="dlp-summary">
+        <div class="dlp-summary-row">
+          <span class="dlp-k">链接</span>
+          <div class="dlp-url">
+            <span class="dlp-url-text" :title="dlPreviewUrl()">{{ dlPreviewUrl() }}</span>
+            <button type="button" class="dlp-copy" @click="copyToClipboard(dlPreviewUrl())">复制</button>
+          </div>
+        </div>
+        <div class="dlp-summary-row">
+          <span class="dlp-k">模式</span>
+          <span class="dlp-v">{{ dlgDlPreview.mode === 'list' ? '列表下载（勾选要下载的条目，默认全选）' : '单视频下载' }}
+            · 下载到网盘：{{ (dl.settings[dlgDlPreview.cloud] || {}).cloud_upload ? '开启' : '关闭' }}
+            · 同名文件：{{ (dl.settings[dlgDlPreview.cloud] || {}).skip_existing ? '跳过已有' : '覆盖重下' }}
+            <template v-if="dlgDlPreview.mode === 'list'"> · 并发下载量：{{ dl.concurrency[dlgDlPreview.cloud] }}</template>
+          </span>
+        </div>
+      </div>
+
+      <div v-if="dlgDlPreview.loading" class="dlp-loading">
+        <el-icon class="is-loading"><Loading /></el-icon>
+        <span>正在解析{{ dlgDlPreview.mode === 'list' ? '视频列表' : '视频信息' }}…（首次解析可能需要十几秒）</span>
+      </div>
+
+      <div v-else-if="dlgDlPreview.error" class="dlp-error">
+        <div class="dlp-error-text">{{ dlgDlPreview.error }}</div>
+        <div class="dlp-error-actions">
+          <el-button size="small" type="primary" plain @click="dlpRetry">重新解析</el-button>
+          <el-button v-if="dlgDlPreview.errorAllowStart" size="small" type="warning" :loading="dlgDlPreview.starting" @click="dlpStart">仍要开始下载</el-button>
+        </div>
+      </div>
+
+      <template v-else-if="dlgDlPreview.mode === 'list'">
+        <div class="dlp-toolbar">
+          <span class="dlp-list-title">{{ dlgDlPreview.title }}<span class="dlg-footer-hint" style="margin-left:8px">共 {{ dlgDlPreview.items.length }} 条</span></span>
+          <div class="flex-sp"></div>
+          <span class="dlg-footer-hint">已选 <b style="color:var(--primary)">{{ dlpSelectedCount() }}</b> / {{ dlgDlPreview.items.length }} 条</span>
+          <el-button size="small" :disabled="!dlgDlPreview.items.length" @click="dlpCheckAll(true)">全选</el-button>
+          <el-button size="small" :disabled="!dlgDlPreview.items.length" @click="dlpCheckAll(false)">反选</el-button>
+          <el-button size="small" type="primary" plain :loading="dlgDlPreview.loading" @click="dlpRetry">重新解析</el-button>
+        </div>
+        <div class="dlp-list" @scroll="onDlpScroll">
+          <label v-for="it in dlgDlPreview.items.slice(0, dlgDlPreview.rendered)" :key="it.url" class="dlp-item">
+            <el-checkbox class="dlp-check" :model-value="dlgDlPreview.checked[it.url] !== false" @change="v => dlpToggle(it.url, !!v)" />
+            <div class="dlp-thumb">
+              <img v-if="it.thumbnail && !it._thumbFail" :src="it.thumbnail" loading="lazy" referrerpolicy="no-referrer" @error="it._thumbFail = true" />
+              <div v-else class="dlp-thumb-empty"><el-icon><Picture /></el-icon><span>暂无封面</span></div>
+            </div>
+            <div class="dlp-meta">
+              <div class="dlp-title" :title="it.title">{{ it.title }}</div>
+              <div class="dlp-url">
+                <span class="dlp-url-text" :title="it.url">{{ it.url }}</span>
+                <button type="button" class="dlp-copy" @click.stop="copyToClipboard(it.url)">复制</button>
+              </div>
+            </div>
+            <span class="dlp-dur" v-if="it.duration">{{ fmtDur(it.duration) }}</span>
+          </label>
+          <div v-if="dlgDlPreview.rendered < dlgDlPreview.items.length" class="dl-list-more">已显示 {{ dlgDlPreview.rendered }} / {{ dlgDlPreview.items.length }} 条，下滑加载更多…</div>
+          <div v-else-if="dlgDlPreview.items.length && !dlgDlPreview.hasMore" class="dl-list-more">已加载全部 {{ dlgDlPreview.items.length }} 条</div>
+        </div>
+      </template>
+
+      <template v-else-if="dlgDlPreview.info">
+        <div class="dlp-single">
+          <div class="dlp-thumb dlp-thumb-big">
+            <img v-if="dlgDlPreview.info.thumbnail && !dlgDlPreview.info._thumbFail" :src="dlgDlPreview.info.thumbnail" referrerpolicy="no-referrer" @error="dlgDlPreview.info._thumbFail = true" />
+            <div v-else class="dlp-thumb-empty"><el-icon><Picture /></el-icon><span>暂无封面</span></div>
+          </div>
+          <div class="dlp-single-meta">
+            <div class="dlp-title-big" :title="dlgDlPreview.info.title">{{ dlgDlPreview.info.title }}</div>
+            <div class="dlp-sub">
+              <span v-if="dlgDlPreview.info.uploader">UP主 / 作者：{{ dlgDlPreview.info.uploader }}</span>
+              <span v-if="dlgDlPreview.info.duration"> · 时长 {{ fmtDur(dlgDlPreview.info.duration) }}</span>
+              <span v-if="dlgDlPreview.info.resolution"> · 分辨率 {{ dlgDlPreview.info.resolution }}</span>
+              <span v-if="dlgDlPreview.info.ext"> · 格式 {{ dlgDlPreview.info.ext }}</span>
+            </div>
+            <div class="dlp-url">
+              <span class="dlp-k">页面地址</span>
+              <span class="dlp-url-text" :title="dlgDlPreview.info.webpage_url">{{ dlgDlPreview.info.webpage_url }}</span>
+              <button type="button" class="dlp-copy" @click="copyToClipboard(dlgDlPreview.info.webpage_url)">复制</button>
+            </div>
+            <div class="dlp-url" v-if="dlgDlPreview.info.direct_url">
+              <span class="dlp-k">媒体直链</span>
+              <span class="dlp-url-text" :title="dlgDlPreview.info.direct_url">{{ dlgDlPreview.info.direct_url }}</span>
+              <button type="button" class="dlp-copy" @click="copyToClipboard(dlgDlPreview.info.direct_url)">复制</button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <template #footer>
+        <span class="dlg-footer-hint" style="margin-right:auto" v-if="!dlgDlPreview.loading && !dlgDlPreview.error && dlgDlPreview.mode === 'list'">
+          点击「开始下载」后仅下载勾选的 {{ dlpSelectedCount() }} 条（并发 {{ dl.concurrency[dlgDlPreview.cloud] }}）
+        </span>
+        <el-button @click="dlgDlPreview.visible = false">取消</el-button>
+        <el-button type="primary" :loading="dlgDlPreview.starting"
+                   :disabled="dlgDlPreview.loading || (!!dlgDlPreview.error && !dlgDlPreview.errorAllowStart) || (dlgDlPreview.mode === 'list' && !dlgDlPreview.items.length)"
+                   @click="dlpStart">开始下载</el-button>
+      </template>
+    </el-dialog>
+
     <!-- ============ 视频观看播放器（页面内全屏 + 右侧播放列表） ============ -->
     <div class="player-overlay" v-if="dlgPlayer.visible">
       <div class="player-stage-wrap">
@@ -1179,6 +1258,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261204c"></script>
+  <script src="/app.js?v=20261204d"></script>
 </body>
 </html>

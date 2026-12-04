@@ -242,27 +242,33 @@ def start_download(name: str, cloud: str, body: dict):
 # ============ 列表下载（列表解析预览 / 翻页） ============
 
 
+def _yt_cookiefile_for(fields: dict | None, platform: str | None) -> str | None:
+    """按平台把选中凭证字段写成临时 Netscape cookiefile（yt-dlp 用），无需时返回 None。"""
+    from ..core.downloader.platforms import COOKIE_DOMAINS
+
+    if not fields or platform not in COOKIE_DOMAINS:
+        return None
+    import os
+    import tempfile
+
+    fd, tmp_path = tempfile.mkstemp(prefix="gscd-yt-", suffix=".txt")
+    os.close(fd)
+    try:
+        write_netscape_cookiefile(Path(tmp_path), fields, COOKIE_DOMAINS[platform])
+        return tmp_path
+    except OSError:
+        return None
+
+
 def _list_credentials(name: str, cloud: str, platform: str | None):
-    """取当前上下文某平台选中凭证的字段 dict 与（YouTube 用）Netscape cookiefile。"""
+    """取当前上下文某平台选中凭证的字段 dict 与（yt-dlp 用）Netscape cookiefile。"""
     if platform not in PLATFORMS:
         return None, None
     rec = dl_store.get_active_cookie(name, cloud, platform)
     if not rec or not rec.get("fields"):
         return None, None
     fields = dict(rec.get("fields") or {})
-    cookiefile = None
-    if platform == "youtube":
-        import os
-        import tempfile
-
-        fd, tmp_path = tempfile.mkstemp(prefix="gscd-list-", suffix=".txt")
-        os.close(fd)
-        cookiefile = tmp_path
-        try:
-            write_netscape_cookiefile(Path(tmp_path), fields, ".youtube.com")
-        except OSError:
-            cookiefile = None
-    return fields, cookiefile
+    return fields, _yt_cookiefile_for(fields, platform)
 
 
 @router.post("/parse_list")
@@ -312,6 +318,80 @@ def parse_list_more(name: str, cloud: str, body: dict):
         raise HTTPException(status_code=400, detail={"code": "LIST_SOURCE_ERROR", "message": str(e)})
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail={"code": "LIST_SOURCE_ERROR", "message": str(e)[:300]})
+    finally:
+        if cookiefile:
+            try:
+                Path(cookiefile).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@router.post("/video_info")
+def video_info(name: str, cloud: str, body: dict):
+    """单视频信息解析（下载预览对话框用）：标题/封面/时长/UP主/媒体直链。"""
+    _require(name, cloud)
+    url = (body.get("url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "请输入有效的视频链接"})
+    platform = str(body.get("platform") or "auto")
+    if platform not in PLATFORMS:
+        platform = detect_platform(url) or ""
+    cookiefile = None
+    try:
+        import yt_dlp
+
+        from ..core.downloader.engine import _friendly_error
+        from ..core.downloader.list_sources import _yt_dlp_js_runtime_options
+
+        fields, cookiefile = _list_credentials(name, cloud, platform)
+        opts = {
+            "quiet": True, "no_warnings": True, "skip_download": True,
+            "noplaylist": True, "socket_timeout": 15, "retries": 3,
+        }
+        if cookiefile:
+            opts["cookiefile"] = cookiefile
+        opts.update(_yt_dlp_js_runtime_options())
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        entry = info
+        if isinstance(info, dict) and info.get("entries") is not None:
+            entry = next((e for e in info["entries"] if e), None)
+        if not entry:
+            raise HTTPException(status_code=400, detail={"code": "VIDEO_INFO_ERROR", "message": "未能解析出视频信息"})
+        formats = entry.get("formats") or []
+        direct = entry.get("url") or ""
+        if not direct:
+            for f in reversed(formats):
+                if f.get("url") and f.get("vcodec") != "none":
+                    direct = f["url"]
+                    break
+            if not direct:
+                for f in reversed(formats):
+                    if f.get("url"):
+                        direct = f["url"]
+                        break
+        thumb = entry.get("thumbnail") or ""
+        if not thumb:
+            for cand in (entry.get("thumbnails") or []):
+                if isinstance(cand, dict) and cand.get("url"):
+                    thumb = str(cand["url"])
+                    break
+        return {"info": {
+            "title": str(entry.get("title") or "未命名视频")[:200],
+            "uploader": str(entry.get("uploader") or entry.get("channel") or entry.get("creator") or "")[:80],
+            "duration": int(entry.get("duration") or 0),
+            "thumbnail": thumb,
+            "webpage_url": str(entry.get("webpage_url") or url)[:1000],
+            "direct_url": direct[:2000],
+            "ext": str(entry.get("ext") or ""),
+            "resolution": str(entry.get("resolution") or ""),
+        }}
+    except HTTPException:
+        raise
+    except yt_dlp.utils.DownloadError as e:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail={"code": "VIDEO_INFO_ERROR", "message": _friendly_error(e)})
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail={"code": "VIDEO_INFO_ERROR", "message": str(e)[:300]})
     finally:
         if cookiefile:
             try:

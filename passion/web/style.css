@@ -591,15 +591,41 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dl-dir-sync-path { font-size: 12px; color: var(--text-dim); margin-bottom: 10px; }
 .dl-dir-sync-path b { color: var(--text); }
 
-/* ===== 列表下载（解析列表勾选面板） ===== */
-.dl-list-panel { margin-top: 8px; border: 1px solid var(--border-soft); border-radius: 8px; background: #101720; }
-.dl-list-toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
-.dl-list-title { font-size: 13px; font-weight: 600; color: var(--text); }
-.dl-list-box { max-height: 240px; overflow-y: auto; padding: 2px 6px 8px; }
-.dl-list-item { display: flex; align-items: center; gap: 8px; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
-.dl-list-item:hover { background: rgba(74, 158, 255, .08); }
-.dl-list-name { flex: 1; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dl-list-dur { font-size: 11px; color: var(--text-faint); font-family: Consolas, monospace; }
+/* ===== 下载预览对话框（开始下载后弹出：解析列表勾选 / 单视频信息） ===== */
+.dlp-dialog .el-dialog__body { padding-top: 10px; }
+.dlp-summary { border: 1px solid var(--border-soft); border-radius: 8px; background: #101720; padding: 8px 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+.dlp-summary-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim); }
+.dlp-k { flex-shrink: 0; color: var(--text-faint); font-size: 12px; }
+.dlp-v { color: var(--text-dim); }
+.dlp-url { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.dlp-url-text { flex: 1; min-width: 0; font-size: 12px; color: var(--text-dim); font-family: Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlp-copy { flex-shrink: 0; border: 1px solid var(--border-soft); background: transparent; color: var(--text-dim); font-size: 11px; border-radius: 5px; padding: 1px 8px; cursor: pointer; }
+.dlp-copy:hover { color: var(--primary); border-color: var(--primary); }
+.dlp-loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 60px 0; color: var(--text-dim); font-size: 13px; }
+.dlp-loading .el-icon { font-size: 22px; color: var(--primary); }
+.dlp-error { padding: 26px 18px; text-align: center; }
+.dlp-error-text { color: var(--warn); font-size: 13px; line-height: 1.7; margin-bottom: 14px; white-space: pre-line; }
+.dlp-error-actions { display: flex; justify-content: center; gap: 10px; }
+.dlp-toolbar { display: flex; align-items: center; gap: 8px; padding: 4px 2px 8px; flex-wrap: wrap; }
+.dlp-list-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.dlp-list { max-height: 52vh; overflow-y: auto; border: 1px solid var(--border-soft); border-radius: 8px; padding: 4px 8px; background: #0d141d; }
+.dlp-item { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
+.dlp-item:hover { background: rgba(74, 158, 255, .08); }
+.dlp-check { flex-shrink: 0; }
+.dlp-thumb { width: 76px; height: 76px; flex-shrink: 0; border-radius: 10px; overflow: hidden; background: #16202c; border: 1px solid var(--border-soft); }
+.dlp-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dlp-thumb-empty { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--text-faint); }
+.dlp-thumb-empty .el-icon { font-size: 20px; }
+.dlp-thumb-empty span { font-size: 10px; }
+.dlp-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.dlp-title { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlp-dur { flex-shrink: 0; font-size: 11px; color: var(--text-faint); font-family: Consolas, monospace; }
+.dlp-single { display: flex; gap: 16px; padding: 8px 4px; align-items: flex-start; }
+.dlp-thumb-big { width: 220px; height: 220px; border-radius: 12px; }
+.dlp-single-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+.dlp-title-big { font-size: 16px; font-weight: 700; color: var(--text); line-height: 1.5; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dlp-sub { font-size: 12px; color: var(--text-dim); }
+.dlp-single-meta .dlp-url { max-width: 100%; }
 .dl-list-more { text-align: center; font-size: 11px; color: var(--text-faint); padding: 6px 0 2px; }
 
 /* 凭证列表「关键字段」列：单行显示，超出省略号 */
