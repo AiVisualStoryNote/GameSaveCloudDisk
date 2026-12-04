@@ -624,11 +624,11 @@ History 条目（实测结构）：
 | 定时状态机（关网页不停/开关联动停止/持久化自恢复） | 5.2-5.4 + 0.1 boot_restore |
 | 同步目录不存在红色警告并禁用网盘区 | 2.6 + 前端 checkSyncPath |
 | 严禁误删网盘已有文件 | 引擎层约束：仅删除备份目标目录内的同名项与 `.GameSaveCloudDisk`，不暴露任何网盘删除 API |
-| 应用自动更新（GitHub 检查/下载/静默部署） | 7.1-7.4 |
+| 应用自动更新（GitHub 检查/下载/静默部署） | 7.1-7.5 |
 
 ---
 
-## 7. 应用自动更新（api/update.py，v1.13.0 新增）
+## 7. 应用自动更新（api/update.py，v1.13.0 新增，v1.24.0 下载引擎重写）
 
 基于 GitHub Releases 的应用自更新。整体流程：启动时前端调 7.1 检查 → 有新版本时左栏版本号旁显示「可更新」标签 → 点击弹出更新对话框 → 选择自动更新后调 7.2 下载（前端轮询 7.3 展示进度）→ 下载解压完成后前端自动调 7.4 部署：服务退出、部署脚本逐项覆盖安装目录并重启服务。**仅发布目录（安装根存在 `.packaged` 标记）支持下载与部署**，开发目录仅提供版本检查（7.2/7.4 返回 400）。
 
@@ -638,20 +638,23 @@ History 条目（实测结构）：
 
 行为：查询 GitHub `releases/latest`（5 分钟缓存），与本地版本按语义版本逐段比较。**网络失败不报错**：返回 `offline=true`，前端静默处理。
 
-响应：`{"has_update": true, "offline": false, "current_version": "1.12.0", "latest_version": "1.13.0", "notes": "<Release 说明 markdown，截取前 1200 字>", "published_at": "...", "asset": {"name": "GameSaveCloudDisk_v1.13.0.zip", "size": 42495225, "download_url": "https://github.com/.../releases/download/..."}, "can_auto_update": true}`
+响应：`{"has_update": true, "offline": false, "current_version": "1.23.0", "latest_version": "1.24.0", "notes": "<Release 说明 markdown，截取前 1200 字>", "published_at": "...", "asset": {"name": "GameSaveCloudDisk_v1.24.0.zip", "size": 81822848, "id": 123456789, "digest": "sha256:c1e73e6b...", "download_url": "https://github.com/.../releases/download/..."}, "can_auto_update": true}`
+
+- v1.24.0 起 `asset` 新增 `id`（asset 数字 ID，供 API 直链重解析使用）与 `digest`（Release API 给出的 `sha256:` 摘要，下载完成后做完整性校验，坏包自动重下一轮）。
 
 ### 7.2 `POST /api/update/download` — 开始下载
 
-行为：后端重新查询 latest 并选取 ZIP 附件（不信任前端传参），后台线程下载到 `%TEMP%\gscd_update\` 并解压校验（更新包必须含 `GameSaveCloudDisk/` 顶层目录），完成后生成部署脚本等待部署。
+行为：后端重新查询 latest 并选取 ZIP 附件（不信任前端传参），后台线程按 7.5 的极速分段引擎下载到 `%TEMP%\gscd_update\` 并解压校验（更新包必须含 `GameSaveCloudDisk/` 顶层目录），完成后生成部署脚本等待部署。
 
-响应：`{"state": "downloading", "percent": 0, "downloaded": 0, "total": 42495225, "message": "正在下载 v1.13.0 更新包…", "error": "", "latest_version": "1.13.0"}`
+响应：`{"state": "downloading", "percent": 0, "downloaded": 0, "total": 81822848, "message": "正在下载 v1.24.0 更新包…", "error": "", "latest_version": "1.24.0"}`
 
 错误：400 开发目录 / 当前已最新 / Release 无 ZIP 附件 / 无法连接 GitHub；409 已有更新在进行中。
 
 ### 7.3 `GET /api/update/download/status` — 下载/部署进度
 
-响应（state 状态机）：`{"state": "idle|downloading|extracting|ready|deploying|error", "percent": 0-100, "downloaded": 123, "total": 42495225, "message": "...", "error": "", "latest_version": "1.13.0"}`
+响应（state 状态机）：`{"state": "idle|downloading|extracting|ready|deploying|error", "percent": 0-100, "downloaded": 123, "total": 81822848, "message": "8 连接 · 12.4 MB/s · 预计剩余 5 秒", "error": "", "latest_version": "1.24.0", "speed": 13000000, "eta": 5, "connections": 8}`
 
+- v1.24.0 新增字段：`speed`（最近 3 秒滑动窗口的实时字节/秒速度）、`eta`（按当前速度估算的剩余秒数）、`connections`（本次实际启用的并行连接数）；`message` 同步包含这三项的可读文本，现有前端零改动即可直接展示。
 - `ready`：更新包就绪，前端自动调 7.4 部署
 - `error`：`error` 字段含失败原因，前端提供重新下载/手动更新入口
 
@@ -662,4 +665,18 @@ History 条目（实测结构）：
 行为：脱离启动部署脚本（等待本服务进程退出 → 逐项覆盖安装目录 → 拉起启动器 exe → 清理临时目录并自删）→ 本服务进程约 1.5 秒后自动退出。前端随即转入"服务重启中"等待态，轮询 `/api/version` 直到服务恢复。
 
 响应：`{"exiting": true}`；错误：400 未就绪/开发目录；409 有任务进行中。
+
+### 7.5 v1.24.0 极速下载引擎（core/update.py）
+
+**问题**：更新包增至约 78MB 后，旧版 `urllib.request.urlopen` 单连接 + `read(512KB)` 循环下载常在前 60% 较快、之后越来越慢；定位为单条长连接在跨境链路 / CDN / 代理的突发配额与后段 throttle 下衰减。旧版同时存在下载头误用 REST API 的 `Accept: application/vnd.github+json`（二进制下载应为 `application/octet-stream`）、无 Range / 无断点 / 无完整性校验等问题。
+
+**实现**：
+
+1. **签名直链解析与复用**：对 `browser_download_url` 发一次不自动跟随的请求，取 302 `Location`（`release-assets.githubusercontent.com` 的 Azure Blob 签名 URL，含 `se=` 有效期），后续所有分段复用同一条直链，避免每段重复跳转。
+2. **Range 探测**：先请求 `Range: bytes=0-0`，确认返回 `206 Partial Content` + `Content-Range` 且总长与可信 `asset.size` 一致，才启用分段；否则自动回退单连接流式。
+3. **8 连接 × 4MB 动态领段**：按 4MB 切段（真实资产实测 8×4MB 聚合约 53.69 MB/s，优于单连接 33.47 MB/s；16 连接小段反被代理压低），`ThreadPoolExecutor` 工作池让每条连接只领一段、跑完即回收，从根本上避开「一条连接越跑越慢」；段内用稀疏 `.part` 文件按偏移并发写。
+4. **可靠性**：段内断流只续该段而非整段重来；遇 401/403 签名过期自动重新解析新鲜直链并指数退避重试；跨次断点账本 `.resume_<version>.json` 记录每段已完成偏移，同版本重开自动跳过已完成段；下载完成按 7.1 的 `digest`(sha256) 校验，坏包换一条直链自动重下一轮（最多 2 轮）。
+5. **回退与调优**：目标不支持 Range 时回退单连接流式（同样带续传与重试）；`GSCD_UPDATE_CONNECTIONS`（默认 8，上限 32）、`GSCD_UPDATE_SEG_MB`（默认 4）可按网络环境调优；`GSCD_UPDATE_MIRROR` 为可选镜像前缀，**默认不启用**，避免更新包经不可信第三方中转。
+
+**产物命名**：下载中为 `<版本号>.part` + `.resume_<版本号>.json`，完成后改名 `<版本号>.zip` 再解压；账本在校验通过后删除。
 

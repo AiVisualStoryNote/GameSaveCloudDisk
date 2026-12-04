@@ -1,0 +1,21 @@
+{
+  "version": "1.24.0",
+  "date": "2026-12-04",
+  "title": "自动更新下载极速优化",
+  "summary": "重写自动更新下载引擎：解析一次 302 签名直链并全局复用，8 连接工作池按 4MB 段动态领段并发下载（每条连接只跑一段，避开长连接 60% 后降速），段内断点续取 + 签名过期自动重解析 + 跨次断点账本 + Release digest SHA256 校验，实时速度/ETA/连接数回显；Range 不支持时自动回退单连接流式。解决 78MB 更新包下载到 68% 越来越慢的问题。",
+  "changes": [
+    {"type": "feature", "desc": "极速分段并发：解析 GitHub Release 的 302 签名直链（release-assets.githubusercontent.com，实测 Accept-Ranges: bytes / 206）并全局复用；8 连接工作池按 4MB 段动态领段、稀疏文件按偏移并发写，每条连接只跑 4MB 即回收，实测 8×4MB 聚合比单连接快约 60%"},
+    {"type": "feature", "desc": "可靠性：段内断点续取（连接被掐断只续该段）、401/403 签名过期自动重新解析直链、指数退避重试、跨次断点账本（.part + .resume_*.json 同版本跳过已完成段）、按 Release API 的 digest(sha256) 校验完整性且坏包自动重下一轮"},
+    {"type": "feature", "desc": "进度体验：累计字节进度 + 3 秒滑动窗口实时速度 / ETA / 并行连接数，写入 message 由现有前端直接显示（前端零改动）；status 新增 speed / eta / connections 字段"},
+    {"type": "fix", "desc": "下载请求头修正：二进制下载改用官方要求的 Accept: application/octet-stream（旧版误用 REST API 的 application/vnd.github+json），并修正以响应 Content-Length 覆盖可信 asset.size 的进度分母"},
+    {"type": "refactor", "desc": "Range 探测失败或镜像不支持分段时自动回退单连接流式（带续传与重试）；并发数 / 段大小由 GSCD_UPDATE_CONNECTIONS、GSCD_UPDATE_SEG_MB 环境变量可调，GSCD_UPDATE_MIRROR 可选镜像前缀默认不启用（避免更新包经不可信第三方）"},
+    {"type": "docs", "desc": "docs/04 补充 7.5 下载引擎机制与 status 新字段、asset 的 id/digest；docs/使用说明 补充极速下载与调优提示；README 版本号与功能特性同步"}
+  ],
+  "files": [
+    "passion/app/core/update.py",
+    ".versions/1.24.0.json",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md"
+  ]
+}

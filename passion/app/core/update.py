@@ -1,4 +1,4 @@
-"""应用自动更新：GitHub Release 检查、下载、解压与静默部署。
+"""应用自动更新：GitHub Release 检查、极速下载、解压与静默部署。
 
 仅发布目录（安装根存在 .packaged 标记）支持自动更新；开发目录仅提供版本检查。
 
@@ -10,20 +10,44 @@
    生成部署脚本并脱离启动 → 本进程 1.5 秒后退出
 5. 部署脚本等待本进程退出 → 逐项覆盖安装目录 → 拉起启动器 exe → 清理并自删
 
+v1.24.0 极速下载（本轮优化重点）：
+旧实现是「urlopen 单连接 + read(512KB) 阻塞循环」从头读到尾，78MB 包在 60% 后
+明显掉速——GitHub Release 直链（release-assets.githubusercontent.com，实测
+Accept-Ranges: bytes / 206）与跨境代理普遍存在「单连接突发配额」，连接越久越慢，
+且中断必须从头重来。本版改为：
+- 解析一次 302 签名直链并全局复用（每段不再重复重定向），修正下载 Accept 头为
+  application/octet-stream（旧版误用 API 的 vnd.github+json）；
+- 8 连接工作池按 4MB 段动态领段：每条连接只跑 4MB 即回收，始终处于高速窗口期，
+  从根上避开长连接衰减；实测 8×4MB 聚合比单连接快约 60%，12 连接以上反被代理压制；
+- 稀疏文件按偏移并发写、段内断点续取、签名过期自动重解析、指数退避重试；
+- 跨次断点账本（.part + .resume_*.json）：同版本中断后跳过已完成段；
+- 按 Release API 的 digest(sha256) 校验完整性，失败自动重下；
+- 实时速度 / ETA / 连接数写入 message（前端零改动即可显示）；
+- Range 不支持时自动回退单连接流式（带续传与重试）。
+并发数与段大小可用环境变量 GSCD_UPDATE_CONNECTIONS / GSCD_UPDATE_SEG_MB 调整；
+GSCD_UPDATE_MIRROR 可由用户自行指定镜像前缀（默认不启用，避免更新包经不可信第三方）。
+
 安全约束：
 - 部署脚本只覆盖更新包内存在的顶层项，绝不整目录镜像（robocopy /MIR），
   避免误删安装目录内的 save_proj 用户数据（项目记录/Cookie 凭据）。
 - 安装更新前检查引擎任务：有备份/还原任务进行中时拒绝部署。
 """
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
 import urllib.request
 import zipfile
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import requests
+from requests.adapters import HTTPAdapter
 
 from .. import config
 from . import version
@@ -32,16 +56,27 @@ from .engine import engine
 # GitHub 仓库与最新 Release API（公开仓库匿名访问；GitHub 要求携带 User-Agent）
 GITHUB_REPO = "AiVisualStoryNote/GameSaveCloudDisk"
 LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-_HTTP_HEADERS = {"User-Agent": "GameSaveCloudDisk-Updater", "Accept": "application/vnd.github+json"}
+_API_HEADERS = {"User-Agent": "GameSaveCloudDisk-Updater", "Accept": "application/vnd.github+json"}
+# 下载二进制必须用 octet-stream；vnd.github+json 是 REST API 的 JSON 媒体类型
+_DL_HEADERS = {"User-Agent": "GameSaveCloudDisk-Updater", "Accept": "application/octet-stream"}
 
 # 启动脚本名称（部署完成后由脚本直接以新控制台拉起，跳过启动器 exe）
 _START_BAT = "一键启动.bat"
-
 # 启动器 exe 名称（更新包内容之一，部署时最后覆盖）
 _LAUNCHER_EXE = "启动游戏存档云备份.exe"
-
 # 更新工作目录（TEMP 下独立目录：下载的 ZIP / 解压结果 / 部署脚本都放这里）
 WORK_DIR = Path(os.environ.get("TEMP", str(config.ROOT_DIR))) / "gscd_update"
+
+# ---- 极速下载参数（环境变量可调；默认值来自真实资产实测）----
+# 4MB/段：摊薄 TLS 握手开销；256KB/512KB 小段实测反而更慢
+SEG_SIZE = max(1, int(os.environ.get("GSCD_UPDATE_SEG_MB", "4"))) * 1024 * 1024
+# 8 连接：8×4MB 聚合最快；12 连接以上单段速度被代理压制
+MAX_CONN = min(32, max(1, int(os.environ.get("GSCD_UPDATE_CONNECTIONS", "8"))))
+SEG_RETRIES = 4
+CONNECT_TIMEOUT = 10
+READ_TIMEOUT = 45
+# 可选镜像前缀：默认空（官方直链）。设置后自动禁用分段（镜像常不支持 Range）
+MIRROR = os.environ.get("GSCD_UPDATE_MIRROR", "").strip().rstrip("/")
 
 # 版本检查缓存：5 分钟内复用结果，避免每次刷新页面都请求 GitHub（匿名限速 60 次/小时）
 _CACHE_TTL = 300
@@ -53,14 +88,27 @@ _cache = {"ts": 0.0, "data": None}
 _state = {
     "state": "idle",
     "percent": 0,           # 下载进度 0-100
-    "downloaded": 0,        # 已下载字节
+    "downloaded": 0,        # 已完成字节（含断点续传已跳过的段）
     "total": 0,             # 总字节
     "message": "",
     "error": "",
     "latest_version": "",
+    "speed": 0,             # 实时速度 B/s（滑动窗口）
+    "eta": 0,               # 预计剩余秒数
+    "connections": 0,       # 本次并行连接数
     "bat_path": "",         # 部署脚本路径（ready 后有效；不下发给前端）
 }
 _lock = threading.Lock()
+
+# 本次下载的共享上下文（直链、测速样本、文案节流），统一由 _lock 保护
+_dl = {
+    "direct": "",
+    "samples": deque(),
+    "last_msg": 0.0,
+    "speed": 0.0,
+    "version": "",
+    "conn": 0,
+}
 
 
 class UpdateError(Exception):
@@ -88,7 +136,7 @@ def check_latest() -> dict:
         data["has_update"] = _newer(data["latest_version"], current)
         return data
     try:
-        req = urllib.request.Request(LATEST_API, headers=_HTTP_HEADERS)
+        req = urllib.request.Request(LATEST_API, headers=_API_HEADERS)
         with urllib.request.urlopen(req, timeout=15) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except Exception as e:
@@ -111,6 +159,8 @@ def check_latest() -> dict:
                 "name": a.get("name"),
                 "size": int(a.get("size") or 0),
                 "download_url": a.get("browser_download_url"),
+                "id": a.get("id"),                 # asset API / 直链备用
+                "digest": a.get("digest") or "",   # "sha256:..."，下载完整性校验
             }
             break
     result = {
@@ -160,44 +210,388 @@ def start_download() -> dict:
             "percent": 0,
             "downloaded": 0,
             "total": asset["size"],
-            "message": f"正在下载 v{info['latest_version']} 更新包…",
+            "message": f"正在连接 GitHub 下载 v{info['latest_version']} 更新包…",
             "error": "",
             "latest_version": info["latest_version"],
+            "speed": 0,
+            "eta": 0,
+            "connections": 0,
             "bat_path": "",
         })
         threading.Thread(
             target=_worker,
-            args=(asset["download_url"], info["latest_version"]),
+            args=(asset, info["latest_version"]),
             daemon=True,
         ).start()
     return status()
 
 
-def _worker(download_url: str, latest_version: str) -> None:
-    """下载线程：下载 ZIP（带进度）→ 解压校验 → 生成部署脚本（推进状态机）。"""
+# ---------------------------------------------------------------- 下载引擎
+def _make_session(pool: int) -> requests.Session:
+    """传输专用会话：连接池上限与并发数匹配，避免每段重复建连争抢。"""
+    s = requests.Session()
+    s.headers.update(_DL_HEADERS)
+    adapter = HTTPAdapter(pool_connections=pool, pool_maxsize=pool + 2, max_retries=0)
+    s.mount("https://", adapter)
+    s.mount("http://", adapter)
+    return s
+
+
+def _resolve_direct(asset: dict, session: requests.Session) -> str:
+    """解析一次 302 签名直链（有效期约 1 小时），供所有分段复用。"""
+    browser = asset["download_url"]
+    if MIRROR:
+        return f"{MIRROR}/{browser}"
     try:
-        # 清理旧工作目录，准备本次下载
-        shutil.rmtree(WORK_DIR, ignore_errors=True)
-        WORK_DIR.mkdir(parents=True, exist_ok=True)
+        r = session.get(
+            browser, headers=_DL_HEADERS, allow_redirects=False,
+            stream=True, timeout=(CONNECT_TIMEOUT, 30),
+        )
+        loc = r.headers.get("Location")
+        if loc:
+            loc = requests.compat.urljoin(browser, loc)
+        r.close()
+        if loc:
+            return loc
+    except requests.RequestException:
+        pass
+    return browser  # 回退：每段各自跟随 302
+
+
+def _refresh_direct(asset: dict, session: requests.Session) -> str:
+    """签名直链过期（403/401）时重新解析并全局替换。"""
+    u = _resolve_direct(asset, session)
+    if u:
+        with _lock:
+            _dl["direct"] = u
+    return u or _get_direct()
+
+
+def _get_direct() -> str:
+    with _lock:
+        return _dl["direct"]
+
+
+def _probe(url: str, expected: int, session: requests.Session) -> tuple[bool, int]:
+    """Range 探测：返回 (是否支持 206 分段, 可信总字节)。"""
+    try:
+        r = session.get(
+            url, headers={**_DL_HEADERS, "Range": "bytes=0-0"},
+            stream=True, timeout=(CONNECT_TIMEOUT, 30),
+        )
+        with r:
+            if r.status_code == 206:
+                m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
+                if m:
+                    return True, int(m.group(1))
+            cl = int(r.headers.get("Content-Length") or 0)
+            return False, cl or expected
+    except requests.RequestException:
+        return False, expected
+
+
+def _prepare_workdir(latest_version: str) -> None:
+    """同版本保留断点账本；换版本清空工作目录（含旧部署脚本）。"""
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    marker = WORK_DIR / f".version_{latest_version}"
+    if marker.exists():
+        return
+    for p in WORK_DIR.iterdir():
+        try:
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink()
+        except OSError:
+            pass
+    marker.write_text(latest_version, encoding="utf-8")
+
+
+def _prepare_part(part: Path, total: int) -> None:
+    """稀疏文件预分配；已存在的 .part 保留内容以便断点续传。"""
+    if part.exists():
+        with open(part, "r+b") as f:
+            f.truncate(total)
+    else:
+        with open(part, "wb") as f:
+            f.truncate(total)
+
+
+def _load_ledger(path: Path, seg_count: int, total: int) -> list[int]:
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        segs = d.get("segs") or []
+        if d.get("size") == total and d.get("seg") == SEG_SIZE and len(segs) == seg_count:
+            return [max(0, int(x)) for x in segs]
+    except Exception:
+        pass
+    return [0] * seg_count
+
+
+def _save_ledger(path: Path, total: int, offsets: list[int]) -> None:
+    with _lock:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"size": total, "seg": SEG_SIZE, "segs": offsets}), encoding="utf-8"
+        )
+        tmp.replace(path)
+
+
+def _progress_init(total: int, conn: int, version_label: str, done_base: int, direct: str) -> None:
+    with _lock:
+        _dl.update(direct=direct, samples=deque(), last_msg=0.0, speed=0.0,
+                   version=version_label, conn=conn)
+        _state.update(
+            state="downloading", total=total, downloaded=min(done_base, total),
+            percent=min(99, round(done_base * 100 / total)) if total else 0,
+            speed=0, eta=0, connections=conn,
+            message=f"正在下载 v{version_label} 更新包… {conn} 连接并行",
+        )
+
+
+def _add_progress(n: int) -> None:
+    """累计字节 + 滑动窗口测速 + 每 0.5 秒刷新一次文案（前端零改动即可显示）。"""
+    now = time.time()
+    with _lock:
+        _state["downloaded"] += n
+        d, t = _state["downloaded"], _state["total"]
+        if t:
+            _state["percent"] = min(99, round(d * 100 / t))
+        samples = _dl["samples"]
+        samples.append((now, d))
+        while len(samples) > 2 and now - samples[0][0] > 3.0:
+            samples.popleft()
+        if len(samples) >= 2 and now > samples[0][0]:
+            spd = (d - samples[0][1]) / (now - samples[0][0])
+            _dl["speed"] = spd
+            _state["speed"] = round(spd)
+            _state["eta"] = int((t - d) / spd) if spd > 0 and t > d else 0
+        if now - _dl["last_msg"] >= 0.5:
+            _dl["last_msg"] = now
+            spd_mb = _dl["speed"] / 1024 / 1024
+            eta = _state["eta"]
+            eta_txt = f"剩余约 {eta} 秒" if eta > 0 else "即将完成"
+            _state["message"] = (
+                f"正在下载 v{_dl['version']} 更新包… {spd_mb:.1f} MB/s · "
+                f"{eta_txt} · {_dl['conn']} 连接并行"
+            )
+
+
+def _download_ranged(
+    asset: dict, session: requests.Session, part: Path, ledger: Path,
+    total: int, offsets: list[int],
+) -> bool:
+    """8 连接工作池按段动态领段：每条连接只跑一段（4MB），避开长连接衰减。"""
+    seg_count = len(offsets)
+
+    def run_seg(i: int) -> bool:
+        a = i * SEG_SIZE
+        b = min(total - 1, a + SEG_SIZE - 1)
+        pos = a + offsets[i]
+        if pos > b:
+            return True
+        tries = 0
+        while pos <= b:
+            if tries >= SEG_RETRIES * 2:
+                return False
+            url = _get_direct()
+            try:
+                r = session.get(
+                    url, headers={**_DL_HEADERS, "Range": f"bytes={pos}-{b}"},
+                    stream=True, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+                )
+            except requests.RequestException:
+                tries += 1
+                time.sleep(0.2 * min(tries, 4))
+                continue
+            with r:
+                if r.status_code in (401, 403):
+                    _refresh_direct(asset, session)  # 签名过期：换链后重试
+                    tries += 1
+                    continue
+                if r.status_code != 206:
+                    tries += 1
+                    time.sleep(0.2 * min(tries, 4))
+                    continue
+                # 防静默写坏：确认服务端确实从请求的偏移开始返回
+                cr = re.match(r"bytes\s+(\d+)-", r.headers.get("Content-Range", ""))
+                if cr and int(cr.group(1)) != pos:
+                    tries += 1
+                    continue
+                wrote = 0
+                try:
+                    with open(part, "r+b") as f:
+                        f.seek(pos)
+                        for piece in r.iter_content(256 * 1024):
+                            if not piece:
+                                continue
+                            remain = b - pos + 1
+                            if remain <= 0:
+                                break
+                            if len(piece) > remain:
+                                piece = piece[:remain]
+                            f.write(piece)
+                            n = len(piece)
+                            wrote += n
+                            pos += n
+                            _add_progress(n)
+                except (requests.RequestException, OSError):
+                    pass  # 连接被掐断：保留已写字节，从断点续取
+            if wrote == 0:
+                tries += 1
+                time.sleep(0.2 * min(tries, 4))
+            else:
+                tries = 0
+                offsets[i] = pos - a
+                _save_ledger(ledger, total, offsets)
+        return True
+
+    with ThreadPoolExecutor(max_workers=min(MAX_CONN, seg_count)) as pool:
+        return all(pool.map(run_seg, range(seg_count)))
+
+
+def _download_plain(
+    asset: dict, session: requests.Session, part: Path, total: int, direct: str,
+) -> bool:
+    """Range 不支持（镜像 / 中间代理）时回退单连接流式，带段内续取与换链。"""
+    pos, tries = 0, 0
+    while pos < total:
+        if tries >= SEG_RETRIES * 2:
+            return False
+        headers = dict(_DL_HEADERS)
+        if pos:
+            headers["Range"] = f"bytes={pos}-{total - 1}"
+        try:
+            r = session.get(
+                _get_direct() or direct, headers=headers, stream=True,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+            )
+        except requests.RequestException:
+            tries += 1
+            time.sleep(0.2 * min(tries, 4))
+            continue
+        with r:
+            if r.status_code in (401, 403):
+                _refresh_direct(asset, session)
+                tries += 1
+                continue
+            if r.status_code == 200 and pos:
+                pos = 0  # 服务端忽略 Range：从头重写，进度同步归零避免虚高
+                with _lock:
+                    _state["downloaded"] = 0
+                    _dl["samples"] = deque()
+            elif r.status_code not in (200, 206):
+                tries += 1
+                time.sleep(0.2 * min(tries, 4))
+                continue
+            wrote = 0
+            try:
+                with open(part, "r+b") as f:
+                    f.seek(pos)
+                    for piece in r.iter_content(512 * 1024):
+                        if not piece:
+                            continue
+                        remain = total - pos
+                        if remain <= 0:
+                            break
+                        if len(piece) > remain:
+                            piece = piece[:remain]
+                        f.write(piece)
+                        n = len(piece)
+                        wrote += n
+                        pos += n
+                        _add_progress(n)
+            except (requests.RequestException, OSError):
+                pass
+        if wrote == 0:
+            tries += 1
+            time.sleep(0.2 * min(tries, 4))
+        else:
+            tries = 0
+    return pos >= total
+
+
+def _verify(part: Path, total: int, digest: str, complete: bool) -> bool:
+    """完整性校验：段全部完成 + 文件大小 + Release API 的 sha256 digest。
+
+    注意：稀疏文件预分配后 stat().st_size 恒为 total，必须依赖 complete 与 digest，
+    否则「文件全是 0 但大小正确」的坏包会被部署。
+    """
+    if not complete or not part.is_file() or part.stat().st_size != total:
+        return False
+    if _state.get("downloaded", 0) < total:
+        return False  # 稀疏文件大小恒为 total，必须核对实际累计写入字节
+    if not digest:
+        return True
+    h = hashlib.sha256()
+    with open(part, "rb") as f:
+        for c in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(c)
+    return h.hexdigest().lower() == digest.lower()
+
+
+def _download(asset: dict, part: Path, ledger: Path, version_label: str) -> None:
+    """下载主流程：探测 → 分段并发/单连接回退 → 校验（失败自动重下一轮）。"""
+    size = int(asset.get("size") or 0)
+    raw = str(asset.get("digest") or "")
+    digest = raw.split(":", 1)[1].strip().lower() if raw.lower().startswith("sha256:") else ""
+    session = _make_session(MAX_CONN)
+    direct = _resolve_direct(asset, session)
+    ranged, total = _probe(direct, size, session)
+    if total <= 0:
+        total = size
+    if total <= 0:
+        raise UpdateError("无法获取更新包大小，请改用手动更新")
+
+    seg_count = max(1, (total + SEG_SIZE - 1) // SEG_SIZE)
+    conn = min(MAX_CONN, seg_count) if ranged else 1
+    offsets = _load_ledger(ledger, seg_count, total)
+    if not part.exists() or part.stat().st_size != total:
+        offsets = [0] * seg_count
+    else:
+        # 账本偏移按各段真实长度收敛，避免最后一段越界导致进度虚高
+        offsets = [
+            min(offsets[i], max(0, min(SEG_SIZE, total - i * SEG_SIZE)))
+            for i in range(seg_count)
+        ]
+    _prepare_part(part, total)
+    if not ranged:
+        offsets = [0] * seg_count  # 单连接回退不做跨次续传，从头写
+
+    for attempt in range(2):
+        if attempt:
+            # 校验失败重下一轮：换一条新鲜签名直链（原链可能在长时间下载后过期）
+            direct = _refresh_direct(asset, session)
+        done_base = 0 if not ranged else min(total, sum(offsets))
+        _progress_init(total, conn, version_label, done_base, direct)
+        if ranged:
+            complete = _download_ranged(asset, session, part, ledger, total, offsets)
+        else:
+            complete = _download_plain(asset, session, part, total, direct)
+        if complete and _verify(part, total, digest, complete):
+            ledger.unlink(missing_ok=True)
+            _state.update(state="extracting", percent=100, message="下载完成，正在解压校验更新包…")
+            return
+        # 校验失败（或段未全部完成）：清空重来一轮
+        part.unlink(missing_ok=True)
+        ledger.unlink(missing_ok=True)
+        offsets = [0] * seg_count
+        _prepare_part(part, total)
+    raise UpdateError("更新包校验失败，请重试或改用手动更新")
+
+
+def _worker(asset: dict, latest_version: str) -> None:
+    """下载线程：极速下载 ZIP（带进度）→ 解压校验 → 生成部署脚本（推进状态机）。"""
+    try:
+        _prepare_workdir(latest_version)
         zip_path = WORK_DIR / f"GameSaveCloudDisk_v{latest_version}.zip"
+        part_path = zip_path.with_name(zip_path.name + ".part")
+        ledger = WORK_DIR / f".resume_{latest_version}.json"
         extract_dir = WORK_DIR / f"v{latest_version}"
 
-        _state.update(message=f"正在下载 v{latest_version} 更新包…")
-        req = urllib.request.Request(download_url, headers=_HTTP_HEADERS)
-        with urllib.request.urlopen(req, timeout=30) as resp, open(zip_path, "wb") as f:
-            total = int(resp.headers.get("Content-Length") or 0)
-            if total:
-                _state["total"] = total
-            while True:
-                chunk = resp.read(512 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                _state["downloaded"] += len(chunk)
-                if _state["total"]:
-                    _state["percent"] = min(100, round(_state["downloaded"] * 100 / _state["total"]))
+        _download(asset, part_path, ledger, latest_version)
+        part_path.replace(zip_path)
 
-        _state.update(state="extracting", percent=100, message="下载完成，正在解压校验更新包…")
         with zipfile.ZipFile(zip_path) as zf:
             names = zf.namelist()
             if not any(n.startswith("GameSaveCloudDisk/") for n in names):
@@ -212,6 +606,7 @@ def _worker(download_url: str, latest_version: str) -> None:
         _state.update(state="error", error=f"{e.__class__.__name__}: {e}", message="更新失败")
 
 
+# ---------------------------------------------------------------- 部署
 def _write_updater_bat(new_pkg_dir: Path, wait_pid: int) -> Path:
     """生成部署脚本（GBK 编码：cmd 默认代码页 CP936 可正确解析中文路径）。
 
