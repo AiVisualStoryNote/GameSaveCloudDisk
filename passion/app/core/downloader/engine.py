@@ -340,8 +340,9 @@ class DownloadEngine:
             job["phase"] = "downloading"
             job["message"] = "正在下载…" if len(urls) > 1 else "正在解析视频信息…"
             self._set_items(job, urls)
-            if len(job["items"]) == 1:
-                # 单视频模式：解析出真实标题前先占位（progress_hook 回填）
+            if len(job["items"]) == 1 and not job.get("list_items"):
+                # 普通单视频模式：解析出真实标题前先占位（progress_hook 回填）；
+                # 列表勾选模式（哪怕只勾 1 条）必须保留已解析标题，供下方强制命名
                 job["items"][0]["title"] = "正在解析视频…"
 
             cancel_event = threading.Event()
@@ -358,7 +359,7 @@ class DownloadEngine:
                         self._download_one,
                         job, item["id"], item["url"], directory, cancel_event,
                         cookiefile, bool(job["skip_existing"]),
-                        item["title"] if len(job["items"]) > 1 else None,
+                        item["title"] if (len(job["items"]) > 1 or job.get("list_items")) else None,
                     )
                     futures[future] = item["id"]
                 pending = set(futures)

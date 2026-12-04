@@ -680,3 +680,48 @@ History 条目（实测结构）：
 
 **产物命名**：下载中为 `<版本号>.part` + `.resume_<版本号>.json`，完成后改名 `<版本号>.zip` 再解压；账本在校验通过后删除。
 
+---
+
+## 8. 剧集站线路 / 解析方案 / 标签接口（api/downloader.py，v1.26.0 新增）
+
+> 前缀统一为 `/api/projects/{name}/downloader/{cloud}`，三个网盘页签（baidu / quark / xunlei）行为完全一致。
+
+### 8.1 `POST /resolve_vod` — 线路优先两阶段解析
+
+请求：`{"url": "https://.../player/tv/45790", "mode": "single|list|series", "line_id": ""}`
+
+- **阶段一（不带 `line_id`）**：仅对 `/player/(movie|tv)/<数字 id>` 形式的播放页生效，请求同源 `/api/vod/resolve?type=...&id=...&v=15`（依次降级 `7` / 不带 `v`），返回：
+  `{"result": {"stage":"lines", "scheme":"vod_series", "title":"JOJO的奇妙冒险", "lines":[{"id":"server1","name":"Server 1","quality":"1080P","latency_ms":145,"season_count":6,"episode_count":189,"poster":"...","vod_name":"..."}]}}`。
+- **阶段二（带 `line_id`）**：返回 `stage="content"`，含 `seasons`（按第几季分组，label 优先用 TMDB 中文篇名）、`videos`（跨季扁平去重后的全部选集）、`info`（单视频模式用的 `title` / `direct_url` / `thumbnail` / `resolution`）：
+  `{"result": {"stage":"content", "seasons":[{"key":"s1","season_number":1,"label":"第1季 · 幻影之血和战斗潮流篇","episode_count":26,"videos":[{"url":"...index.m3u8","title":"第1季 第01集","episode_name":"第01集","season":"..."}]}], "videos":[...], "info":{"direct_url":"...index.m3u8","title":"JOJO的奇妙冒险 第01集"}}}`。
+- **回退**：非此类站点 / 接口不可用 / 无线路 → `stage="fallback"`，前端无缝回退原有 `/parse_list`、`/video_info` 链路，不影响既有下载。
+- 实测目标链接：8 条线路、6 季、189 集，选集为可直接交 yt-dlp 下载的 m3u8 直链；URL 中的中文路径自动百分号编码。实现见 `core/downloader/vod_series.py`（逆向页面 `__EARLY_FETCH__` 预取脚本所得）。
+
+### 8.2 `GET /parse_schemes` — 解析方案清单
+
+返回 `{"total": 11, "groups": [{"id":"series","label":"剧集列表解析","items":[{"id":"vod_series","name":"...","desc":"...","match":"...","scopes":["单视频","普通列表","剧集列表"],"is_new":true}]}]}`。只返回方案名称与简要说明，不含实现代码；新增方案在 `core/downloader/schemes.py` 登记一次即自动出现在抽屉中。
+
+### 8.3 `GET /records` — 下载记录（v1.26.0 附加字段）
+
+原响应 `records[]` 每条动态附加 3 个字段（不落盘、兼容旧数据）：
+
+| 字段 | 含义 |
+|------|------|
+| `exists` | 按项目同步目录实时 stat：`true` 文件存在 / `false` 文件已丢失 |
+| `tag_id` | 绑定的标签 id（未绑定为空串） |
+| `tag_name` | 绑定的标签名称（未绑定为空串） |
+
+播放列表同样展示 ✓/✕ 状态，列表播放与列表循环播放会自动跳过 `exists=false` 的条目。
+
+### 8.4 标签（书签）接口
+
+| 接口 | 请求 / 响应 | 说明 |
+|------|-------------|------|
+| `GET /tags` | → `{"tags":[{"id":"tg_...","name":"收藏","created_at":"..."}]}` | 全局共享标签库 `save_proj/data/downloader_tags.json` |
+| `POST /tags` | `{"name":"追剧"}` → `{"tag":{...}}` | 名称去首尾空白、最长 24 字、大小写不敏感唯一；重复返回 400 `TAG_ERROR`「标签名称已存在，不可重复添加」 |
+| `POST /tags/assign` | `{"sub_dir":"剧集","file":"xxx.mp4","tag_id":"tg_..."}` → `{"tag_id":"...","tag_name":"追剧"}` | `tag_id` 传空串表示清除绑定；绑定键为 `项目|网盘|子目录/文件名` |
+
+### 8.5 下载启动与命名
+
+`POST /start` 的 `items` 勾选模式在 v1.26.0 起对「单条勾选」也强制使用已解析标题命名文件（不再显示「正在解析视频…」占位标题），避免剧集站单视频的裸 m3u8 直链被 yt-dlp 命名为 `index`；普通单视频（不带 `items`）仍由解析器回填真实标题。
+

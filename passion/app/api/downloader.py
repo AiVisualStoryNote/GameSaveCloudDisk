@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from .. import config
 from ..core import project_store
 from ..core.downloader import store as dl_store
-from ..core.downloader import list_sources
+from ..core.downloader import list_sources, schemes, tags, vod_series
 from ..core.downloader.engine import downloader as dl_engine
 from ..core.downloader.engine import ffmpeg_path
 from ..core.downloader.list_sources import ListSourceError
@@ -464,8 +464,11 @@ def delete_history(name: str, cloud: str, body: dict):
 
 @router.get("/records")
 def get_records(name: str, cloud: str):
+    """下载记录（实时附加本地文件存在状态与标签绑定，兼容旧数据）。"""
     _require(name, cloud)
-    return dl_store.load_records(name, cloud)
+    data = dl_store.load_records(name, cloud)
+    data["records"] = tags.decorate_records(name, cloud, data.get("records") or [])
+    return data
 
 
 @router.get("/thumbnail")
@@ -507,3 +510,70 @@ def upload_records(name: str, cloud: str):
         return {"ok": True}
     except ProviderError as e:
         _err(e)
+
+
+# ============ 线路 / 剧集解析（VOD 影视站，线路优先两阶段） ============
+
+
+@router.post("/resolve_vod")
+def resolve_vod(name: str, cloud: str, body: dict):
+    """线路优先统一入口：不带 line_id 返回线路清单（stage=lines），
+    带 line_id 返回该线路的季分组 / 扁平列表 / 单视频直链（stage=content）。
+    非此类站点或探测失败返回 stage=fallback，前端无缝回退到原有解析链路。
+    """
+    _require(name, cloud)
+    url = (body.get("url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "请输入有效的视频链接"})
+    mode = str(body.get("mode") or "series")
+    if mode not in ("single", "list", "series"):
+        mode = "series"
+    line_id = str(body.get("line_id") or "").strip() or None
+    try:
+        return {"result": vod_series.resolve(url, mode, line_id)}
+    except Exception as e:  # noqa: BLE001 - 探测失败一律回退，不阻断原有下载
+        return {"result": {"stage": "fallback", "scheme": "", "reason": str(e)[:200]}}
+
+
+@router.get("/parse_schemes")
+def parse_schemes(name: str, cloud: str):
+    """「查看解析方案」抽屉：已有 URL 解析方案清单（仅名称与描述，不含代码）。"""
+    _require(name, cloud)
+    return schemes.scheme_list()
+
+
+# ============ 播放列表标签（书签） ============
+
+
+@router.get("/tags")
+def get_tags(name: str, cloud: str):
+    """全局共享的标签清单。"""
+    _require(name, cloud)
+    return {"tags": tags.list_tags()}
+
+
+@router.post("/tags")
+def post_tag(name: str, cloud: str, body: dict):
+    """新增标签（名称唯一，不可重复）。"""
+    _require(name, cloud)
+    try:
+        return {"tag": tags.add_tag(str(body.get("name") or ""))}
+    except tags.TagError as e:
+        raise HTTPException(status_code=400, detail={"code": "TAG_ERROR", "message": str(e)})
+
+
+@router.post("/tags/assign")
+def assign_tag(name: str, cloud: str, body: dict):
+    """为一条已下载视频记录绑定 / 清除标签。"""
+    _require(name, cloud)
+    file = str(body.get("file") or "").strip()
+    if not file:
+        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "缺少视频记录文件名"})
+    try:
+        return tags.set_assignment(
+            name, cloud,
+            str(body.get("sub_dir") or "").strip(), file,
+            str(body.get("tag_id") or "").strip() or None,
+        )
+    except tags.TagError as e:
+        raise HTTPException(status_code=400, detail={"code": "TAG_ERROR", "message": str(e)})

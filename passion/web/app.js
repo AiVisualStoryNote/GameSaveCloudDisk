@@ -210,16 +210,21 @@ const AppRoot = {
           xunlei: { skip_existing: false, cloud_upload: false, sub_dir: null },
         },
         listMode: { baidu: false, quark: false, xunlei: false },   // 列表下载勾选框
+        listKind: { baidu: 'normal', quark: 'normal', xunlei: 'normal' }, // normal=普通列表 / series=剧集列表
         concurrency: { baidu: 1, quark: 1, xunlei: 1 },            // 并发下载量（1-3，默认 1）
       },
       dlgDlPreview: {              // 「开始下载」后弹出的解析预览对话框
         visible: false, cloud: null,
-        mode: 'list',              // list=列表勾选 / single=单视频信息
+        mode: 'list',              // list=普通列表 / series=剧集列表 / single=单视频
+        stage: '',                 // lines=选线路 / content=已解析内容 / fallback=普通站点
         loading: false, starting: false,
         error: '', errorAllowStart: false,
         kind: '', title: '', context: null, hasMore: false,
         items: [], checked: {}, bulk: 'all', rendered: 50,
         info: null,
+        vodMode: false,           // 是否走 VOD 剧集站解析链路
+        lineList: [], lineId: '', lineName: '', lineTitle: '',
+        seasons: [], seasonChecked: {}, activeSeason: '',
       },
       dlTasks: {},                  // "project::cloud" -> 下载任务概要（轮询维护）
       dlStarting: { baidu: false, quark: false, xunlei: false },
@@ -227,6 +232,7 @@ const AppRoot = {
       dlgDlCookieMgr: { visible: false, cloud: null, activeTab: 'bilibili', data: { bilibili: { current: null, cookies: [] }, douyin: { current: null, cookies: [] }, xiaohongshu: { current: null, cookies: [] }, youtube: { current: null, cookies: [] } }, checking: null },
       dlgDlCookieEditor: { visible: false, cloud: null, platform: 'bilibili', editing: null, name: '', cookie_text: '', saving: false },
       drawerDlHistory: { visible: false, cloud: null, tab: 'url', history: [], records: [], urlSelection: [], uploading: false },
+      drawerSchemes: { visible: false, cloud: null, total: 0, groups: [] },
       dlgDlDir: { visible: false, loading: false, dirs: [], selected: null, syncPath: '', newName: '', creating: false },
       dlgPlayer: {
         visible: false, cloud: null,
@@ -234,7 +240,13 @@ const AppRoot = {
         sort: 'name', order: [], playMode: 'list',
         ready: false, transcoding: false, progress: 0, stage: '', error: '',
         playing: false, curTime: 0, duration: 0, volume: 0.8,
+        listVisible: true,          // 右侧播放列表默认展开
+        rate: 1, rates: [0.5, 0.75, 1, 1.25, 1.5, 2],
         _timer: null, _dragIdx: -1, _overIdx: -1,
+      },
+      dlgTag: {
+        visible: false, cloud: null, record: null, currentTitle: '',
+        tags: [], newName: '', selected: '', saving: false,
       },
     };
   },
@@ -616,26 +628,112 @@ const AppRoot = {
       this.openDlPreview(cloud);
     },
 
-    /* ---------- 下载预览对话框（列表勾选 / 单视频信息） ---------- */
+    /* ---------- 下载预览对话框（线路优先 → 列表/剧集/单视频） ---------- */
     dlPreviewUrl() {
       const d = this.dlgDlPreview;
       return (this.dl.urlDraft[d.cloud] || '').trim();
     },
+    dlPreviewTitle() {
+      const d = this.dlgDlPreview;
+      if (d.stage === 'lines') return '选择下载线路 · 线路优先解析';
+      if (d.mode === 'series') return '剧集列表下载 · 解析确认';
+      if (d.mode === 'list') return '列表下载 · 解析确认';
+      return '下载预览 · 解析确认';
+    },
+    dlPreviewModeText() {
+      const d = this.dlgDlPreview;
+      if (d.stage === 'lines') return '线路优先（先选线路，再解析该线路列表）';
+      if (d.mode === 'series') return '剧集列表（按季分栏，默认全选）';
+      if (d.mode === 'list') return '普通列表（勾选要下载的条目，默认全选）';
+      return '单视频下载';
+    },
+    /* 「查看解析方案」抽屉 */
+    async openParseSchemes(cloud) {
+      const d = this.drawerSchemes;
+      d.visible = true; d.cloud = cloud;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/parse_schemes`);
+        d.total = j.total || 0; d.groups = j.groups || [];
+      } catch (e) { ElMessage.error(e.message); }
+    },
     openDlPreview(cloud) {
       const d = this.dlgDlPreview;
       d.visible = true; d.cloud = cloud;
-      d.mode = this.dl.listMode[cloud] ? 'list' : 'single';
+      const isList = !!this.dl.listMode[cloud];
+      d.mode = isList ? (this.dl.listKind[cloud] === 'series' ? 'series' : 'list') : 'single';
       d.loading = true; d.starting = false;
       d.error = ''; d.errorAllowStart = false;
       d.kind = ''; d.title = ''; d.context = null; d.hasMore = false;
       d.items = []; d.checked = {}; d.bulk = 'all'; d.rendered = 50;
       d.info = null;
-      if (d.mode === 'list') this.dlpParse(); else this.dlpParseSingle();
+      d.stage = ''; d.vodMode = false;
+      d.lineList = []; d.lineId = ''; d.lineName = ''; d.lineTitle = '';
+      d.seasons = []; d.seasonChecked = {}; d.activeSeason = '';
+      // 所有模式统一先做线路优先探测：有线路先让用户选，没有则无缝回退原有解析
+      this.dlpProbe();
     },
     dlpRetry() {
       const d = this.dlgDlPreview;
       d.loading = true; d.error = ''; d.errorAllowStart = false;
-      if (d.mode === 'list') this.dlpParse(); else this.dlpParseSingle();
+      d.stage = ''; d.vodMode = false;
+      d.lineList = []; d.lineId = ''; d.lineName = ''; d.lineTitle = '';
+      d.seasons = []; d.seasonChecked = {}; d.activeSeason = '';
+      this.dlpProbe();
+    },
+    async dlpProbe() {
+      const d = this.dlgDlPreview;
+      const cloud = d.cloud;
+      const url = (this.dl.urlDraft[cloud] || '').trim();
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/resolve_vod`,
+          { url, mode: d.mode });
+        const r = j.result || {};
+        if (r.stage === 'lines' && (r.lines || []).length) {
+          d.stage = 'lines'; d.vodMode = true;
+          d.lineList = r.lines;
+          d.lineId = r.lines[0].id;          // 默认选中站点排序的第一条线路
+          d.lineName = r.lines[0].name;
+          d.lineTitle = r.title || '选择线路';
+          d.loading = false;
+          return;
+        }
+        d.stage = 'fallback'; d.vodMode = false;
+      } catch (e) {
+        d.stage = 'fallback'; d.vodMode = false;
+      }
+      // 无线路（或探测失败）：回退到原有 yt-dlp / 平台专用解析链路
+      if (d.mode === 'single') this.dlpParseSingle(); else this.dlpParse();
+    },
+    async dlpUseLine() {
+      const d = this.dlgDlPreview;
+      if (!d.lineId) { ElMessage.warning('请先选择一条线路'); return; }
+      const ln = d.lineList.find((x) => x.id === d.lineId);
+      d.lineName = ln ? ln.name : d.lineId;
+      d.loading = true; d.error = '';
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/resolve_vod`, {
+          url: (this.dl.urlDraft[d.cloud] || '').trim(), mode: d.mode, line_id: d.lineId,
+        });
+        const r = j.result || {};
+        if (r.stage !== 'content') { d.error = '该线路解析失败，请重新选择线路'; d.loading = false; return; }
+        d.stage = 'content';
+        d.title = r.title || '';
+        d.seasons = r.seasons || [];
+        d.seasonChecked = {};
+        d.seasons.forEach((s) => { d.seasonChecked[s.key] = true; });
+        d.activeSeason = d.seasons.length ? d.seasons[0].key : '';
+        d.items = r.videos || [];
+        const checked = {};
+        d.items.forEach((it) => { checked[it.url] = true; });   // 默认全选
+        d.checked = checked; d.bulk = 'all'; d.rendered = Math.min(50, d.items.length) || 50;
+        d.hasMore = false; d.context = null; d.kind = 'vod_series';
+        d.info = d.mode === 'single' ? (r.info || null) : null;
+        d.loading = false;
+        if (d.mode === 'single' && !d.info) d.error = '未能解析出视频信息';
+        else if (d.mode !== 'single' && !d.items.length) d.error = '该线路未解析到任何选集';
+      } catch (e) {
+        d.loading = false; d.error = e.message;
+      }
     },
     async dlpParse() {
       const d = this.dlgDlPreview;
@@ -651,6 +749,13 @@ const AppRoot = {
         const checked = {};
         d.items.forEach((it) => { checked[it.url] = true; });   // 默认全选
         d.checked = checked; d.bulk = 'all'; d.rendered = Math.min(50, d.items.length) || 50;
+        d.stage = 'content';
+        // 剧集模式下若是普通站点（未检测到线路），把解析结果作为「全部剧集」单季展示
+        if (d.mode === 'series') {
+          d.seasons = [{ key: 's1', label: '全部剧集', episode_count: d.items.length, videos: d.items.slice() }];
+          d.seasonChecked = { s1: true };
+          d.activeSeason = 's1';
+        }
         d.loading = false;
         if (!d.items.length) d.error = '未解析到任何视频条目';
       } catch (e) {
@@ -678,6 +783,10 @@ const AppRoot = {
         d.hasMore = !!r.has_more;
         d.context = r.context || d.context;
         if (r.title) d.title = r.title;
+        if (d.mode === 'series' && d.seasons.length === 1) {
+          d.seasons[0].videos = d.items.slice();
+          d.seasons[0].episode_count = d.items.length;
+        }
       } catch (e) {
         d.hasMore = false;
         ElMessage.warning('加载更多失败：' + e.message);
@@ -702,13 +811,40 @@ const AppRoot = {
       }
     },
     dlpToggle(url, v) {
-      this.dlgDlPreview.checked[url] = v;
+      const d = this.dlgDlPreview;
+      d.checked[url] = v;
+      if (d.mode === 'series') this.dlpSyncSeasonChecked();
+    },
+    /* tab 勾选框表示「该季是否全选」：由每季集的勾选状态反推 */
+    dlpSyncSeasonChecked() {
+      const d = this.dlgDlPreview;
+      const sc = {};
+      d.seasons.forEach((s) => {
+        sc[s.key] = s.videos.length > 0 && s.videos.every((it) => d.checked[it.url] !== false);
+      });
+      d.seasonChecked = sc;
+    },
+    dlpToggleSeason(key, v) {
+      const d = this.dlgDlPreview;
+      const s = d.seasons.find((x) => x.key === key);
+      if (s) s.videos.forEach((it) => { d.checked[it.url] = v; });
+      this.dlpSyncSeasonChecked();
+    },
+    dlpActiveSeasonVideos() {
+      const d = this.dlgDlPreview;
+      const s = d.seasons.find((x) => x.key === d.activeSeason);
+      return s ? s.videos : [];
+    },
+    dlpTotalCount() {
+      const d = this.dlgDlPreview;
+      return d.items.length || d.seasons.reduce((n, s) => n + (s.videos || []).length, 0);
     },
     dlpCheckAll(all) {
       const d = this.dlgDlPreview;
       const c = {};
       d.items.forEach((it) => { c[it.url] = !!all; });
       d.checked = c; d.bulk = all ? 'all' : 'none';
+      if (d.mode === 'series') this.dlpSyncSeasonChecked();
       ElMessage.success(all ? '已全部选中' : '已全部取消：请手动勾选要下载的条目');
     },
     dlpSelectedCount() {
@@ -752,13 +888,19 @@ const AppRoot = {
       const url = (this.dl.urlDraft[cloud] || '').trim();
       d.starting = true;
       try {
+        const vodSingle = d.mode === 'single' && d.vodMode && d.info && d.info.direct_url;
         const body = {
+          // 历史记录始终保留用户粘贴的页面地址；剧集站单视频由下方 items 指定真实直链
           url,
           platform: this.dl.platformSel[cloud],
           skip_existing: !!settings.skip_existing,
           cloud_upload: !!settings.cloud_upload,
         };
-        if (d.mode === 'list') {
+        if (vodSingle) {
+          // 选线路后拿到的 m3u8 直链直接下载，并强制用「剧名 + 集数」命名文件，
+          // 避免 yt-dlp 对裸 m3u8 解析出 index 之类的通用文件名
+          body.items = [{ url: d.info.direct_url, title: d.info.title || url }];
+        } else if (d.mode !== 'single') {
           const items = d.items.filter((it) => d.checked[it.url] !== false)
             .map((it) => ({ url: it.url, title: it.title }));
           if (!items.length) { ElMessage.warning('当前为反选模式：请至少勾选一个要下载的条目'); return; }
@@ -1005,6 +1147,7 @@ const AppRoot = {
       d.visible = true; d.cloud = cloud;
       d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
       d.playing = false; d.curTime = 0; d.duration = 0; d._dragIdx = -1; d._overIdx = -1;
+      d.listVisible = true; d.rate = 1;   // 每次打开播放器：列表默认展开、倍速归 1x
       // 读取持久化的播放器状态（排序 / 播放模式 / 自定义顺序）
       const st = (this.dl.settings[cloud] || {}).player || null;
       d.sort = (st && st.sort) || 'name';
@@ -1023,18 +1166,57 @@ const AppRoot = {
         .map((r) => Object.assign({}, r, { _key: this.playerKeyOf(r) }));
       if (!d.list.find((x) => x._key === d.current._key)) d.list.unshift(d.current);
       this.playerApplySort();
-      this.playerBindEsc(true);
+      this.playerBindKeys(true);
       this.playerStartCurrent();
     },
-    playerBindEsc(on) {
+    playerBindKeys(on) {
       if (on) {
-        this._playerEsc = (ev) => { if (ev.key === 'Escape' && this.dlgPlayer.visible) this.closePlayer(); };
-        window.addEventListener('keydown', this._playerEsc);
-      } else if (this._playerEsc) {
-        window.removeEventListener('keydown', this._playerEsc);
-        this._playerEsc = null;
+        if (this._playerKeyHandler) return;
+        this._playerKeyHandler = (ev) => {
+          if (!this.dlgPlayer.visible) return;
+          const t = ev.target;
+          const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
+          if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
+          // 标签对话框打开时只接管 Esc（关闭对话框），其余按键留给对话框
+          if (this.dlgTag.visible) {
+            if (ev.key === 'Escape') { ev.preventDefault(); this.dlgTag.visible = false; }
+            return;
+          }
+          if (ev.key === 'Escape') { ev.preventDefault(); this.closePlayer(); return; }
+          if (ev.code === 'Space' || ev.key === ' ') { ev.preventDefault(); this.playerToggle(); return; }
+          if (ev.key === 'ArrowLeft') { ev.preventDefault(); this.playerSkip(-5); return; }
+          if (ev.key === 'ArrowRight') { ev.preventDefault(); this.playerSkip(5); return; }
+          if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); this.playerFullscreen(); return; }
+        };
+        window.addEventListener('keydown', this._playerKeyHandler);
+      } else if (this._playerKeyHandler) {
+        window.removeEventListener('keydown', this._playerKeyHandler);
+        this._playerKeyHandler = null;
       }
     },
+    playerSkip(sec) {
+      const video = this.$refs.playerVideo;
+      if (!video || !isFinite(video.duration)) return;
+      video.currentTime = Math.max(0, Math.min(video.duration, (video.currentTime || 0) + sec));
+      this.dlgPlayer.curTime = video.currentTime;
+    },
+    playerSetRate(e) {
+      const v = parseFloat(e.target.value);
+      if (!isFinite(v) || v <= 0) return;
+      this.dlgPlayer.rate = v;
+      const video = this.$refs.playerVideo;
+      if (video) video.playbackRate = v;
+    },
+    playerFullscreen() {
+      const el = document.querySelector('.player-overlay');
+      if (!el) return;
+      try {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else if (el.requestFullscreen) el.requestFullscreen();
+      } catch (e) { /* 浏览器拒绝全屏时静默 */ }
+    },
+    /* 文件已丢失的条目：列表播放 / 列表循环播放自动跳过 */
+    playerPlayable(it) { return !!it && it.exists !== false; },
     playerApplySort() {
       const d = this.dlgPlayer;
       const list = d.list.slice();
@@ -1119,6 +1301,7 @@ const AppRoot = {
       const url = this.playerSrcUrl(d.current);
       if (video.getAttribute('src') !== url) video.src = url;
       video.volume = d.volume;
+      video.playbackRate = d.rate || 1;
       video.play().catch(() => {});
     },
     playerToggle() {
@@ -1155,7 +1338,7 @@ const AppRoot = {
     },
     playerOnEnded() {
       const d = this.dlgPlayer;
-      if (d.playMode === 'loop_one') {
+      if (d.playMode === 'loop_one' && !(d.current && d.current.exists === false)) {
         const video = this.$refs.playerVideo;
         if (video) { video.currentTime = 0; video.play().catch(() => {}); }
         return;
@@ -1166,36 +1349,54 @@ const AppRoot = {
       const d = this.dlgPlayer;
       return d.list.findIndex((x) => d.current && x._key === d.current._key);
     },
+    /* 依次找下一个「本地文件存在」的条目；列表循环播放时从头再找一轮 */
     playerNext(auto) {
       const d = this.dlgPlayer;
+      const list = d.list || [];
       const i = this.playerIndex();
-      if (i < 0 || i >= d.list.length - 1) {
-        if (d.playMode === 'loop_list' && d.list.length) { this.playerPlayItem(d.list[0]); }
-        return;   // 列表播放：播完最后一条即停止
+      for (let k = i + 1; k < list.length; k++) {
+        if (this.playerPlayable(list[k])) { this.playerPlayItem(list[k]); return; }
       }
-      this.playerPlayItem(d.list[i + 1]);
+      if (d.playMode === 'loop_list') {
+        for (let k = 0; k <= i && k < list.length; k++) {
+          if (this.playerPlayable(list[k])) { this.playerPlayItem(list[k]); return; }
+        }
+      }
+      // 列表播放：后面没有可播放项即停止
     },
     playerNextManual() {
       const d = this.dlgPlayer;
       if (!d.list.length) return;
       const i = this.playerIndex();
-      if (i < 0 || i >= d.list.length - 1) {
-        if (d.playMode === 'loop_list') { this.playerPlayItem(d.list[0]); return; }
-        ElMessage.info('已是列表最后一条');
-        return;
+      for (let k = i + 1; k < d.list.length; k++) {
+        if (this.playerPlayable(d.list[k])) { this.playerPlayItem(d.list[k]); return; }
       }
-      this.playerPlayItem(d.list[i + 1]);
+      if (d.playMode === 'loop_list') {
+        const k = d.list.findIndex((x) => this.playerPlayable(x));
+        if (k >= 0) { this.playerPlayItem(d.list[k]); return; }
+      }
+      ElMessage.info('已是列表最后一条（后续文件可能已丢失）');
     },
     playerPrev() {
       const d = this.dlgPlayer;
       if (!d.list.length) return;
       const i = this.playerIndex();
-      if (i > 0) this.playerPlayItem(d.list[i - 1]);
-      else if (d.playMode === 'loop_list') this.playerPlayItem(d.list[d.list.length - 1]);
-      else ElMessage.info('已是列表第一条');
+      for (let k = i - 1; k >= 0; k--) {
+        if (this.playerPlayable(d.list[k])) { this.playerPlayItem(d.list[k]); return; }
+      }
+      if (d.playMode === 'loop_list') {
+        for (let k = d.list.length - 1; k >= 0; k--) {
+          if (this.playerPlayable(d.list[k])) { this.playerPlayItem(d.list[k]); return; }
+        }
+      }
+      ElMessage.info('已是列表第一条');
     },
     playerPlayItem(rec) {
       const d = this.dlgPlayer;
+      if (rec && rec.exists === false) {
+        ElMessage.warning('本地文件已丢失，无法播放（列表播放会自动跳过）');
+        return;
+      }
       if (d.current && d.current._key === rec._key && d.ready) {
         const video = this.$refs.playerVideo;
         if (video) video.play().catch(() => {});
@@ -1223,10 +1424,69 @@ const AppRoot = {
     closePlayer() {
       const d = this.dlgPlayer;
       clearTimeout(d._timer);
-      this.playerBindEsc(false);
+      this.playerBindKeys(false);
       const video = this.$refs.playerVideo;
       if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
       d.visible = false;
+      this.dlgTag.visible = false;
+      if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) { /* ignore */ } }
+    },
+
+    /* ---------- 播放列表标签（书签） ---------- */
+    async openTagDialog(rec) {
+      const d = this.dlgTag;
+      d.visible = true; d.cloud = this.dlgPlayer.cloud;
+      d.record = rec;
+      d.currentTitle = rec.title || rec.file || '';
+      d.newName = ''; d.selected = rec.tag_id || '';
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/tags`);
+        d.tags = j.tags || [];
+      } catch (e) { d.tags = []; ElMessage.error(e.message); }
+    },
+    async tagAdd() {
+      const d = this.dlgTag;
+      const name = (d.newName || '').trim();
+      if (!name) { ElMessage.warning('请输入标签名称'); return; }
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/tags`, { name });
+        d.tags.push(j.tag);
+        d.selected = j.tag.id;
+        d.newName = '';
+        ElMessage.success('标签已添加：' + j.tag.name);
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async tagAssign(tagId) {
+      const d = this.dlgTag;
+      const rec = d.record;
+      if (!rec) return;
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/tags/assign`, {
+          sub_dir: rec.sub_dir || '', file: rec.file, tag_id: tagId || '',
+        });
+        const apply = (r) => {
+          if (r && r.file === rec.file && (r.sub_dir || '') === (rec.sub_dir || '')) {
+            r.tag_id = j.tag_id || '';
+            r.tag_name = j.tag_name || '';
+          }
+        };
+        this.dlgPlayer.list.forEach(apply);
+        if (this.dlgPlayer.current) apply(this.dlgPlayer.current);
+        (this.drawerDlHistory.records || []).forEach(apply);
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async tagConfirm() {
+      const d = this.dlgTag;
+      if (!d.selected) { ElMessage.warning('请先选择一个标签（或在上方添加新标签）'); return; }
+      await this.tagAssign(d.selected);
+      d.visible = false;
+      ElMessage.success('标签已设置');
+    },
+    async tagClear() {
+      await this.tagAssign('');
+      this.dlgTag.selected = '';
+      this.dlgTag.visible = false;
+      ElMessage.success('已清除该视频的标签');
     },
 
     /* ---------- 服务实例心跳 ---------- */
@@ -2429,7 +2689,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261204d 加载：下载预览对话框（列表勾选/单视频信息）');
+console.log('[GSCD] app.js v1.26.0 加载：线路优先 / 季 tab / 解析方案 / 播放器增强 / 视频标签');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

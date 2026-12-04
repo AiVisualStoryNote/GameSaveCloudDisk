@@ -153,19 +153,25 @@
                     <span class="dlg-footer-hint">开启后每个文件下载完成会自动上传到网盘备份目标目录（需已选择目标目录）；关闭仅下载到本地不上传</span>
                   </div>
                 </div>
-                <div class="row dl-row" style="align-items:center">
+                <div class="row dl-row" style="align-items:center;flex-wrap:wrap;gap:6px 0">
                   <el-checkbox v-model="dl.listMode[c]">列表下载</el-checkbox>
                   <span class="dlg-footer-hint">勾选后点击「开始下载」将在对话框中解析视频列表并勾选条目</span>
                   <template v-if="dl.listMode[c]">
+                    <span class="lbl" style="margin-left:14px">列表类型</span>
+                    <el-radio-group v-model="dl.listKind[c]" size="small">
+                      <el-radio-button value="normal">普通列表</el-radio-button>
+                      <el-radio-button value="series">剧集列表</el-radio-button>
+                    </el-radio-group>
                     <span class="lbl" style="margin-left:14px">并发下载量</span>
                     <el-input-number v-model="dl.concurrency[c]" :min="1" :max="3" :step="1" step-strictly size="small" style="width:104px" />
-                    <span class="dlg-footer-hint">同时下载的视频数（1 = 逐个下载）</span>
+                    <span class="dlg-footer-hint">同时下载的视频数（1 = 逐个下载）；剧集列表会先选线路、再按季分栏</span>
                   </template>
                 </div>
-                <div class="row dl-row dl-actions" style="align-items:center">
+                <div class="row dl-row dl-actions" style="align-items:center;flex-wrap:wrap;gap:6px 0">
                   <el-button type="primary" :loading="dlStarting[c]" @click="dlStart(c)"><el-icon><VideoPlay /></el-icon>&nbsp;开始下载</el-button>
                   <el-button :disabled="!dlRunningTask(c)" @click="openDlTaskDlg(c)"><el-icon><Monitor /></el-icon>&nbsp;查看任务</el-button>
                   <el-button @click="openDlHistory(c)"><el-icon><List /></el-icon>&nbsp;任务历史</el-button>
+                  <el-button @click="openParseSchemes(c)"><el-icon><Document /></el-icon>&nbsp;查看解析方案</el-button>
                   <el-button @click="openDlCookieMgr(c)"><el-icon><Key /></el-icon>&nbsp;下载器凭证</el-button>
                   <span v-if="dl.settings[c] && dl.settings[c].ffmpeg_available === false" class="dlg-footer-hint" style="color:var(--warn)">未检测到 FFmpeg：B 站等分流转平台可能下载失败，通用直链不受影响</span>
                 </div>
@@ -1044,6 +1050,12 @@
             <el-table-column label="大小" width="88">
               <template #default="{ row }">{{ row.size ? fmtBytes(row.size) : '—' }}</template>
             </el-table-column>
+            <el-table-column label="文件状态" width="100">
+              <template #default="{ row }">
+                <el-tag v-if="row.exists === true" size="small" type="success" effect="plain">文件存在</el-tag>
+                <el-tag v-else size="small" type="danger" effect="plain">文件已丢失</el-tag>
+              </template>
+            </el-table-column>
             <el-table-column prop="downloaded_at" label="下载时间" width="160" />
             <el-table-column label="操作" width="80" fixed="right">
               <template #default="{ row }">
@@ -1057,9 +1069,34 @@
       </el-tabs>
     </el-drawer>
 
+    <!-- ============ 查看解析方案抽屉（URL 解析方案清单） ============ -->
+    <el-drawer v-model="drawerSchemes.visible" title="URL 解析方案" size="460px" class="sch-drawer">
+      <div class="sch-intro">
+        <div class="sch-intro-title">共 {{ drawerSchemes.total }} 种解析方案</div>
+        <div class="sch-intro-sub">下载器会按链接自动选用合适的解析方案；这里只列出方案名称与简要说明，不展示实现代码。</div>
+      </div>
+      <div class="sch-scroll">
+        <div v-for="g in drawerSchemes.groups" :key="g.id" class="sch-group">
+          <div class="sch-group-title"><span class="sch-group-bar"></span>{{ g.label }}<span class="sch-group-count">{{ g.items.length }}</span></div>
+          <div v-for="s in g.items" :key="s.id" class="sch-card">
+            <div class="sch-card-head">
+              <span class="sch-card-name">{{ s.name }}</span>
+              <span v-if="s.is_new" class="sch-new">NEW</span>
+            </div>
+            <div class="sch-card-desc">{{ s.desc }}</div>
+            <div class="sch-card-match">匹配：{{ s.match }}</div>
+            <div class="sch-card-foot">
+              <span v-for="sc in (s.scopes || [])" :key="sc" class="sch-scope">{{ sc }}</span>
+            </div>
+          </div>
+        </div>
+        <div v-if="!drawerSchemes.groups.length" class="sch-empty">暂无解析方案</div>
+      </div>
+    </el-drawer>
+
     <!-- ============ 下载预览对话框（开始下载后弹出：解析列表/视频信息，确认后才真正下载） ============ -->
     <el-dialog v-model="dlgDlPreview.visible" class="dlp-dialog" append-to-body :close-on-click-modal="false"
-               :title="dlgDlPreview.mode === 'list' ? '列表下载 · 解析确认' : '下载预览 · 解析确认'"
+               :title="dlPreviewTitle()"
                width="min(1080px, 94vw)" top="3vh">
       <div class="dlp-summary">
         <div class="dlp-summary-row">
@@ -1071,17 +1108,17 @@
         </div>
         <div class="dlp-summary-row">
           <span class="dlp-k">模式</span>
-          <span class="dlp-v">{{ dlgDlPreview.mode === 'list' ? '列表下载（勾选要下载的条目，默认全选）' : '单视频下载' }}
+          <span class="dlp-v">{{ dlPreviewModeText() }}
             · 下载到网盘：{{ (dl.settings[dlgDlPreview.cloud] || {}).cloud_upload ? '开启' : '关闭' }}
             · 同名文件：{{ (dl.settings[dlgDlPreview.cloud] || {}).skip_existing ? '跳过已有' : '覆盖重下' }}
-            <template v-if="dlgDlPreview.mode === 'list'"> · 并发下载量：{{ dl.concurrency[dlgDlPreview.cloud] }}</template>
+            <template v-if="dlgDlPreview.mode !== 'single'"> · 并发下载量：{{ dl.concurrency[dlgDlPreview.cloud] }}</template>
           </span>
         </div>
       </div>
 
       <div v-if="dlgDlPreview.loading" class="dlp-loading">
         <el-icon class="is-loading"><Loading /></el-icon>
-        <span>正在解析{{ dlgDlPreview.mode === 'list' ? '视频列表' : '视频信息' }}…（首次解析可能需要十几秒）</span>
+        <span>正在解析{{ dlgDlPreview.stage === 'lines' ? '线路' : (dlgDlPreview.mode === 'single' ? '视频信息' : '视频列表') }}…（首次解析可能需要十几秒）</span>
       </div>
 
       <div v-else-if="dlgDlPreview.error" class="dlp-error">
@@ -1091,6 +1128,70 @@
           <el-button v-if="dlgDlPreview.errorAllowStart" size="small" type="warning" :loading="dlgDlPreview.starting" @click="dlpStart">仍要开始下载</el-button>
         </div>
       </div>
+
+      <!-- 线路优先：网页切换线路不体现在 URL，先展示接口解析出的线路让用户选择 -->
+      <template v-else-if="dlgDlPreview.stage === 'lines'">
+        <div class="dlp-lines">
+          <div class="dlp-lines-head">
+            <span class="dlp-list-title">{{ dlgDlPreview.lineTitle }}</span>
+            <span class="dlg-footer-hint" style="margin-left:10px">检测到 {{ dlgDlPreview.lineList.length }} 条线路 · 请先选择一条线路</span>
+          </div>
+          <div class="dlp-lines-sub">该网页切换线路时地址栏不变，线路数据来自页面接口；不同线路的画质、延迟与集数可能不同。选定后再解析该线路对应的列表。</div>
+          <div class="dlp-line-grid">
+            <label v-for="ln in dlgDlPreview.lineList" :key="ln.id" class="dlp-line-card"
+                   :class="{ active: dlgDlPreview.lineId === ln.id }">
+              <input type="radio" class="dlp-line-radio" name="dlp-line" :value="ln.id" v-model="dlgDlPreview.lineId" />
+              <div class="dlp-line-body">
+                <div class="dlp-line-name">{{ ln.name }}<span v-if="ln.audio_lang" class="dlp-line-lang">{{ ln.audio_lang }}</span></div>
+                <div class="dlp-line-meta">
+                  <span v-if="ln.quality" class="dlp-line-chip">{{ ln.quality }}</span>
+                  <span v-if="ln.latency_ms" class="dlp-line-chip">{{ ln.latency_ms }} ms</span>
+                  <span class="dlp-line-chip">{{ ln.season_count }} 季 / {{ ln.episode_count }} 集</span>
+                </div>
+                <div v-if="ln.vod_name" class="dlp-line-vod" :title="ln.vod_name">{{ ln.vod_name }}</div>
+              </div>
+            </label>
+          </div>
+        </div>
+      </template>
+
+      <!-- 剧集列表：按「第几季」分 tab，tab 自带勾选框，整体全选 / 反选 -->
+      <template v-else-if="dlgDlPreview.mode === 'series'">
+        <div class="dlp-toolbar">
+          <span class="dlp-list-title">{{ dlgDlPreview.title }}<span class="dlg-footer-hint" style="margin-left:8px">{{ dlgDlPreview.seasons.length }} 季 / {{ dlpTotalCount() }} 集</span></span>
+          <div class="flex-sp"></div>
+          <span class="dlg-footer-hint">已选 <b style="color:var(--primary)">{{ dlpSelectedCount() }}</b> / {{ dlpTotalCount() }} 集<template v-if="dlgDlPreview.lineName"> · 线路 {{ dlgDlPreview.lineName }}</template></span>
+          <el-button size="small" @click="dlpCheckAll(true)">整体全选</el-button>
+          <el-button size="small" @click="dlpCheckAll(false)">整体反选</el-button>
+          <el-button size="small" type="primary" plain @click="dlpRetry">重新解析</el-button>
+        </div>
+        <div class="dlp-season-bar">
+          <div v-for="s in dlgDlPreview.seasons" :key="s.key" class="dlp-season-tab"
+               :class="{ active: dlgDlPreview.activeSeason === s.key }"
+               @click="dlgDlPreview.activeSeason = s.key">
+            <span class="dlp-season-check" @click.stop>
+              <el-checkbox :model-value="dlgDlPreview.seasonChecked[s.key] !== false"
+                           @change="v => dlpToggleSeason(s.key, !!v)" />
+            </span>
+            <span class="dlp-season-name" :title="s.label">{{ s.label }}</span>
+            <span class="dlp-season-count">{{ s.episode_count }}</span>
+          </div>
+        </div>
+        <div class="dlp-list dlp-season-list">
+          <label v-for="it in dlpActiveSeasonVideos()" :key="it.url" class="dlp-item">
+            <el-checkbox class="dlp-check" :model-value="dlgDlPreview.checked[it.url] !== false" @change="v => dlpToggle(it.url, !!v)" />
+            <div class="dlp-ep-index">{{ it.episode_name }}</div>
+            <div class="dlp-meta">
+              <div class="dlp-title" :title="it.title">{{ it.title }}</div>
+              <div class="dlp-url">
+                <span class="dlp-url-text" :title="it.url">{{ it.url }}</span>
+                <button type="button" class="dlp-copy" @click.stop="copyToClipboard(it.url)">复制</button>
+              </div>
+            </div>
+          </label>
+          <div v-if="!dlpActiveSeasonVideos().length" class="dl-list-more">该季暂无可下载的选集</div>
+        </div>
+      </template>
 
       <template v-else-if="dlgDlPreview.mode === 'list'">
         <div class="dlp-toolbar">
@@ -1151,12 +1252,17 @@
       </template>
 
       <template #footer>
-        <span class="dlg-footer-hint" style="margin-right:auto" v-if="!dlgDlPreview.loading && !dlgDlPreview.error && dlgDlPreview.mode === 'list'">
+        <span class="dlg-footer-hint" style="margin-right:auto" v-if="!dlgDlPreview.loading && !dlgDlPreview.error && dlgDlPreview.stage !== 'lines' && dlgDlPreview.mode !== 'single'">
           点击「开始下载」后仅下载勾选的 {{ dlpSelectedCount() }} 条（并发 {{ dl.concurrency[dlgDlPreview.cloud] }}）
         </span>
+        <span class="dlg-footer-hint" style="margin-right:auto" v-else-if="dlgDlPreview.stage === 'lines'">
+          选择线路后点击「使用该线路解析」
+        </span>
         <el-button @click="dlgDlPreview.visible = false">取消</el-button>
-        <el-button type="primary" :loading="dlgDlPreview.starting"
-                   :disabled="dlgDlPreview.loading || (!!dlgDlPreview.error && !dlgDlPreview.errorAllowStart) || (dlgDlPreview.mode === 'list' && !dlgDlPreview.items.length)"
+        <el-button v-if="dlgDlPreview.stage === 'lines'" type="primary" :loading="dlgDlPreview.loading"
+                   :disabled="!dlgDlPreview.lineId" @click="dlpUseLine">使用该线路解析</el-button>
+        <el-button v-else type="primary" :loading="dlgDlPreview.starting"
+                   :disabled="dlgDlPreview.loading || (!!dlgDlPreview.error && !dlgDlPreview.errorAllowStart) || (dlgDlPreview.mode !== 'single' && !dlpSelectedCount())"
                    @click="dlpStart">开始下载</el-button>
       </template>
     </el-dialog>
@@ -1172,6 +1278,7 @@
         </div>
         <div class="player-stage">
           <video ref="playerVideo" class="player-video" playsinline
+                 @click="playerToggle" @dblclick="playerFullscreen"
                  @ended="playerOnEnded" @timeupdate="playerOnTime" @loadedmetadata="playerOnMeta"
                  @play="dlgPlayer.playing = true" @pause="dlgPlayer.playing = false"
                  @error="playerOnError"></video>
@@ -1191,21 +1298,29 @@
               <div class="player-decode-text">正在解析视频信息…</div>
             </template>
           </div>
-          <div class="player-controls" v-if="dlgPlayer.ready">
-            <el-button link class="pl-btn" @click="playerPrev"><el-icon><ArrowLeftBold /></el-icon></el-button>
-            <el-button link class="pl-btn pl-play" @click="playerToggle">
+          <div class="player-controls" v-if="dlgPlayer.ready" @click.stop>
+            <el-button link class="pl-btn" title="上一个" @click="playerPrev"><el-icon><ArrowLeftBold /></el-icon></el-button>
+            <el-button link class="pl-btn pl-play" title="播放 / 暂停（空格）" @click="playerToggle">
               <el-icon><VideoPause v-if="dlgPlayer.playing" /><VideoPlay v-else /></el-icon>
             </el-button>
-            <el-button link class="pl-btn" @click="playerNextManual"><el-icon><ArrowRightBold /></el-icon></el-button>
+            <el-button link class="pl-btn" title="下一个" @click="playerNextManual"><el-icon><ArrowRightBold /></el-icon></el-button>
             <span class="pl-time">{{ fmtDur(dlgPlayer.curTime) }} / {{ fmtDur(dlgPlayer.duration) }}</span>
             <input type="range" class="pl-seek" min="0" :max="dlgPlayer.duration || 0" step="0.1"
                    :value="dlgPlayer.curTime" @input="playerSeek($event)" />
             <el-icon class="pl-vol-icon"><Microphone /></el-icon>
             <input type="range" class="pl-vol" min="0" max="1" step="0.05" :value="dlgPlayer.volume" @input="playerVol($event)" />
+            <select class="pl-rate" :value="dlgPlayer.rate" title="播放倍率" @change="playerSetRate($event)">
+              <option v-for="r in dlgPlayer.rates" :key="r" :value="r">{{ r }}x</option>
+            </select>
+            <button type="button" class="pl-fs" title="全屏（F）" @click="playerFullscreen">全屏</button>
           </div>
+          <button type="button" class="pl-list-float" :class="{ off: !dlgPlayer.listVisible }"
+                  title="显示 / 隐藏视频列表" @click="dlgPlayer.listVisible = !dlgPlayer.listVisible">
+            <el-icon><List /></el-icon>&nbsp;视频列表
+          </button>
         </div>
       </div>
-      <div class="player-side">
+      <div class="player-side" v-show="dlgPlayer.listVisible">
         <div class="player-side-head">
           <span class="player-side-title">播放列表（{{ dlgPlayer.list.length }}）</span>
           <div class="player-side-tools">
@@ -1238,16 +1353,57 @@
         <div class="player-side-hint">拖拽列表项可自定义排序（自动保存，下次打开保持）；当前排序：{{ playerSortLabel() }}</div>
         <div class="player-playlist">
           <div v-for="(it, idx) in dlgPlayer.list" :key="it._key"
-               class="pl-item" :class="{ active: dlgPlayer.current && dlgPlayer.current._key === it._key, dragging: dlgPlayer._dragIdx === idx }"
+               class="pl-item" :class="{ active: dlgPlayer.current && dlgPlayer.current._key === it._key, dragging: dlgPlayer._dragIdx === idx, missing: it.exists === false }"
                draggable="true"
                @dragstart="playerDragStart(idx)" @dragover.prevent="dlgPlayer._overIdx = idx"
                @dragend="dlgPlayer._dragIdx = -1; dlgPlayer._overIdx = -1"
                @drop.prevent="playerDrop(idx)" @click="playerPlayItem(it)">
+            <span class="pl-exists" :class="it.exists === false ? 'no' : 'yes'"
+                  :title="it.exists === false ? '本地文件已丢失（列表播放将自动跳过）' : '本地文件存在'">
+              {{ it.exists === false ? '✕' : '✓' }}
+            </span>
             <el-icon class="pl-item-icon"><VideoPlay /></el-icon>
-            <span class="pl-item-name" :title="it.title || it.file">{{ it.title || it.file }}</span>
-            <span class="pl-item-sub" :title="it.file">{{ it.file }}</span>
+            <div class="pl-item-main">
+              <div class="pl-item-line">
+                <span class="pl-item-name" :title="it.title || it.file">{{ it.title || it.file }}</span>
+                <span v-if="it.tag_name" class="pl-tag-chip" :title="'标签：' + it.tag_name">{{ it.tag_name }}</span>
+              </div>
+              <span class="pl-item-sub" :title="it.file">{{ it.file }}</span>
+            </div>
+            <button type="button" class="pl-tag-link" @click.stop="openTagDialog(it)">标签</button>
           </div>
           <div v-if="!dlgPlayer.list.length" class="pl-empty">当前项目该网盘还没有视频下载记录</div>
+        </div>
+      </div>
+
+      <!-- 标签（书签）对话框：自绘遮罩，确保层级高于播放器 -->
+      <div class="tag-mask" v-if="dlgTag.visible" @click.self="dlgTag.visible = false">
+        <div class="tag-modal">
+          <div class="tag-modal-head">
+            <span class="tag-modal-title">设置视频标签</span>
+            <button type="button" class="tag-modal-close" @click="dlgTag.visible = false">✕</button>
+          </div>
+          <div class="tag-current" :title="dlgTag.currentTitle">当前视频：{{ dlgTag.currentTitle }}</div>
+          <div class="tag-add">
+            <input v-model="dlgTag.newName" class="tag-input" placeholder="输入新标签名称（不可重复）" @keyup.enter="tagAdd" />
+            <button type="button" class="tag-add-btn" @click="tagAdd">添加标签</button>
+          </div>
+          <div class="tag-list-title">已有标签（{{ dlgTag.tags.length }}）· 单击选中</div>
+          <div class="tag-list">
+            <div v-for="t in dlgTag.tags" :key="t.id" class="tag-item"
+                 :class="{ active: dlgTag.selected === t.id }" @click="dlgTag.selected = t.id">
+              <span class="tag-dot"></span>
+              <span class="tag-item-name">{{ t.name }}</span>
+              <span v-if="dlgTag.selected === t.id" class="tag-check">✓</span>
+            </div>
+            <div v-if="!dlgTag.tags.length" class="tag-empty">暂无标签，请在上方添加</div>
+          </div>
+          <div class="tag-modal-foot">
+            <button type="button" class="tag-btn" @click="tagClear">清除标签</button>
+            <div class="flex-sp"></div>
+            <button type="button" class="tag-btn" @click="dlgTag.visible = false">取消</button>
+            <button type="button" class="tag-btn primary" @click="tagConfirm">确定选用</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1258,6 +1414,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261204d"></script>
+  <script src="/app.js?v=1.26.0"></script>
 </body>
 </html>
