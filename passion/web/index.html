@@ -153,6 +153,40 @@
                     <span class="dlg-footer-hint">开启后每个文件下载完成会自动上传到网盘备份目标目录（需已选择目标目录）；关闭仅下载到本地不上传</span>
                   </div>
                 </div>
+                <div class="row dl-row" style="align-items:center">
+                  <el-checkbox v-model="dl.listMode[c]" @change="v => onListModeChange(c, !!v)">列表下载</el-checkbox>
+                  <span class="dlg-footer-hint">勾选后自动解析链接中的视频列表，勾选要下载的条目（默认全选）</span>
+                  <template v-if="dl.listMode[c]">
+                    <span class="lbl" style="margin-left:14px">并发下载量</span>
+                    <el-input-number v-model="dl.concurrency[c]" :min="1" :max="3" :step="1" step-strictly size="small" style="width:104px" />
+                    <span class="dlg-footer-hint">同时下载的视频数（1 = 逐个下载）</span>
+                  </template>
+                </div>
+                <div v-if="dl.listMode[c]" class="dl-list-panel">
+                  <div class="dl-list-toolbar">
+                    <span v-if="dlList(c).loading" class="dlg-footer-hint"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;正在解析列表…</span>
+                    <span v-else-if="dlList(c).error" style="color:var(--warn);font-size:12px">{{ dlList(c).error }}</span>
+                    <span v-else-if="dlList(c).stale" style="color:var(--warn);font-size:12px">链接已变更，请点击「重新解析」</span>
+                    <span v-else-if="dlList(c).items.length" class="dl-list-title">
+                      {{ dlList(c).title }}<span class="dlg-footer-hint" style="margin-left:8px">共 {{ dlList(c).items.length }} 条</span>
+                    </span>
+                    <span v-else class="dlg-footer-hint">粘贴链接后自动解析列表</span>
+                    <div class="flex-sp"></div>
+                    <span class="dlg-footer-hint">已选 <b style="color:var(--primary)">{{ dlSelectedCount(c) }}</b> / {{ dlList(c).items.length }} 条</span>
+                    <el-button size="small" :disabled="!dlList(c).items.length" @click="dlListAll(c)">全选</el-button>
+                    <el-button size="small" :disabled="!dlList(c).items.length" @click="dlListNone(c)">反选</el-button>
+                    <el-button size="small" type="primary" plain :loading="dlList(c).loading" @click="parseDlList(c)">重新解析</el-button>
+                  </div>
+                  <div v-if="dlList(c).items.length" class="dl-list-box" @scroll="e => onDlListScroll(c, e)">
+                    <label v-for="it in dlList(c).items.slice(0, dlList(c).rendered)" :key="it.url" class="dl-list-item">
+                      <el-checkbox :model-value="dlList(c).checked[it.url] !== false" @change="v => dlListToggle(c, it.url, !!v)" />
+                      <span class="dl-list-name" :title="it.title">{{ it.title }}</span>
+                      <span v-if="it.duration" class="dl-list-dur">{{ fmtDur(it.duration) }}</span>
+                    </label>
+                    <div v-if="dlList(c).rendered < dlList(c).items.length" class="dl-list-more">已显示 {{ dlList(c).rendered }} / {{ dlList(c).items.length }} 条，下滑加载更多…</div>
+                    <div v-if="dlList(c).items.length && !dlList(c).hasMore" class="dl-list-more">已加载全部 {{ dlList(c).items.length }} 条</div>
+                  </div>
+                </div>
                 <div class="row dl-row dl-actions" style="align-items:center">
                   <el-button type="primary" :loading="dlStarting[c]" @click="dlStart(c)"><el-icon><VideoPlay /></el-icon>&nbsp;开始下载</el-button>
                   <el-button :disabled="!dlRunningTask(c)" @click="openDlTaskDlg(c)"><el-icon><Monitor /></el-icon>&nbsp;查看任务</el-button>
@@ -908,7 +942,9 @@
             <el-table-column prop="name" label="别名" min-width="110" />
             <el-table-column label="关键字段" min-width="200">
               <template #default="{ row }">
-                <div class="cookie-preview"><span v-for="(v, k) in (row.fields_masked || {})" :key="k" style="margin-right:10px">{{ k }}={{ v }}</span></div>
+                <div class="cookie-preview dl-cookie-ellipsis" :title="dlCookiePreview(row)">
+                  <span v-for="(v, k) in (row.fields_masked || {})" :key="k" style="margin-right:10px">{{ k }}={{ v }}</span>
+                </div>
               </template>
             </el-table-column>
             <el-table-column label="状态" width="96">
@@ -942,7 +978,7 @@
     <el-dialog v-model="dlgDlCookieEditor.visible" :title="(dlgDlCookieEditor.editing ? '编辑' : '新增') + '凭证 · ' + dlPlatformLabel(dlgDlCookieEditor.platform)" width="680px" append-to-body>
       <div style="padding:2px">
         <div style="margin-bottom:14px">
-          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">凭证别名（平台内唯一）</div>
+          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">凭证别名（全局唯一：所有项目、所有网盘共用这套凭证）</div>
           <el-input v-model="dlgDlCookieEditor.name" placeholder="如：主账号 / 小号" />
         </div>
         <div style="margin-bottom:14px">
@@ -1034,10 +1070,108 @@
               <template #default="{ row }">{{ row.size ? fmtBytes(row.size) : '—' }}</template>
             </el-table-column>
             <el-table-column prop="downloaded_at" label="下载时间" width="160" />
+            <el-table-column label="操作" width="80" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="dlIsVideoFile(row.file)" link type="primary" size="small" @click="openPlayer(drawerDlHistory.cloud, row)">
+                  <el-icon><VideoPlay /></el-icon>&nbsp;观看
+                </el-button>
+              </template>
+            </el-table-column>
           </el-table>
         </el-tab-pane>
       </el-tabs>
     </el-drawer>
+
+    <!-- ============ 视频观看播放器（页面内全屏 + 右侧播放列表） ============ -->
+    <div class="player-overlay" v-if="dlgPlayer.visible">
+      <div class="player-stage-wrap">
+        <div class="player-head">
+          <span class="player-head-title" :title="dlgPlayer.current ? (dlgPlayer.current.title || dlgPlayer.current.file) : ''">
+            {{ dlgPlayer.current ? (dlgPlayer.current.title || dlgPlayer.current.file) : '视频观看' }}
+          </span>
+          <el-button size="small" text class="player-close" @click="closePlayer"><el-icon><Close /></el-icon>&nbsp;关闭（Esc）</el-button>
+        </div>
+        <div class="player-stage">
+          <video ref="playerVideo" class="player-video" playsinline
+                 @ended="playerOnEnded" @timeupdate="playerOnTime" @loadedmetadata="playerOnMeta"
+                 @play="dlgPlayer.playing = true" @pause="dlgPlayer.playing = false"
+                 @error="playerOnError"></video>
+          <div class="player-decode-mask" v-if="!dlgPlayer.ready">
+            <template v-if="dlgPlayer.transcoding">
+              <el-icon class="player-decode-icon is-loading"><Loading /></el-icon>
+              <div class="player-decode-text">视频、音频解码中…（{{ dlgPlayer.stage || '正在生成兼容代理' }}）</div>
+              <el-progress class="player-decode-bar" :percentage="dlgPlayer.progress" :stroke-width="10" />
+              <div class="player-decode-hint">该视频的编码浏览器不能直接播放，正在后台转换为兼容格式，完成后自动开始播放</div>
+            </template>
+            <template v-else-if="dlgPlayer.error">
+              <el-icon class="player-decode-icon" style="color:var(--danger,#e05a5a)"><WarningFilled /></el-icon>
+              <div class="player-decode-text">{{ dlgPlayer.error }}</div>
+            </template>
+            <template v-else>
+              <el-icon class="player-decode-icon is-loading"><Loading /></el-icon>
+              <div class="player-decode-text">正在解析视频信息…</div>
+            </template>
+          </div>
+          <div class="player-controls" v-if="dlgPlayer.ready">
+            <el-button link class="pl-btn" @click="playerPrev"><el-icon><ArrowLeftBold /></el-icon></el-button>
+            <el-button link class="pl-btn pl-play" @click="playerToggle">
+              <el-icon><VideoPause v-if="dlgPlayer.playing" /><VideoPlay v-else /></el-icon>
+            </el-button>
+            <el-button link class="pl-btn" @click="playerNextManual"><el-icon><ArrowRightBold /></el-icon></el-button>
+            <span class="pl-time">{{ fmtDur(dlgPlayer.curTime) }} / {{ fmtDur(dlgPlayer.duration) }}</span>
+            <input type="range" class="pl-seek" min="0" :max="dlgPlayer.duration || 0" step="0.1"
+                   :value="dlgPlayer.curTime" @input="playerSeek($event)" />
+            <el-icon class="pl-vol-icon"><Microphone /></el-icon>
+            <input type="range" class="pl-vol" min="0" max="1" step="0.05" :value="dlgPlayer.volume" @input="playerVol($event)" />
+          </div>
+        </div>
+      </div>
+      <div class="player-side">
+        <div class="player-side-head">
+          <span class="player-side-title">播放列表（{{ dlgPlayer.list.length }}）</span>
+          <div class="player-side-tools">
+            <el-radio-group :model-value="dlgPlayer.sort" size="small" @update:model-value="v => playerSetSort(v)">
+              <el-radio-button value="name">名称</el-radio-button>
+              <el-radio-button value="time">时间</el-radio-button>
+              <el-radio-button value="custom">自定义</el-radio-button>
+            </el-radio-group>
+            <el-tooltip placement="top" effect="dark">
+              <template #content>
+                列表播放：当前视频播完后停止<br />
+                列表循环播放：播完最后一条后从第一条继续循环<br />
+                单视频循环播放：当前视频结束后重新播放
+              </template>
+              <el-select :model-value="dlgPlayer.playMode" size="small" style="width:132px"
+                         @update:model-value="v => playerSetPlayMode(v)" class="player-mode-select">
+                <el-option value="list" label="列表播放">
+                  <div class="pl-mode-opt"><span class="pl-mode-name">列表播放</span><span class="pl-mode-desc">播完当前列表即停止</span></div>
+                </el-option>
+                <el-option value="loop_list" label="列表循环播放">
+                  <div class="pl-mode-opt"><span class="pl-mode-name">列表循环播放</span><span class="pl-mode-desc">播完最后一条后从头继续</span></div>
+                </el-option>
+                <el-option value="loop_one" label="单视频循环播放">
+                  <div class="pl-mode-opt"><span class="pl-mode-name">单视频循环播放</span><span class="pl-mode-desc">当前视频结束后重新播放</span></div>
+                </el-option>
+              </el-select>
+            </el-tooltip>
+          </div>
+        </div>
+        <div class="player-side-hint">拖拽列表项可自定义排序（自动保存，下次打开保持）；当前排序：{{ playerSortLabel() }}</div>
+        <div class="player-playlist">
+          <div v-for="(it, idx) in dlgPlayer.list" :key="it._key"
+               class="pl-item" :class="{ active: dlgPlayer.current && dlgPlayer.current._key === it._key, dragging: dlgPlayer._dragIdx === idx }"
+               draggable="true"
+               @dragstart="playerDragStart(idx)" @dragover.prevent="dlgPlayer._overIdx = idx"
+               @dragend="dlgPlayer._dragIdx = -1; dlgPlayer._overIdx = -1"
+               @drop.prevent="playerDrop(idx)" @click="playerPlayItem(it)">
+            <el-icon class="pl-item-icon"><VideoPlay /></el-icon>
+            <span class="pl-item-name" :title="it.title || it.file">{{ it.title || it.file }}</span>
+            <span class="pl-item-sub" :title="it.file">{{ it.file }}</span>
+          </div>
+          <div v-if="!dlgPlayer.list.length" class="pl-empty">当前项目该网盘还没有视频下载记录</div>
+        </div>
+      </div>
+    </div>
   </el-container>
   </script>
 
@@ -1045,6 +1179,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261204b"></script>
+  <script src="/app.js?v=20261204c"></script>
 </body>
 </html>

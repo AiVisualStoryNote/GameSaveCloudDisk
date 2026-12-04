@@ -1,0 +1,49 @@
+{
+  "version": "1.23.0",
+  "date": "2026-12-04",
+  "title": "下载器凭证全局通用 + 列表下载 + 视频观看播放器",
+  "summary": "下载器凭证升级为全局共享库（跨项目×网盘通用，自动迁移，支持每页签独立选用）；新增列表下载模式（链接列表解析、懒加载勾选、并发量可调）；已下载记录新增视频观看播放器（不兼容编码自动后台转码并显示解码进度，右侧播放列表支持排序/拖拽/播放模式持久化）。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "下载器凭证全局通用化：新全局加密库 save_proj/data/downloader_cookies.bin，所有项目×所有网盘页签共用；首次访问自动合并旧「项目×页签」分片数据（旧文件保留可回退）；每个页签通过 settings.credential_ids 独立选用各平台凭证，未显式选用时默认使用该平台第一条；导入导出适配全局合并语义"
+    },
+    {
+      "type": "feature",
+      "desc": "列表下载：下载器卡片新增「列表下载」勾选框，勾选即解析链接中的视频列表；统一解析层支持 YouTube（播放列表/频道/搜索，yt-dlp 分页）、哔哩哔哩空间投稿（wbi 签名接口+游客指纹轮换）、抖音博主主页/搜索（douyin_sign 双签名客户端）、小红书用户主页（SSR 兜底）与其他列表地址（yt-dlp 通用兜底）；解析列表懒加载（50 条/批滚动加载）、默认全选、全选/反选一键切换、已选计数；「并发下载量」输入框 1-3（默认 1），引擎按并发量调度线程池、完成一个自动补位"
+    },
+    {
+      "type": "feature",
+      "desc": "视频观看播放器：已下载记录视频行新增「观看」按钮，页面内全屏播放器（播放/暂停/进度拖动/音量/上一个/下一个）；媒体服务自动探测编码（解析 ffmpeg -i，无需 ffprobe）——音频不兼容（AC3/DTS 等）视频流 copy+音频转 AAC、容器不兼容流复制 remux、视频不兼容（HEVC/MPEG4 等）重编码 H.264+AAC，代理按内容指纹缓存；播放器内显示「视频、音频解码中」实时进度条，完成后自动播放（转码失败冷却回退原文件）；/media/stream 支持 Range 206 断点"
+    },
+    {
+      "type": "feature",
+      "desc": "播放列表：播放器右侧固定宽度列表自动过滤当前项目×页签的视频记录；按名称（默认）/时间排序一键切换，拖拽自定义排序自动保存；播放模式下拉框三档——列表播放（播完停止，默认）/列表循环播放/单视频循环播放，每项附一句话说明；排序、自定义顺序与播放模式按项目×页签持久化（settings.player）"
+    },
+    {
+      "type": "fix",
+      "desc": "编辑凭证回填修复：列表接口本就携带 Cookie 原文，编辑对话框现直接回填完整原文并实时解析字段（此前只回填别名、原文留空）；别名唯一性在新增与编辑时均按全局平台内校验"
+    },
+    {
+      "type": "fix",
+      "desc": "凭证列表「关键字段」列改为单行显示、超出省略号（悬停可看完整掩码内容），表格更整齐"
+    }
+  ],
+  "files": [
+    "passion/app/core/downloader/store.py",
+    "passion/app/core/downloader/engine.py",
+    "passion/app/core/downloader/list_sources.py",
+    "passion/app/core/downloader/media.py",
+    "passion/app/core/downloader/douyin_sign/__init__.py",
+    "passion/app/core/downloader/douyin_sign/api.py",
+    "passion/app/core/downloader/douyin_sign/abogus.py",
+    "passion/app/core/downloader/douyin_sign/sm3.py",
+    "passion/app/core/downloader/platforms.py",
+    "passion/app/api/downloader.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "README.md",
+    ".versions/1.23.0.json"
+  ]
+}

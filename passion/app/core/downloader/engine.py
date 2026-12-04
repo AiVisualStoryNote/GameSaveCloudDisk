@@ -28,7 +28,7 @@ from ..registry import get_provider
 from . import store
 from .platforms import COOKIE_DOMAINS, PLATFORMS, detect_platform, write_netscape_cookiefile
 
-MAX_CONCURRENCY = 3          # 单任务内并发下载线程数（与参考工程默认一致）
+MAX_CONCURRENCY = 3          # 并发下载量上限（列表下载「并发下载量」输入框 1-3，默认 1）
 DOWNLOAD_CANCELLED_HINT = "下载已由用户停止"
 
 # 内容级元信息（写入 records.json）
@@ -134,8 +134,14 @@ class DownloadEngine:
         platform: str,
         skip_existing: bool,
         cloud_upload: bool,
+        items: list | None = None,
+        concurrency: int = 1,
     ) -> str:
-        """启动下载任务；校验通过返回 job_id，业务冲突抛 ProviderError / 409 由 API 层转换。"""
+        """启动下载任务；校验通过返回 job_id，业务冲突抛 ProviderError / 409 由 API 层转换。
+
+        items：列表下载勾选模式直接传入待下载项 [{url, title}]（跳过列表解析）；
+        concurrency：并发下载量（1-3，默认 1 = 逐个下载）。
+        """
         data = project_store.load(project)
         sync_path = data.get("sync_path")
         if not sync_path:
@@ -157,6 +163,24 @@ class DownloadEngine:
         if (project, cloud) in self.jobs and self.jobs[(project, cloud)]["status"] == "running":
             raise ProviderError("当前页签已有下载任务进行中", "API_ERROR")
 
+        # 列表勾选模式：条目必须为合法 URL
+        list_items = []
+        for it in (items or []):
+            if not isinstance(it, dict):
+                continue
+            item_url = str(it.get("url") or "").strip()
+            if item_url.startswith(("http://", "https://")):
+                list_items.append({
+                    "url": item_url,
+                    "title": str(it.get("title") or "").strip()[:180],
+                })
+        if items is not None and not list_items:
+            raise ProviderError("列表中没有可下载的勾选项", "API_ERROR")
+        try:
+            concurrency = max(1, min(3, int(concurrency)))
+        except (TypeError, ValueError):
+            concurrency = 1
+
         # 平台解析：general=强制通用（匿名）；四平台=用户显式选择；auto=按 URL 识别
         if platform == "general":
             resolved_platform = ""
@@ -174,6 +198,8 @@ class DownloadEngine:
             "sub_dir": sub_dir,
             "skip_existing": bool(skip_existing),
             "cloud_upload": bool(cloud_upload),
+            "list_items": list_items or None,
+            "concurrency": concurrency,
             "status": "running",
             "phase": "preparing",       # preparing / downloading / uploading
             "message": "正在准备下载…",
@@ -305,7 +331,12 @@ class DownloadEngine:
             elif job.get("platform"):
                 self._log(job, "该平台未配置凭证，将以匿名方式下载（受限时请在下载器凭证中配置）")
 
-            urls = self._resolve_urls(job, cookiefile)
+            if job.get("list_items"):
+                # 列表勾选模式：前端已解析好标题与单视频链接，直接下载
+                urls = [(i["title"] or "未命名视频", i["url"]) for i in job["list_items"]]
+                self._log(job, f"列表勾选模式：共 {len(urls)} 个视频，并发量 {job.get('concurrency', 1)}")
+            else:
+                urls = self._resolve_urls(job, cookiefile)
             job["phase"] = "downloading"
             job["message"] = "正在下载…" if len(urls) > 1 else "正在解析视频信息…"
             self._set_items(job, urls)
@@ -314,7 +345,10 @@ class DownloadEngine:
                 job["items"][0]["title"] = "正在解析视频…"
 
             cancel_event = threading.Event()
-            executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENCY, thread_name_prefix="gscd-dl")
+            executor = ThreadPoolExecutor(
+                max_workers=max(1, min(3, int(job.get("concurrency") or 1))),
+                thread_name_prefix="gscd-dl",
+            )
             futures = {}
             try:
                 for item in job["items"]:

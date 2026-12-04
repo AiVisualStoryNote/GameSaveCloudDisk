@@ -209,7 +209,10 @@ const AppRoot = {
           quark: { skip_existing: false, cloud_upload: false, sub_dir: null },
           xunlei: { skip_existing: false, cloud_upload: false, sub_dir: null },
         },
+        listMode: { baidu: false, quark: false, xunlei: false },   // 列表下载勾选框
+        concurrency: { baidu: 1, quark: 1, xunlei: 1 },            // 并发下载量（1-3，默认 1）
       },
+      dlLists: { baidu: null, quark: null, xunlei: null },         // 每页签的列表下载解析状态
       dlTasks: {},                  // "project::cloud" -> 下载任务概要（轮询维护）
       dlStarting: { baidu: false, quark: false, xunlei: false },
       dlgDlTask: { visible: false, cloud: null, task: null, _timer: null },
@@ -217,6 +220,14 @@ const AppRoot = {
       dlgDlCookieEditor: { visible: false, cloud: null, platform: 'bilibili', editing: null, name: '', cookie_text: '', saving: false },
       drawerDlHistory: { visible: false, cloud: null, tab: 'url', history: [], records: [], urlSelection: [], uploading: false },
       dlgDlDir: { visible: false, loading: false, dirs: [], selected: null, syncPath: '', newName: '', creating: false },
+      dlgPlayer: {
+        visible: false, cloud: null,
+        list: [], current: null,
+        sort: 'name', order: [], playMode: 'list',
+        ready: false, transcoding: false, progress: 0, stage: '', error: '',
+        playing: false, curTime: 0, duration: 0, volume: 0.8,
+        _timer: null, _dragIdx: -1, _overIdx: -1,
+      },
     };
   },
   computed: {
@@ -487,8 +498,13 @@ const AppRoot = {
       const p = this.dlPlatforms.find((x) => x.id === id);
       return p ? p.label : '';
     },
-    /* 输入链接时：auto 模式下实时联动识别结果展示 */
-    onDlInput(cloud) { /* 自动识别为展示层逻辑，platformSel 保持 auto，提交时后端兜底 */ },
+    /* 输入链接时：auto 模式下实时联动识别结果展示；列表模式已解析的列表标记失效 */
+    onDlInput(cloud) {
+      const L = this.dlLists[cloud];
+      if (this.dl.listMode[cloud] && L && (L.items || []).length) {
+        this.dlLists[cloud] = this.freshDlList(cloud, { stale: true });
+      }
+    },
     onPlatformChange(cloud) { /* 用户显式选择后以用户为准 */ },
     dlDetectHint(cloud) {
       const url = (this.dl.urlDraft[cloud] || '').trim();
@@ -593,6 +609,22 @@ const AppRoot = {
         ElMessage.warning('已开启「下载到网盘」：请先在「备份目标目录」中选择网盘文件夹');
         return;
       }
+      // 列表下载模式：校验解析结果与勾选项
+      const listMode = !!this.dl.listMode[cloud];
+      let items = null;
+      let concurrency = 1;
+      if (listMode) {
+        const L = this.dlLists[cloud];
+        if (!L || !(L.items || []).length || L.error) {
+          ElMessage.warning('列表尚未解析成功：请粘贴链接后点击「重新解析」');
+          return;
+        }
+        if (L.stale) { ElMessage.warning('链接已变更：请先点击「重新解析」更新列表'); return; }
+        items = L.items.filter((it) => L.checked[it.url] !== false)
+          .map((it) => ({ url: it.url, title: it.title }));
+        if (!items.length) { ElMessage.warning('当前为反选模式：请至少勾选一个要下载的条目'); return; }
+        concurrency = Math.max(1, Math.min(3, parseInt(this.dl.concurrency[cloud], 10) || 1));
+      }
       const platformSel = this.dl.platformSel[cloud];
       const platformText = platformSel === 'auto'
         ? (this.detectDlPlatform(url) ? this.dlPlatformLabel(this.detectDlPlatform(url)) : '通用（自动识别）')
@@ -600,6 +632,7 @@ const AppRoot = {
       const tip = [
         `下载链接：${url}`,
         `识别平台：${platformText}`,
+        ...(listMode ? [`列表条目：已勾选 ${items.length} / ${this.dlLists[cloud].items.length} 条`, `并发下载量：${concurrency}`] : []),
         `保存位置：${detail.sync_path}\\${settings.sub_dir}`,
         toCloud ? '下载到网盘：开启（每个文件下载完成后自动上传到网盘备份目标目录）' : '下载到网盘：关闭（仅下载到本地）',
         settings.skip_existing ? '同名文件：跳过已有文件' : '同名文件：覆盖重下',
@@ -611,6 +644,8 @@ const AppRoot = {
       try {
         await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/start`, {
           url, platform: platformSel, skip_existing: !!settings.skip_existing, cloud_upload: toCloud,
+          items: listMode ? items : undefined,
+          concurrency: listMode ? concurrency : undefined,
         });
         ElMessage.info('下载任务已开始');
         this.openDlTaskDlg(cloud);
@@ -723,10 +758,10 @@ const AppRoot = {
       };
     },
     dlCmEdit(row) {
-      // 列表输出为掩码；编辑时回填原文需走后端完整记录（此处直接以整段粘贴重新保存）
+      // 列表返回含 Cookie 原文（cookie_text）：直接回填原文，编辑器实时解析字段
       this.dlgDlCookieEditor = {
         visible: true, cloud: this.dlgDlCookieMgr.cloud, platform: row.platform,
-        editing: row.id, name: row.name, cookie_text: '', saving: false,
+        editing: row.id, name: row.name, cookie_text: row.cookie_text || '', saving: false,
       };
     },
     async dlCmDelete(row) {
@@ -823,6 +858,350 @@ const AppRoot = {
         ElMessage.success('下载记录 JSON 已上传到网盘备份目标目录 / 下载子目录');
       } catch (e) { ElMessage.error(e.message); }
       finally { this.drawerDlHistory.uploading = false; }
+    },
+
+    /* ---------- 列表下载（解析 / 勾选 / 懒加载） ---------- */
+    dlIsVideoFile(file) {
+      return /\.(mp4|mkv|webm|flv|avi|mov|m4v|ts|3gp|wmv|mpg|mpeg|m2ts)$/i.test(file || '');
+    },
+    dlCookiePreview(row) {
+      const f = row.fields_masked || {};
+      return Object.keys(f).map((k) => k + '=' + f[k]).join('  ');
+    },
+    freshDlList(cloud, extra) {
+      return Object.assign({
+        loading: false, loadingMore: false, error: '', stale: false,
+        kind: '', title: '', context: null, hasMore: false,
+        items: [], checked: {}, bulk: 'all', rendered: 50,
+      }, extra || {});
+    },
+    dlList(cloud) {
+      if (!this.dlLists[cloud]) this.dlLists[cloud] = this.freshDlList(cloud);
+      return this.dlLists[cloud];
+    },
+    async onListModeChange(cloud, v) {
+      if (!v) { this.dlLists[cloud] = null; return; }
+      const url = (this.dl.urlDraft[cloud] || '').trim();
+      if (!url) { ElMessage.info('请先粘贴列表链接（如 B 站空间 / YouTube 播放列表 / 抖音博主主页）'); return; }
+      await this.parseDlList(cloud);
+    },
+    async parseDlList(cloud) {
+      const url = (this.dl.urlDraft[cloud] || '').trim();
+      if (!url) { ElMessage.warning('请先粘贴视频列表链接'); return; }
+      this.dlLists[cloud] = this.freshDlList(cloud, { loading: true });
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/parse_list`, {
+          url, platform: this.dl.platformSel[cloud],
+        });
+        const r = j.result || {};
+        const L = this.freshDlList(cloud);
+        L.kind = r.kind || ''; L.title = r.title || ''; L.context = r.context || null;
+        L.hasMore = !!r.has_more; L.items = r.videos || [];
+        L.items.forEach((it) => { L.checked[it.url] = true; });   // 默认全选
+        L.bulk = 'all';
+        if (!L.items.length) L.error = '未解析到任何视频条目';
+        this.dlLists[cloud] = L;
+        if (L.items.length) ElMessage.success(`列表解析成功：共 ${L.items.length} 条` + (L.hasMore ? '（可下滑加载更多）' : ''));
+      } catch (e) {
+        const L = this.freshDlList(cloud);
+        L.error = e.message;
+        this.dlLists[cloud] = L;
+        ElMessage.error(e.message);
+      }
+    },
+    async parseDlListMore(cloud) {
+      const L = this.dlLists[cloud];
+      if (!L || !L.hasMore || L.loadingMore) return;
+      L.loadingMore = true;
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/parse_list_more`, {
+          kind: L.kind, context: L.context,
+        });
+        const r = j.result || {};
+        for (const it of (r.videos || [])) {
+          if (!L.items.find((x) => x.url === it.url)) {
+            L.checked[it.url] = L.bulk !== 'none';   // 新加载条目跟随当前批量勾选状态
+            L.items.push(it);
+          }
+        }
+        L.hasMore = !!r.has_more;
+        L.context = r.context || L.context;
+        if (r.title) L.title = r.title;
+      } catch (e) {
+        L.hasMore = false;
+        ElMessage.warning('加载更多失败：' + e.message);
+      } finally { L.loadingMore = false; }
+    },
+    onDlListScroll(cloud, e) {
+      const el = e.target;
+      const L = this.dlLists[cloud];
+      if (!L) return;
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 40) {
+        if (L.rendered < L.items.length) L.rendered = Math.min(L.items.length, L.rendered + 50);
+        else if (L.hasMore) this.parseDlListMore(cloud);
+      }
+    },
+    dlListToggle(cloud, url, v) {
+      this.dlList(cloud).checked[url] = v;
+    },
+    dlListAll(cloud) {
+      const L = this.dlList(cloud);
+      const c = {};
+      L.items.forEach((it) => { c[it.url] = true; });
+      L.checked = c; L.bulk = 'all';
+      ElMessage.success('已全部选中');
+    },
+    dlListNone(cloud) {
+      const L = this.dlList(cloud);
+      const c = {};
+      L.items.forEach((it) => { c[it.url] = false; });
+      L.checked = c; L.bulk = 'none';
+      ElMessage.info('已全部取消：请手动勾选要下载的条目');
+    },
+    dlSelectedCount(cloud) {
+      const L = this.dlLists[cloud];
+      if (!L) return 0;
+      return L.items.filter((it) => L.checked[it.url] !== false).length;
+    },
+
+    /* ---------- 视频观看播放器（页面内全屏 + 播放列表） ---------- */
+    fmtDur(sec) {
+      sec = Math.max(0, Math.floor(Number(sec) || 0));
+      const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+      const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+      return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+    },
+    playerKeyOf(r) { return ((r && r.sub_dir) || '') + '/' + ((r && r.file) || ''); },
+    playerSortLabel() {
+      return { name: '按名称', time: '按时间', custom: '自定义拖拽' }[this.dlgPlayer.sort] || '按名称';
+    },
+    async openPlayer(cloud, record) {
+      const d = this.dlgPlayer;
+      d.visible = true; d.cloud = cloud;
+      d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
+      d.playing = false; d.curTime = 0; d.duration = 0; d._dragIdx = -1; d._overIdx = -1;
+      // 读取持久化的播放器状态（排序 / 播放模式 / 自定义顺序）
+      const st = (this.dl.settings[cloud] || {}).player || null;
+      d.sort = (st && st.sort) || 'name';
+      d.playMode = (st && st.play_mode) || 'list';
+      d.order = ((st && st.order) || []).slice();
+      d.current = Object.assign({}, record, { _key: this.playerKeyOf(record) });
+      try {
+        if (this.drawerDlHistory.cloud !== cloud || !(this.drawerDlHistory.records || []).length) {
+          const r = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/records`);
+          this.drawerDlHistory.records = r.records || [];
+          this.drawerDlHistory.cloud = cloud;
+        }
+      } catch (e) { /* 记录加载失败仍可播放当前文件 */ }
+      d.list = (this.drawerDlHistory.records || [])
+        .filter((r) => this.dlIsVideoFile(r.file))
+        .map((r) => Object.assign({}, r, { _key: this.playerKeyOf(r) }));
+      if (!d.list.find((x) => x._key === d.current._key)) d.list.unshift(d.current);
+      this.playerApplySort();
+      this.playerBindEsc(true);
+      this.playerStartCurrent();
+    },
+    playerBindEsc(on) {
+      if (on) {
+        this._playerEsc = (ev) => { if (ev.key === 'Escape' && this.dlgPlayer.visible) this.closePlayer(); };
+        window.addEventListener('keydown', this._playerEsc);
+      } else if (this._playerEsc) {
+        window.removeEventListener('keydown', this._playerEsc);
+        this._playerEsc = null;
+      }
+    },
+    playerApplySort() {
+      const d = this.dlgPlayer;
+      const list = d.list.slice();
+      if (d.sort === 'name') {
+        list.sort((a, b) => String(a.title || a.file).localeCompare(String(b.title || b.file), 'zh-Hans-CN')
+          || String(a.file).localeCompare(String(b.file)));
+      } else if (d.sort === 'time') {
+        // 时间排序：新下载的在前
+        list.sort((a, b) => String(b.downloaded_at || '').localeCompare(String(a.downloaded_at || '')));
+      } else {
+        const idx = new Map((d.order || []).map((k, i) => [k, i]));
+        list.sort((a, b) => (idx.has(a._key) ? idx.get(a._key) : 1e9) - (idx.has(b._key) ? idx.get(b._key) : 1e9));
+      }
+      d.list = list;
+    },
+    playerSetSort(mode) {
+      const d = this.dlgPlayer;
+      if (mode === 'custom' && !(d.order || []).length) {
+        d.order = d.list.map((x) => x._key);   // 首次切自定义：以当前顺序为基准
+      }
+      d.sort = mode;
+      this.playerApplySort();
+      this.playerPersist();
+    },
+    playerSetPlayMode(mode) {
+      this.dlgPlayer.playMode = mode;
+      this.playerPersist();
+    },
+    async playerPersist() {
+      const d = this.dlgPlayer;
+      try {
+        await this.saveDlSettings(d.cloud, {
+          player: { sort: d.sort, order: d.order, play_mode: d.playMode },
+        });
+      } catch (e) { /* 持久化失败不影响播放 */ }
+    },
+    playerSrcUrl(rec) {
+      const key = this.playerKeyOf(rec);
+      return '/api/projects/' + encodeURIComponent(this.selectedName)
+        + '/downloader/' + this.dlgPlayer.cloud + '/media/stream?file=' + encodeURIComponent(key);
+    },
+    async playerStartCurrent() {
+      const d = this.dlgPlayer;
+      if (!d.current) return;
+      d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
+      d.curTime = 0; d.duration = 0;
+      clearTimeout(d._timer);
+      await this.playerStatusPoll();
+    },
+    async playerStatusPoll() {
+      const d = this.dlgPlayer;
+      if (!d.visible || !d.current) return;
+      const key = this.playerKeyOf(d.current);
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/media/status?file=` + encodeURIComponent(key));
+        d.error = j.error || '';
+        if (j.ready && !j.transcoding) {
+          d.transcoding = false;
+          d.ready = true;
+          this.playerAttach();
+          return;
+        }
+        if (j.transcoding) {
+          d.transcoding = true; d.ready = false;
+          d.progress = Math.round(j.progress || 0);
+          d.stage = j.stage || '';
+        } else if (j.error && !j.ready) {
+          // 编码不兼容但转码失败/冷却中：回退直连原文件试播（可能无声，但不阻断）
+          d.transcoding = false; d.ready = true;
+          this.playerAttach();
+          return;
+        }
+      } catch (e) {
+        d.error = e.message;
+      }
+      d._timer = setTimeout(() => this.playerStatusPoll(), 800);
+    },
+    playerAttach() {
+      const video = this.$refs.playerVideo;
+      const d = this.dlgPlayer;
+      if (!video || !d.current) return;
+      const url = this.playerSrcUrl(d.current);
+      if (video.getAttribute('src') !== url) video.src = url;
+      video.volume = d.volume;
+      video.play().catch(() => {});
+    },
+    playerToggle() {
+      const video = this.$refs.playerVideo;
+      if (!video) return;
+      if (video.paused) video.play().catch(() => {}); else video.pause();
+    },
+    playerSeek(e) {
+      const video = this.$refs.playerVideo;
+      const v = parseFloat(e.target.value);
+      if (video && isFinite(v)) video.currentTime = v;
+      this.dlgPlayer.curTime = v;
+    },
+    playerVol(e) {
+      const v = parseFloat(e.target.value);
+      this.dlgPlayer.volume = v;
+      const video = this.$refs.playerVideo;
+      if (video) video.volume = v;
+    },
+    playerOnTime() {
+      const video = this.$refs.playerVideo;
+      if (!video) return;
+      this.dlgPlayer.curTime = video.currentTime || 0;
+      if (video.duration && isFinite(video.duration)) this.dlgPlayer.duration = video.duration;
+    },
+    playerOnMeta() {
+      const video = this.$refs.playerVideo;
+      if (video && video.duration && isFinite(video.duration)) this.dlgPlayer.duration = video.duration;
+    },
+    playerOnError() {
+      const d = this.dlgPlayer;
+      if (!d.ready) return;   // 解码掩码阶段的错误由 status 轮询处理
+      d.error = '视频加载失败：文件可能已被移动、损坏或编码不受支持';
+    },
+    playerOnEnded() {
+      const d = this.dlgPlayer;
+      if (d.playMode === 'loop_one') {
+        const video = this.$refs.playerVideo;
+        if (video) { video.currentTime = 0; video.play().catch(() => {}); }
+        return;
+      }
+      this.playerNext(true);
+    },
+    playerIndex() {
+      const d = this.dlgPlayer;
+      return d.list.findIndex((x) => d.current && x._key === d.current._key);
+    },
+    playerNext(auto) {
+      const d = this.dlgPlayer;
+      const i = this.playerIndex();
+      if (i < 0 || i >= d.list.length - 1) {
+        if (d.playMode === 'loop_list' && d.list.length) { this.playerPlayItem(d.list[0]); }
+        return;   // 列表播放：播完最后一条即停止
+      }
+      this.playerPlayItem(d.list[i + 1]);
+    },
+    playerNextManual() {
+      const d = this.dlgPlayer;
+      if (!d.list.length) return;
+      const i = this.playerIndex();
+      if (i < 0 || i >= d.list.length - 1) {
+        if (d.playMode === 'loop_list') { this.playerPlayItem(d.list[0]); return; }
+        ElMessage.info('已是列表最后一条');
+        return;
+      }
+      this.playerPlayItem(d.list[i + 1]);
+    },
+    playerPrev() {
+      const d = this.dlgPlayer;
+      if (!d.list.length) return;
+      const i = this.playerIndex();
+      if (i > 0) this.playerPlayItem(d.list[i - 1]);
+      else if (d.playMode === 'loop_list') this.playerPlayItem(d.list[d.list.length - 1]);
+      else ElMessage.info('已是列表第一条');
+    },
+    playerPlayItem(rec) {
+      const d = this.dlgPlayer;
+      if (d.current && d.current._key === rec._key && d.ready) {
+        const video = this.$refs.playerVideo;
+        if (video) video.play().catch(() => {});
+        return;
+      }
+      d.current = rec;
+      this.playerStartCurrent();
+    },
+    /* 播放列表拖拽排序（拖完自动保存，下次打开保持） */
+    playerDragStart(idx) { this.dlgPlayer._dragIdx = idx; },
+    playerDrop(idx) {
+      const d = this.dlgPlayer;
+      const from = d._dragIdx;
+      d._dragIdx = -1; d._overIdx = -1;
+      if (from < 0 || from === idx) return;
+      const list = d.list.slice();
+      const moved = list.splice(from, 1)[0];
+      list.splice(idx, 0, moved);
+      d.list = list;
+      d.sort = 'custom';
+      d.order = list.map((x) => x._key);
+      this.playerPersist();
+      ElMessage.success('已自定义排序并保存');
+    },
+    closePlayer() {
+      const d = this.dlgPlayer;
+      clearTimeout(d._timer);
+      this.playerBindEsc(false);
+      const video = this.$refs.playerVideo;
+      if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
+      d.visible = false;
     },
 
     /* ---------- 服务实例心跳 ---------- */
@@ -2025,7 +2404,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261204b 加载：下载器修复+FFmpeg+服务唯一识别');
+console.log('[GSCD] app.js v20261204c 加载：凭证全局化+列表下载+视频观看播放器');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

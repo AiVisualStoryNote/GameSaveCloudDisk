@@ -1,16 +1,21 @@
 # -*- coding: utf-8 -*-
-"""项目级下载器数据存取：设置 / 平台凭证（加密落盘）/ URL 历史 / 下载记录。
+"""项目级下载器数据存取：设置 / 平台凭证（全局加密落盘）/ URL 历史 / 下载记录。
 
 目录布局（随 save_proj/ 整体被 .gitignore 忽略，属用户数据）::
 
+    save_proj/data/
+        downloader_cookies.bin   # 全局下载器凭证库（Fernet 加密）：{<platform>: {cookies: [记录…]}}
     save_proj/<项目名>/下载器/<cloud>/
-        settings.json      # {sub_dir, skip_existing, cloud_upload, last_platform}
-        cookies.bin        # Fernet 加密：{<platform>: {current: <id>, cookies: [记录…]}}
+        settings.json      # {sub_dir, skip_existing, cloud_upload, last_platform,
+                           #  credential_ids: {平台: 选用凭证id}, player: 播放器状态}
         url_history.json   # [{id, url, created_at}]，上限 500
         records.json       # {version, records: [...]}，上限 500
         thumbnails/        # FFmpeg 抽帧封面（可选存在）
+        media_cache/       # 播放器音频/视频转码代理缓存（可选存在）
 
-三个网盘页签的下载器数据按 <cloud> 分片，相互完全独立。
+v1.23 起下载器凭证改为**全局通用**：所有项目 × 所有网盘页签共用一份凭证库；
+每个「项目 × 页签」通过 settings.credential_ids 记录各平台的选用指针，
+未显式选用时默认使用该平台列表中的第一条凭证。
 """
 from __future__ import annotations
 
@@ -68,10 +73,6 @@ def _settings_file(project: str, cloud: str) -> Path:
     return root_dir(project, cloud) / "settings.json"
 
 
-def _cookies_file(project: str, cloud: str) -> Path:
-    return root_dir(project, cloud) / "cookies.bin"
-
-
 def _history_file(project: str, cloud: str) -> Path:
     return root_dir(project, cloud) / "url_history.json"
 
@@ -84,6 +85,24 @@ def thumbnails_root(project: str, cloud: str) -> Path:
     d = root_dir(project, cloud) / "thumbnails"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def media_cache_root(project: str, cloud: str) -> Path:
+    """播放器音/视频转码代理缓存目录。"""
+    d = root_dir(project, cloud) / "media_cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# 视频文件扩展名（已下载记录「观看」入口与播放列表过滤用）
+VIDEO_EXTS = (
+    ".mp4", ".mkv", ".webm", ".flv", ".avi", ".mov", ".m4v",
+    ".ts", ".3gp", ".wmv", ".mpg", ".mpeg", ".m2ts",
+)
+
+
+def is_video_file(name: str) -> bool:
+    return Path(name or "").suffix.lower() in VIDEO_EXTS
 
 
 def _write_json(path: Path, data) -> None:
@@ -139,6 +158,8 @@ def _default_settings() -> dict:
         "skip_existing": False,   # 跳过已有同名文件
         "cloud_upload": False,    # 下载到网盘（每文件下载完成后自动上传）
         "last_platform": "auto",  # 上次平台选项（auto = 自动识别）
+        "credential_ids": {},     # {平台: 选用凭证id}；缺失/失效 = 默认用该平台第一条
+        "player": None,           # 播放器状态 {sort, order, play_mode}；None = 未自定义
     }
 
 
@@ -156,7 +177,8 @@ def save_settings(project: str, cloud: str, patch: dict) -> dict:
     """合并保存设置；sub_dir 传 None 表示清空，传字符串则校验合法性。"""
     with _lock(project, cloud):
         cur = load_settings(project, cloud)
-        for k in ("sub_dir", "skip_existing", "cloud_upload", "last_platform"):
+        for k in ("sub_dir", "skip_existing", "cloud_upload", "last_platform",
+                  "credential_ids", "player"):
             if k not in patch:
                 continue
             v = patch[k]
@@ -164,13 +186,98 @@ def save_settings(project: str, cloud: str, patch: dict) -> dict:
                 cur[k] = validate_sub_dir(v) if v else None
             elif k in ("skip_existing", "cloud_upload"):
                 cur[k] = bool(v)
+            elif k == "credential_ids":
+                cur[k] = {
+                    str(p): str(cid) for p, cid in (v or {}).items()
+                    if p in PLATFORMS and cid
+                }
+            elif k == "player":
+                if isinstance(v, dict):
+                    sort = str(v.get("sort") or "name")
+                    if sort not in ("name", "time", "custom"):
+                        sort = "name"
+                    play_mode = str(v.get("play_mode") or "list")
+                    if play_mode not in ("list", "loop_list", "loop_one"):
+                        play_mode = "list"
+                    order = [str(x) for x in (v.get("order") or []) if x][:500]
+                    cur[k] = {"sort": sort, "order": order, "play_mode": play_mode}
+                else:
+                    cur[k] = None
             else:
                 cur[k] = str(v or "auto")
         _write_json(_settings_file(project, cloud), cur)
         return dict(cur)
 
 
-# ============ 平台凭证（Fernet 加密落盘） ============
+# ============ 平台凭证（全局共享库，Fernet 加密落盘） ============
+
+_GLOCK = threading.RLock()          # 全局凭证库锁（跨项目/页签共用）
+_GLOBAL_MIGRATED = False            # 旧分片合并只执行一次
+
+
+def global_cookies_file() -> Path:
+    return config.DATA_DIR / "downloader_cookies.bin"
+
+
+def _load_global_db_raw() -> dict:
+    data = decrypt_from_file(global_cookies_file(), default=None)
+    if not isinstance(data, dict):
+        data = {}
+    for p in PLATFORMS:
+        item = data.setdefault(p, {"cookies": []})
+        if not isinstance(item.get("cookies"), list):
+            item["cookies"] = []
+    return data
+
+
+def _save_global_db(db: dict) -> None:
+    encrypt_to_file(global_cookies_file(), db)
+
+
+def _ensure_global_migrated() -> None:
+    """首次访问全局库时，把旧的「项目 × 页签」分片凭证合并进来。
+
+    按 id 去重（同 id 保留 updated_at 较新的一条）；旧分片文件保留不删，便于回退。
+    """
+    global _GLOBAL_MIGRATED
+    if _GLOBAL_MIGRATED or global_cookies_file().is_file():
+        _GLOBAL_MIGRATED = True
+        return
+    _GLOBAL_MIGRATED = True
+    db = _load_global_db_raw()
+    merged = False
+    # 旧分片位置：save_proj/<项目>/下载器/<cloud>/cookies.bin（三层通配）
+    for shard in sorted(config.SAVE_PROJ_DIR.glob(f"*/*/*/cookies.bin")):
+        if shard.parent.name not in ("baidu", "quark", "xunlei"):
+            continue
+        old = decrypt_from_file(shard, default=None)
+        if not isinstance(old, dict):
+            continue
+        for p in PLATFORMS:
+            item = old.get(p)
+            if not isinstance(item, dict):
+                continue
+            existing = {c.get("id"): i for i, c in enumerate(db[p]["cookies"]) if c.get("id")}
+            for rec in item.get("cookies") or []:
+                if not isinstance(rec, dict) or not rec.get("id"):
+                    continue
+                idx = existing.get(rec["id"])
+                if idx is None:
+                    db[p]["cookies"].append(rec)
+                    existing[rec["id"]] = len(db[p]["cookies"]) - 1
+                    merged = True
+                else:
+                    cur = db[p]["cookies"][idx]
+                    if str(rec.get("updated_at", "")) > str(cur.get("updated_at", "")):
+                        db[p]["cookies"][idx] = rec
+                        merged = True
+    if merged:
+        _save_global_db(db)
+
+
+def _load_cookie_db() -> dict:
+    _ensure_global_migrated()
+    return _load_global_db_raw()
 
 
 def _cookie_view(rec: dict, mask: bool = True) -> dict:
@@ -190,59 +297,60 @@ def _cookie_view(rec: dict, mask: bool = True) -> dict:
     return out
 
 
-def _load_cookie_db(project: str, cloud: str) -> dict:
-    data = decrypt_from_file(_cookies_file(project, cloud), default=None)
-    if not isinstance(data, dict):
-        data = {}
-    for p in PLATFORMS:
-        item = data.setdefault(p, {"current": None, "cookies": []})
-        item.setdefault("current", None)
-        item.setdefault("cookies", [])
-    return data
-
-
-def _save_cookie_db(project: str, cloud: str, data: dict) -> None:
-    encrypt_to_file(_cookies_file(project, cloud), data)
+def _effective_selection(db: dict, platform: str, selected: dict) -> Optional[str]:
+    """当前上下文实际生效的凭证 id：显式选用优先，否则默认第一条。"""
+    cid = str(selected.get(platform) or "")
+    cookies = db.get(platform, {}).get("cookies") or []
+    if cid and any(c.get("id") == cid for c in cookies):
+        return cid
+    return cookies[0].get("id") if cookies else None
 
 
 def list_cookies(project: str, cloud: str) -> dict:
-    """全部四平台凭证列表（掩码）+ 各平台选用指针。"""
-    with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
-        out = {}
+    """全部四平台凭证（全局列表，掩码）+ 当前项目页签各平台的选用指针。
+
+    返回 {"cookies": {平台: {"cookies": [视图…]}}, "selected": {平台: 生效id}}。
+    """
+    selected = (load_settings(project, cloud).get("credential_ids") or {})
+    with _GLOCK:
+        db = _load_cookie_db()
+        out, sel_out = {}, {}
         for p in PLATFORMS:
-            item = db[p]
+            eff = _effective_selection(db, p, selected)
             cookies = []
-            for rec in item["cookies"]:
+            for rec in db[p]["cookies"]:
                 view = _cookie_view(rec)
-                view["is_current"] = rec.get("id") == item.get("current")
+                view["is_current"] = rec.get("id") == eff
                 cookies.append(view)
-            out[p] = {"current": item.get("current"), "cookies": cookies}
-        return out
+            out[p] = {"cookies": cookies}
+            sel_out[p] = eff
+        return {"cookies": out, "selected": sel_out}
 
 
 def get_active_cookie(project: str, cloud: str, platform: str) -> Optional[dict]:
-    """某平台选用中的凭证完整记录（含明文字段，仅供下载引擎生成 cookiefile）；无则 None。"""
+    """当前上下文实际生效的凭证完整记录（含明文字段，仅供下载引擎生成 cookiefile）；无则 None。"""
     if platform not in PLATFORMS:
         return None
-    with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
-        item = db[platform]
-        for rec in item["cookies"]:
-            if rec.get("id") and rec.get("id") == item.get("current"):
-                return rec
-        return None
+    selected = (load_settings(project, cloud).get("credential_ids") or {})
+    with _GLOCK:
+        db = _load_cookie_db()
+        eff = _effective_selection(db, platform, selected)
+        if eff:
+            for rec in db[platform]["cookies"]:
+                if rec.get("id") == eff:
+                    return rec
+    return None
 
 
-def get_cookie_full(project: str, cloud: str, cookie_id: str) -> Optional[dict]:
-    """按 id 取凭证完整记录（含明文字段，仅供登录态校验）；无则 None。"""
-    with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
+def get_cookie_full(cookie_id: str) -> Optional[dict]:
+    """按 id 取全局凭证完整记录（含明文原文与解析字段，编辑回填/登录态校验用）；无则 None。"""
+    with _GLOCK:
+        db = _load_cookie_db()
         for p in PLATFORMS:
             for rec in db[p]["cookies"]:
                 if rec.get("id") == cookie_id:
                     return rec
-        return None
+    return None
 
 
 def add_cookie(project: str, cloud: str, platform: str, name: str, cookie_text: str) -> dict:
@@ -252,10 +360,9 @@ def add_cookie(project: str, cloud: str, platform: str, name: str, cookie_text: 
     text = (cookie_text or "").strip()
     if not text:
         raise DownloaderError("请粘贴完整的 Cookie 字符串")
-    with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
-        item = db[platform]
-        if any(c.get("name") == name for c in item["cookies"]):
+    with _GLOCK:
+        db = _load_cookie_db()
+        if any(c.get("name") == name for c in db[platform]["cookies"]):
             raise DownloaderError(f"已存在同名凭证：{name}")
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         rec = {
@@ -272,16 +379,14 @@ def add_cookie(project: str, cloud: str, platform: str, name: str, cookie_text: 
         from .platforms import missing_required
 
         rec["missing_required"] = missing_required(platform, rec["fields"])
-        item["cookies"].append(rec)
-        if not item.get("current"):
-            item["current"] = rec["id"]  # 首份凭证自动选用
-        _save_cookie_db(project, cloud, db)
+        db[platform]["cookies"].append(rec)
+        _save_global_db(db)
         return _cookie_view(rec)
 
 
-def update_cookie(project: str, cloud: str, cookie_id: str, name=None, cookie_text=None) -> dict:
-    with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
+def update_cookie(cookie_id: str, name=None, cookie_text=None) -> dict:
+    with _GLOCK:
+        db = _load_cookie_db()
         rec = next((c for p in PLATFORMS for c in db[p]["cookies"] if c.get("id") == cookie_id), None)
         if rec is None:
             raise DownloaderError("凭证不存在", status=404, code="NOT_FOUND")
@@ -300,40 +405,40 @@ def update_cookie(project: str, cloud: str, cookie_id: str, name=None, cookie_te
             rec["uname"] = ""
             rec["last_validate"] = ""
         rec["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        _save_cookie_db(project, cloud, db)
+        _save_global_db(db)
         return _cookie_view(rec)
 
 
-def delete_cookie(project: str, cloud: str, cookie_id: str) -> None:
-    with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
+def delete_cookie(cookie_id: str) -> None:
+    with _GLOCK:
+        db = _load_cookie_db()
         for p in PLATFORMS:
             before = len(db[p]["cookies"])
             db[p]["cookies"] = [c for c in db[p]["cookies"] if c.get("id") != cookie_id]
             if len(db[p]["cookies"]) != before:
-                if db[p].get("current") == cookie_id:
-                    db[p]["current"] = None
-                _save_cookie_db(project, cloud, db)
+                _save_global_db(db)
                 return
         raise DownloaderError("凭证不存在", status=404, code="NOT_FOUND")
 
 
 def select_cookie(project: str, cloud: str, cookie_id: str) -> str:
-    """平台内选用凭证，返回所属平台。"""
-    with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
+    """为当前「项目 × 页签」选用某平台凭证，返回所属平台。"""
+    with _GLOCK:
+        db = _load_cookie_db()
         for p in PLATFORMS:
             if any(c.get("id") == cookie_id for c in db[p]["cookies"]):
-                db[p]["current"] = cookie_id
-                _save_cookie_db(project, cloud, db)
+                save_settings(project, cloud, {"credential_ids": {
+                    **(load_settings(project, cloud).get("credential_ids") or {}),
+                    p: cookie_id,
+                }})
                 return p
         raise DownloaderError("凭证不存在", status=404, code="NOT_FOUND")
 
 
-def set_cookie_validate_result(project: str, cloud: str, cookie_id: str, ok: bool, uname: str) -> None:
+def set_cookie_validate_result(cookie_id: str, ok: bool, uname: str) -> None:
     """回写登录态检测结果（uname / 检测时间；失败时清空 uname）。"""
-    with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
+    with _GLOCK:
+        db = _load_cookie_db()
         for p in PLATFORMS:
             for c in db[p]["cookies"]:
                 if c.get("id") == cookie_id:
@@ -341,7 +446,7 @@ def set_cookie_validate_result(project: str, cloud: str, cookie_id: str, ok: boo
                     c["last_validate"] = time.strftime("%Y-%m-%d %H:%M:%S") + (
                         "（通过）" if ok else "（未通过）"
                     )
-                    _save_cookie_db(project, cloud, db)
+                    _save_global_db(db)
                     return
 
 
@@ -408,9 +513,9 @@ def save_record(project: str, cloud: str, record: dict) -> None:
 
 
 def export_payload(project: str, cloud: str) -> dict:
-    """导出明文载荷（导入导出用）：凭证解密后与 settings/历史/记录一并输出。"""
+    """导出明文载荷（导入导出用）：全局凭证解密后与 settings/历史/记录一并输出。"""
     with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
+        db = _load_cookie_db()
         return {
             "cookies": db,
             "settings": load_settings(project, cloud),
@@ -420,35 +525,38 @@ def export_payload(project: str, cloud: str) -> dict:
 
 
 def import_payload(project: str, cloud: str, payload: dict) -> None:
-    """导入（合并规则）：凭证同名覆盖 / 异名追加、现有记录与选用指针不动；
+    """导入（合并规则）：凭证按 id 去重 / 同名覆盖合并进全局库、现有选用指针不动；
     settings 覆盖；URL 历史与下载记录按 URL / 文件名去重合并。"""
     if not isinstance(payload, dict):
         return
     with _lock(project, cloud):
-        db = _load_cookie_db(project, cloud)
         incoming = payload.get("cookies")
         if isinstance(incoming, dict):
-            for p in PLATFORMS:
-                src = incoming.get(p) or {}
-                cur = db.setdefault(p, {"current": None, "cookies": []})
-                existing_by_name = {c.get("name"): c for c in cur["cookies"] if c.get("name")}
-                for rec in src.get("cookies") or []:
-                    if not isinstance(rec, dict) or not rec.get("name"):
-                        continue
-                    rec.setdefault("id", "dc_" + uuid.uuid4().hex[:16])
-                    old = existing_by_name.get(rec["name"])
-                    if old is not None:
-                        rec["id"] = old["id"]  # 同名覆盖：保留现有 id，选用指针不受影响
-                        cur["cookies"][cur["cookies"].index(old)] = rec
-                    else:
-                        cur["cookies"].append(rec)
-                        existing_by_name[rec["name"]] = rec
-                if src.get("current") and not cur.get("current"):
-                    cur["current"] = next(
-                        (c["id"] for c in cur["cookies"] if c.get("id") == src.get("current")),
-                        None,
-                    )
-        _save_cookie_db(project, cloud, db)
+            with _GLOCK:
+                db = _load_cookie_db()
+                for p in PLATFORMS:
+                    src = incoming.get(p) or {}
+                    existing_by_name = {
+                        c.get("name"): i for i, c in enumerate(db[p]["cookies"]) if c.get("name")
+                    }
+                    existing_by_id = {c.get("id"): i for i, c in enumerate(db[p]["cookies"]) if c.get("id")}
+                    for rec in src.get("cookies") or []:
+                        if not isinstance(rec, dict) or not rec.get("name"):
+                            continue
+                        idx = existing_by_id.get(rec.get("id"))
+                        if idx is not None:
+                            rec["id"] = db[p]["cookies"][idx]["id"]  # 同 id 覆盖
+                            db[p]["cookies"][idx] = rec
+                            continue
+                        old = existing_by_name.get(rec["name"])
+                        if old is not None:
+                            rec["id"] = db[p]["cookies"][old]["id"]  # 同名覆盖：保留现有 id，选用指针不受影响
+                            db[p]["cookies"][old] = rec
+                        else:
+                            rec.setdefault("id", "dc_" + uuid.uuid4().hex[:16])
+                            db[p]["cookies"].append(rec)
+                            existing_by_name[rec["name"]] = len(db[p]["cookies"]) - 1
+                _save_global_db(db)
         if isinstance(payload.get("settings"), dict):
             save_settings(project, cloud, payload["settings"])
         hist = payload.get("history")

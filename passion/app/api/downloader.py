@@ -1,15 +1,18 @@
 """下载器 API：设置 / 平台凭证 / 下载子目录 / 下载任务 / URL 历史 / 下载记录。"""
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from .. import config
 from ..core import project_store
 from ..core.downloader import store as dl_store
+from ..core.downloader import list_sources
 from ..core.downloader.engine import downloader as dl_engine
 from ..core.downloader.engine import ffmpeg_path
-from ..core.downloader.platforms import FIELD_DEFINITIONS, PLATFORMS, PLATFORM_LABELS, detect_platform, validate_cookies
+from ..core.downloader.list_sources import ListSourceError
+from ..core.downloader.media import MediaError, media_status, resolve_media_file, stream_file_response, _resolve_stream_path
+from ..core.downloader.platforms import FIELD_DEFINITIONS, PLATFORMS, PLATFORM_LABELS, detect_platform, validate_cookies, write_netscape_cookiefile
 from ..core.downloader.store import DownloaderError
 from ..core.project_store import ProjectError
 from ..providers.base import ProviderError
@@ -18,7 +21,7 @@ router = APIRouter(prefix="/projects/{name}/downloader/{cloud}", tags=["download
 
 
 def _err(e: Exception):
-    status = getattr(e, "status", None) or getattr(e, "status", 400)
+    status = getattr(e, "status", None) or 400
     code = getattr(e, "code", "DOWNLOADER_ERROR")
     raise HTTPException(status_code=status, detail={"code": code, "message": getattr(e, "message", str(e))})
 
@@ -54,11 +57,11 @@ def platforms_meta(name: str, cloud: str):
 def get_settings(name: str, cloud: str):
     _require(name, cloud)
     settings = dl_store.load_settings(name, cloud)
-    cookies = dl_store.list_cookies(name, cloud)
+    data = dl_store.list_cookies(name, cloud)
     return {
         "settings": settings,
         "credential_summary": {
-            p: {"current": cookies[p]["current"], "count": len(cookies[p]["cookies"])}
+            p: {"current": data["selected"].get(p), "count": len(data["cookies"][p]["cookies"])}
             for p in PLATFORMS
         },
         "ffmpeg_available": bool(ffmpeg_path()),
@@ -80,7 +83,8 @@ def put_settings(name: str, cloud: str, body: dict):
 @router.get("/cookies")
 def get_cookies(name: str, cloud: str):
     _require(name, cloud)
-    return {"cookies": dl_store.list_cookies(name, cloud)}
+    data = dl_store.list_cookies(name, cloud)
+    return {"cookies": data["cookies"], "selected": data["selected"]}
 
 
 @router.post("/cookies")
@@ -88,7 +92,7 @@ def post_cookie(name: str, cloud: str, body: dict):
     _require(name, cloud)
     try:
         rec = dl_store.add_cookie(name, cloud, body.get("platform", ""), body.get("name", ""), body.get("cookie_text", ""))
-        return {"ok": True, "record": rec, "current": dl_store.list_cookies(name, cloud)}
+        return {"ok": True, "record": rec}
     except DownloaderError as e:
         _err(e)
 
@@ -98,7 +102,7 @@ def put_cookie(name: str, cloud: str, cookie_id: str, body: dict):
     _require(name, cloud)
     try:
         rec = dl_store.update_cookie(
-            name, cloud, cookie_id,
+            cookie_id,
             name=body.get("name"), cookie_text=body.get("cookie_text"),
         )
         return {"ok": True, "record": rec}
@@ -110,10 +114,27 @@ def put_cookie(name: str, cloud: str, cookie_id: str, body: dict):
 def delete_cookie(name: str, cloud: str, cookie_id: str):
     _require(name, cloud)
     try:
-        dl_store.delete_cookie(name, cloud, cookie_id)
+        dl_store.delete_cookie(cookie_id)
         return {"ok": True}
     except DownloaderError as e:
         _err(e)
+
+
+@router.get("/cookies/{cookie_id}/full")
+def get_cookie_full(name: str, cloud: str, cookie_id: str):
+    """编辑凭证用：返回完整记录（Cookie 原文 + 明文解析字段）。"""
+    _require(name, cloud)
+    rec = dl_store.get_cookie_full(cookie_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "凭证不存在"})
+    return {"record": {
+        "id": rec.get("id", ""),
+        "platform": rec.get("platform", ""),
+        "name": rec.get("name", ""),
+        "cookie_text": rec.get("cookie_text", ""),
+        "fields": dict(rec.get("fields") or {}),
+        "missing_required": rec.get("missing_required", []),
+    }}
 
 
 @router.post("/cookies/{cookie_id}/select")
@@ -130,14 +151,12 @@ def select_cookie(name: str, cloud: str, cookie_id: str):
 def check_cookie(name: str, cloud: str, cookie_id: str):
     """平台 Cookie 登录态检测（B站/抖音实测，其余返回中性提示）。"""
     _require(name, cloud)
-    full = dl_store.get_cookie_full(name, cloud, cookie_id)
+    full = dl_store.get_cookie_full(cookie_id)
     if full is None:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "凭证不存在"})
     result = validate_cookies(full["platform"], full.get("fields") or {})
     ok = result.get("ok")
-    dl_store.set_cookie_validate_result(
-        name, cloud, cookie_id, ok is True, str(result.get("uname") or "")
-    )
+    dl_store.set_cookie_validate_result(cookie_id, ok is True, str(result.get("uname") or ""))
     return {"ok": ok, "uname": result.get("uname", ""), "message": result.get("message", "")}
 
 
@@ -201,11 +220,16 @@ def start_download(name: str, cloud: str, body: dict):
     if not url or parsed is None or parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "请输入有效的 HTTP/HTTPS 视频链接"})
     try:
+        items = body.get("items")
+        if items is not None and not isinstance(items, list):
+            items = None
         job_id = dl_engine.start(
             name, cloud, url,
             platform=str(body.get("platform") or "auto"),
             skip_existing=bool(body.get("skip_existing")),
             cloud_upload=bool(body.get("cloud_upload")),
+            items=items,
+            concurrency=body.get("concurrency", 1),
         )
         dl_store.append_history(name, cloud, url)
         return {"job_id": job_id}
@@ -213,6 +237,113 @@ def start_download(name: str, cloud: str, body: dict):
         _err(e)
     except ProjectError as e:
         _err(e)
+
+
+# ============ 列表下载（列表解析预览 / 翻页） ============
+
+
+def _list_credentials(name: str, cloud: str, platform: str | None):
+    """取当前上下文某平台选中凭证的字段 dict 与（YouTube 用）Netscape cookiefile。"""
+    if platform not in PLATFORMS:
+        return None, None
+    rec = dl_store.get_active_cookie(name, cloud, platform)
+    if not rec or not rec.get("fields"):
+        return None, None
+    fields = dict(rec.get("fields") or {})
+    cookiefile = None
+    if platform == "youtube":
+        import os
+        import tempfile
+
+        fd, tmp_path = tempfile.mkstemp(prefix="gscd-list-", suffix=".txt")
+        os.close(fd)
+        cookiefile = tmp_path
+        try:
+            write_netscape_cookiefile(Path(tmp_path), fields, ".youtube.com")
+        except OSError:
+            cookiefile = None
+    return fields, cookiefile
+
+
+@router.post("/parse_list")
+def parse_list(name: str, cloud: str, body: dict):
+    """解析列表地址首页（列表下载模式）。"""
+    _require(name, cloud)
+    url = (body.get("url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "请输入有效的视频列表链接"})
+    platform = str(body.get("platform") or "auto")
+    if platform not in PLATFORMS:
+        platform = detect_platform(url) or ""
+    cookiefile = None
+    try:
+        fields, cookiefile = _list_credentials(name, cloud, platform)
+        kind = list_sources.detect_list_kind(url) or {"kind": "flat", "url": url}
+        result = list_sources.preview(kind, cookies=fields, cookiefile=cookiefile)
+        return {"result": result}
+    except ListSourceError as e:
+        raise HTTPException(status_code=400, detail={"code": "LIST_SOURCE_ERROR", "message": str(e)})
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail={"code": "LIST_SOURCE_ERROR", "message": str(e)[:300]})
+    finally:
+        if cookiefile:
+            try:
+                Path(cookiefile).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@router.post("/parse_list_more")
+def parse_list_more(name: str, cloud: str, body: dict):
+    """列表翻页（滚动加载更多）。"""
+    _require(name, cloud)
+    kind = str(body.get("kind") or "")
+    context = body.get("context")
+    if not kind or not isinstance(context, dict):
+        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "缺少列表翻页上下文"})
+    url = str(context.get("url") or "")
+    platform = detect_platform(url) or ""
+    cookiefile = None
+    try:
+        fields, cookiefile = _list_credentials(name, cloud, platform)
+        result = list_sources.more(kind, context, cookies=fields, cookiefile=cookiefile)
+        return {"result": result}
+    except ListSourceError as e:
+        raise HTTPException(status_code=400, detail={"code": "LIST_SOURCE_ERROR", "message": str(e)})
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail={"code": "LIST_SOURCE_ERROR", "message": str(e)[:300]})
+    finally:
+        if cookiefile:
+            try:
+                Path(cookiefile).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+# ============ 视频播放（观看：兼容探测 / 转码进度 / Range 流式） ============
+
+
+@router.get("/media/status")
+def media_status_api(name: str, cloud: str, file: str):
+    """编码检测 + 转码代理进度（播放器"视频、音频解码中"进度条轮询用）。"""
+    _require(name, cloud)
+    try:
+        source = resolve_media_file(name, cloud, file)
+        return media_status(name, cloud, source)
+    except MediaError as e:
+        raise HTTPException(status_code=e.status, detail={"code": "MEDIA_ERROR", "message": e.message})
+
+
+@router.get("/media/stream")
+def media_stream_api(name: str, cloud: str, file: str, request: Request):
+    """视频流（Range 断点支持）；音频/视频编码浏览器不兼容时自动转码代理。"""
+    _require(name, cloud)
+    try:
+        source = resolve_media_file(name, cloud, file)
+        served = _resolve_stream_path(name, cloud, source)
+        return stream_file_response(served, request.headers.get("range"))
+    except MediaError as e:
+        raise HTTPException(status_code=e.status, detail={"code": "MEDIA_ERROR", "message": e.message})
 
 
 @router.get("/task")

@@ -591,5 +591,57 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dl-dir-sync-path { font-size: 12px; color: var(--text-dim); margin-bottom: 10px; }
 .dl-dir-sync-path b { color: var(--text); }
 
+/* ===== 列表下载（解析列表勾选面板） ===== */
+.dl-list-panel { margin-top: 8px; border: 1px solid var(--border-soft); border-radius: 8px; background: #101720; }
+.dl-list-toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
+.dl-list-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.dl-list-box { max-height: 240px; overflow-y: auto; padding: 2px 6px 8px; }
+.dl-list-item { display: flex; align-items: center; gap: 8px; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+.dl-list-item:hover { background: rgba(74, 158, 255, .08); }
+.dl-list-name { flex: 1; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-list-dur { font-size: 11px; color: var(--text-faint); font-family: Consolas, monospace; }
+.dl-list-more { text-align: center; font-size: 11px; color: var(--text-faint); padding: 6px 0 2px; }
+
+/* 凭证列表「关键字段」列：单行显示，超出省略号 */
+.dl-cookie-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* ===== 视频观看播放器（页面内全屏 + 右侧播放列表） ===== */
+.player-overlay { position: fixed; inset: 0; z-index: 2100; background: rgba(5, 8, 12, .96); display: flex; padding: 14px; gap: 12px; }
+.player-stage-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.player-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.player-head-title { flex: 1; font-size: 14px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-stage { flex: 1; position: relative; background: #000; border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.player-video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; outline: none; }
+.player-decode-mask { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: rgba(5, 8, 12, .82); z-index: 3; }
+.player-decode-icon { font-size: 34px; color: var(--primary); }
+.player-decode-text { font-size: 14px; color: var(--text); font-weight: 600; }
+.player-decode-bar { width: 320px; }
+.player-decode-hint { font-size: 12px; color: var(--text-dim); max-width: 460px; text-align: center; line-height: 1.6; }
+.player-controls { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: linear-gradient(transparent, rgba(0, 0, 0, .78)); }
+.pl-btn { color: #e8eef6 !important; font-size: 18px; }
+.pl-play { font-size: 24px; color: var(--primary) !important; }
+.pl-time { font-size: 12px; color: #cfd8e3; font-family: Consolas, monospace; white-space: nowrap; }
+.pl-seek { flex: 1; height: 4px; accent-color: var(--primary); cursor: pointer; }
+.pl-vol { width: 90px; height: 4px; accent-color: var(--primary); cursor: pointer; }
+.player-side { width: 320px; flex-shrink: 0; background: var(--panel); border: 1px solid var(--border-soft); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
+.player-side-head { padding: 10px 12px 6px; }
+.player-side-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.player-side-tools { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.player-side-hint { font-size: 11px; color: var(--text-faint); padding: 0 12px 8px; }
+.player-playlist { flex: 1; overflow-y: auto; padding: 0 8px 10px; }
+.pl-item { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+.pl-item:hover { background: rgba(74, 158, 255, .1); }
+.pl-item.active { background: rgba(74, 158, 255, .16); border-color: rgba(74, 158, 255, .45); }
+.pl-item.dragging { opacity: .5; }
+.pl-item-icon { color: var(--text-faint); flex-shrink: 0; }
+.pl-item.active .pl-item-icon { color: var(--primary); }
+.pl-item-name { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-item.active .pl-item-name { color: var(--primary); font-weight: 600; }
+.pl-item-sub { width: 118px; flex-shrink: 0; text-align: right; font-size: 10.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, monospace; }
+.pl-empty { text-align: center; color: var(--text-faint); font-size: 12px; padding: 24px 10px; }
+.pl-mode-opt { display: flex; flex-direction: column; line-height: 1.35; padding: 2px 0; }
+.pl-mode-name { font-size: 13px; color: var(--text); }
+.pl-mode-desc { font-size: 11px; color: var(--text-dim); }
+
 /* 下载中锁定态：任务对话框遮罩加深，强化"不可后台"的模态语义 */
 .dl-task-dialog + .el-overlay { }
