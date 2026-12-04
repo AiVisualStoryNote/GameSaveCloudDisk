@@ -725,3 +725,34 @@ History 条目（实测结构）：
 
 `POST /start` 的 `items` 勾选模式在 v1.26.0 起对「单条勾选」也强制使用已解析标题命名文件（不再显示「正在解析视频…」占位标题），避免剧集站单视频的裸 m3u8 直链被 yt-dlp 命名为 `index`；普通单视频（不带 `items`）仍由解析器回填真实标题。
 
+### 8.6 `POST /records/delete` — 删除勾选的已下载记录（v1.27.0 新增）
+
+请求：`{"keys": [{"sub_dir": "剧集", "file": "第1季 第01集.mp4"}, {"sub_dir": "", "file": "演示视频.mp4"}]}`
+
+| 项 | 说明 |
+|----|------|
+| `keys` | 必填、非空数组；每项用 `(sub_dir, file)` 二元组精确定位一条记录，`sub_dir` 为相对子目录（没有则传空串） |
+| 参数错误 | `keys` 非数组或为空 → 400 `BAD_REQUEST`「请先勾选要删除的记录」 |
+| 成功响应 | `{"ok": true, "removed": 2}`（返回实际删除条数，未命中的 key 静默忽略） |
+
+- 由 `core/downloader/store.py::delete_records()` 实现：进程内加锁 → 读 `records.json` → 按 key 过滤 → 临时文件原子替换写回，保留 `version` 字段以兼容旧数据；
+- 删除后同步调用 `core/downloader/tags.py::remove_assignments()` 清理这些记录对应的孤儿标签绑定；标签库本身保留；
+- **只改记录元数据，绝不 `unlink` 本地视频文件、封面或其他用户文件**；
+- 前端删除成功后自动重新拉取 `GET /records` 并恢复默认全选。
+
+### 8.7 `POST /records/cleanup_invalid` — 清理「文件已丢失」类无效记录（v1.27.0 新增）
+
+无请求体。用于一键清理「已下载记录」中文件已不在本地的失效条目。
+
+| 场景 | 响应 |
+|------|------|
+| 正常清理 | `{"ok": true, "removed": N}` |
+| 未配置同步目录 / 目录不存在 / 项目数据异常 | `{"ok": true, "removed": 0, "skipped": true, "message": "未配置同步目录或目录不存在，无法判断文件是否丢失，已跳过清理"}` |
+
+- 判定完全在后端完成：先取项目 `sync_path`，再对 `GET /records` 的全部记录调用 `tags.decorate_records()` 实时 `stat`，只挑出 `exists === false` 且 `file` 非空的条目交给 §8.6 的删除逻辑，**不信任前端传来的 `exists` 字段**，避免伪造请求误删；
+- 无法判定文件状态时**保守跳过**（`skipped=true`），防止把全部记录误判为丢失而清空；
+- 与 §8.6 一样只移除记录元数据与对应标签绑定，绝不删除本地文件；
+- 前端按钮在无效记录数为 0 时禁用；接口返回 `skipped` 时以警告提示用户而非报成功。
+
+> §8.6 / §8.7 三个网盘页签（baidu / quark / xunlei）行为完全一致，共用同一套 `store.py` / `tags.py` 实现。
+

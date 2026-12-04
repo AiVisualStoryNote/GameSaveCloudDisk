@@ -114,6 +114,29 @@ def set_assignment(project: str, cloud: str, sub_dir: str, file: str,
         return {"tag_id": str(tag["id"]), "tag_name": str(tag.get("name") or "")}
 
 
+def remove_assignments(project: str, cloud: str, keys: list) -> int:
+    """下载记录被删除时同步清理其标签绑定（标签库本身保留）。
+
+    避免记录已清掉、assignments 里仍残留孤儿绑定导致下次导出/装饰出现脏数据。
+    """
+    with _LOCK:
+        db = _load()
+        n = 0
+        for k in keys or []:
+            if not isinstance(k, dict):
+                continue
+            key = _assignment_key(
+                project, cloud,
+                str(k.get("sub_dir") or ""), str(k.get("file") or ""),
+            )
+            if key in db["assignments"]:
+                db["assignments"].pop(key, None)
+                n += 1
+        if n:
+            _save(db)
+        return n
+
+
 def _sync_root(project: str) -> Path | None:
     try:
         data = project_store.load(project)

@@ -231,7 +231,12 @@ const AppRoot = {
       dlgDlTask: { visible: false, cloud: null, task: null, _timer: null },
       dlgDlCookieMgr: { visible: false, cloud: null, activeTab: 'bilibili', data: { bilibili: { current: null, cookies: [] }, douyin: { current: null, cookies: [] }, xiaohongshu: { current: null, cookies: [] }, youtube: { current: null, cookies: [] } }, checking: null },
       dlgDlCookieEditor: { visible: false, cloud: null, platform: 'bilibili', editing: null, name: '', cookie_text: '', saving: false },
-      drawerDlHistory: { visible: false, cloud: null, tab: 'url', history: [], records: [], urlSelection: [], uploading: false },
+      drawerDlHistory: {
+        visible: false, cloud: null, tab: 'url',
+        history: [], records: [], urlSelection: [], uploading: false,
+        recChecked: {},        // 已下载记录勾选状态：key -> bool，默认全部勾选
+        recordsBusy: false,    // 删除 / 清理请求进行中
+      },
       drawerSchemes: { visible: false, cloud: null, total: 0, groups: [] },
       dlgDlDir: { visible: false, loading: false, dirs: [], selected: null, syncPath: '', newName: '', creating: false },
       dlgPlayer: {
@@ -242,6 +247,11 @@ const AppRoot = {
         playing: false, curTime: 0, duration: 0, volume: 0.8,
         listVisible: true,          // 右侧播放列表默认展开
         rate: 1, rates: [0.5, 0.75, 1, 1.25, 1.5, 2],
+        cinema: false,              // 浏览器全屏影院模式（只展示视频画面）
+        cinemaFallback: false,      // Fullscreen API 被拒绝时的「窗口内影院模式」
+        uiVisible: true,            // 影院模式下 UI 是否可见（空闲 3 秒后隐藏）
+        _idleTimer: null,           // 影院空闲计时器
+        _cinemaExitAt: 0,           // 最近一次退出全屏时间戳（避免 Esc 误关播放器）
         _timer: null, _dragIdx: -1, _overIdx: -1,
       },
       dlgTag: {
@@ -1082,6 +1092,8 @@ const AppRoot = {
       this.drawerDlHistory.cloud = cloud;
       this.drawerDlHistory.tab = 'url';
       this.drawerDlHistory.urlSelection = [];
+      this.drawerDlHistory.recChecked = {};
+      this.drawerDlHistory.recordsBusy = false;
       this.drawerDlHistory.visible = true;
       try {
         const [h, r] = await Promise.all([
@@ -1090,6 +1102,7 @@ const AppRoot = {
         ]);
         this.drawerDlHistory.history = h.history || [];
         this.drawerDlHistory.records = (r.records || []);
+        this.dlRecCheckAll(true);   // 已下载记录默认全选
       } catch (e) { ElMessage.error(e.message); }
     },
     dlHistUse(row) {
@@ -1122,6 +1135,83 @@ const AppRoot = {
       finally { this.drawerDlHistory.uploading = false; }
     },
 
+    /* ---------- 已下载记录：勾选 / 全选反选 / 删除 / 清理无效数据 ---------- */
+    dlRecKey(r) { return this.playerKeyOf(r); },   // (sub_dir)/file，与后端唯一键一致
+    dlRecCheckAll(v) {
+      const d = this.drawerDlHistory;
+      const c = {};
+      (d.records || []).forEach((r) => { c[this.dlRecKey(r)] = !!v; });
+      d.recChecked = c;
+    },
+    dlRecAllChecked() {
+      const d = this.drawerDlHistory;
+      const rs = d.records || [];
+      return rs.length > 0 && rs.every((r) => d.recChecked[this.dlRecKey(r)] !== false);
+    },
+    /* 表头勾选框传布尔值；工具栏按钮传鼠标事件，此时按当前状态取反 */
+    dlRecToggleAll(v) {
+      this.dlRecCheckAll(typeof v === 'boolean' ? v : !this.dlRecAllChecked());
+    },
+    dlRecToggle(row, v) {
+      const d = this.drawerDlHistory;
+      d.recChecked = { ...d.recChecked, [this.dlRecKey(row)]: !!v };
+    },
+    dlRecSelectedRows() {
+      const d = this.drawerDlHistory;
+      return (d.records || []).filter((r) => d.recChecked[this.dlRecKey(r)] !== false);
+    },
+    dlRecInvalidRows() {
+      return (this.drawerDlHistory.records || []).filter((r) => r.exists === false);
+    },
+    /* 删除 / 清理后重新拉取记录并恢复默认全选 */
+    async dlRecReload() {
+      const d = this.drawerDlHistory;
+      const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/records`);
+      d.records = j.records || [];
+      this.dlRecCheckAll(true);
+    },
+    async dlRecDeleteSelected() {
+      const rows = this.dlRecSelectedRows();
+      if (!rows.length) return;
+      try {
+        await ElMessageBox.confirm(
+          `确定删除勾选的 ${rows.length} 条已下载记录吗？此操作仅移除列表中的记录，不会删除本地视频文件。`,
+          '删除已下载记录',
+          { type: 'warning', confirmButtonText: '确定删除', cancelButtonText: '取消' }
+        );
+      } catch (_) { return; }
+      const d = this.drawerDlHistory;
+      d.recordsBusy = true;
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/records/delete`, {
+          keys: rows.map((r) => ({ sub_dir: r.sub_dir || '', file: r.file || '' })),
+        });
+        await this.dlRecReload();
+        ElMessage.success(`已删除 ${j.removed || 0} 条记录（本地文件保留）`);
+      } catch (e) { ElMessage.error(e.message); }
+      finally { d.recordsBusy = false; }
+    },
+    async dlRecCleanupInvalid() {
+      const rows = this.dlRecInvalidRows();
+      if (!rows.length) { ElMessage.info('当前没有「文件已丢失」的无效记录'); return; }
+      try {
+        await ElMessageBox.confirm(
+          `检测到 ${rows.length} 条「文件已丢失」的无效记录，确定清理吗？此操作仅移除这些列表记录，不会删除本地文件。`,
+          '清理无效数据',
+          { type: 'warning', confirmButtonText: '确定清理', cancelButtonText: '取消' }
+        );
+      } catch (_) { return; }
+      const d = this.drawerDlHistory;
+      d.recordsBusy = true;
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/records/cleanup_invalid`);
+        await this.dlRecReload();
+        if (j.skipped) ElMessage.warning(j.message || '无法判断文件状态，已跳过清理');
+        else ElMessage.success(`已清理 ${j.removed || 0} 条无效记录（本地文件保留）`);
+      } catch (e) { ElMessage.error(e.message); }
+      finally { d.recordsBusy = false; }
+    },
+
     /* ---------- 已下载记录 / 凭证辅助 ---------- */
     dlIsVideoFile(file) {
       return /\.(mp4|mkv|webm|flv|avi|mov|m4v|ts|3gp|wmv|mpg|mpeg|m2ts)$/i.test(file || '');
@@ -1148,6 +1238,7 @@ const AppRoot = {
       d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
       d.playing = false; d.curTime = 0; d.duration = 0; d._dragIdx = -1; d._overIdx = -1;
       d.listVisible = true; d.rate = 1;   // 每次打开播放器：列表默认展开、倍速归 1x
+      d.cinema = false; d.cinemaFallback = false; d.uiVisible = true; d._cinemaExitAt = 0;
       // 读取持久化的播放器状态（排序 / 播放模式 / 自定义顺序）
       const st = (this.dl.settings[cloud] || {}).player || null;
       d.sort = (st && st.sort) || 'name';
@@ -1167,6 +1258,7 @@ const AppRoot = {
       if (!d.list.find((x) => x._key === d.current._key)) d.list.unshift(d.current);
       this.playerApplySort();
       this.playerBindKeys(true);
+      this.playerBindCinema(true);
       this.playerStartCurrent();
     },
     playerBindKeys(on) {
@@ -1182,7 +1274,31 @@ const AppRoot = {
             if (ev.key === 'Escape') { ev.preventDefault(); this.dlgTag.visible = false; }
             return;
           }
-          if (ev.key === 'Escape') { ev.preventDefault(); this.closePlayer(); return; }
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            // 全屏时 Esc 只退出全屏、保留播放器（浏览器全屏 Esc 会同时派发 keydown，
+            // 且事件与 fullscreenchange 的先后顺序不固定，故用时间戳做兜底判定）
+            const d = this.dlgPlayer;
+            const inFs = !!document.fullscreenElement;
+            if (inFs) {
+              try { document.exitFullscreen(); } catch (e) { /* ignore */ }
+              d.uiVisible = true;
+              return;
+            }
+            if (d.cinemaFallback) {
+              // 窗口内影院模式：第一次 Esc 先退出影院，播放器保留；再按一次才关闭
+              d.cinemaFallback = false; d.cinema = false; d.uiVisible = true;
+              clearTimeout(d._idleTimer); d._idleTimer = null;
+              return;
+            }
+            const wasCinema = d.cinema || (Date.now() - (d._cinemaExitAt || 0) < 800);
+            if (wasCinema) {
+              d.uiVisible = true;
+            } else {
+              this.closePlayer();
+            }
+            return;
+          }
           if (ev.code === 'Space' || ev.key === ' ') { ev.preventDefault(); this.playerToggle(); return; }
           if (ev.key === 'ArrowLeft') { ev.preventDefault(); this.playerSkip(-5); return; }
           if (ev.key === 'ArrowRight') { ev.preventDefault(); this.playerSkip(5); return; }
@@ -1210,10 +1326,81 @@ const AppRoot = {
     playerFullscreen() {
       const el = document.querySelector('.player-overlay');
       if (!el) return;
+      const d = this.dlgPlayer;
+      const silent = () => { /* 浏览器策略拒绝全屏时静默，不产生未处理拒绝 */ };
       try {
-        if (document.fullscreenElement) document.exitFullscreen();
-        else if (el.requestFullscreen) el.requestFullscreen();
-      } catch (e) { /* 浏览器拒绝全屏时静默 */ }
+        if (document.fullscreenElement) {
+          const p = document.exitFullscreen();
+          if (p && typeof p.catch === 'function') p.catch(silent);
+          return;
+        }
+        if (!el.requestFullscreen) return;
+        const p = el.requestFullscreen();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            // 受限环境（部分 WebView / kiosk / 无头浏览器）会拒绝 Fullscreen API：
+            // 退化为「窗口内影院模式」，仍隐藏所有非视频 UI 并启动 3 秒空闲计时
+            if (d.visible && !document.fullscreenElement) {
+              d.cinemaFallback = true; d.cinema = true; d.uiVisible = true;
+              this.playerCinemaArm();
+            }
+          });
+        }
+      } catch (e) { /* 同步异常兜底 */ }
+      // 真实全屏的状态由 fullscreenchange 统一同步（进入/退出都走 playerCinemaSync）
+    },
+
+    /* ---------- 全屏影院模式：3 秒无操作只保留视频画面 ---------- */
+    playerBindCinema(on) {
+      const d = this.dlgPlayer;
+      const events = ['mousemove', 'mousedown', 'touchstart', 'wheel', 'keydown'];
+      if (on) {
+        if (this._cinemaFsHandler) return;
+        this._cinemaFsHandler = () => this.playerCinemaSync();
+        this._cinemaActivityHandler = () => this.playerCinemaActivity();
+        document.addEventListener('fullscreenchange', this._cinemaFsHandler);
+        // capture 阶段监听：全屏元素内部、控制条内部的活动都能捕获到
+        events.forEach((t) => document.addEventListener(t, this._cinemaActivityHandler, true));
+      } else {
+        if (this._cinemaFsHandler) {
+          document.removeEventListener('fullscreenchange', this._cinemaFsHandler);
+          events.forEach((t) => document.removeEventListener(t, this._cinemaActivityHandler, true));
+          this._cinemaFsHandler = null;
+          this._cinemaActivityHandler = null;
+        }
+        clearTimeout(d._idleTimer);
+        d._idleTimer = null; d.cinema = false; d.cinemaFallback = false; d.uiVisible = true;
+      }
+    },
+    playerCinemaSync() {
+      const d = this.dlgPlayer;
+      if (!d.visible) return;
+      const fs = document.fullscreenElement;
+      // 精确判断是「本播放器」进入全屏，避免页面其它元素全屏时误触发
+      const isOurs = !!(fs && fs.classList && fs.classList.contains('player-overlay'));
+      d.cinema = isOurs;
+      d.cinemaFallback = false;
+      if (isOurs) {
+        d.uiVisible = true;
+        this.playerCinemaArm();
+      } else {
+        clearTimeout(d._idleTimer);
+        d._idleTimer = null; d.uiVisible = true;
+        d._cinemaExitAt = Date.now();
+      }
+    },
+    playerCinemaActivity() {
+      const d = this.dlgPlayer;
+      if (!d.cinema || !d.visible) return;
+      d.uiVisible = true;
+      this.playerCinemaArm();
+    },
+    playerCinemaArm() {
+      const d = this.dlgPlayer;
+      clearTimeout(d._idleTimer);
+      d._idleTimer = setTimeout(() => {
+        if (d.cinema && d.visible) d.uiVisible = false;
+      }, 3000);
     },
     /* 文件已丢失的条目：列表播放 / 列表循环播放自动跳过 */
     playerPlayable(it) { return !!it && it.exists !== false; },
@@ -1425,6 +1612,7 @@ const AppRoot = {
       const d = this.dlgPlayer;
       clearTimeout(d._timer);
       this.playerBindKeys(false);
+      this.playerBindCinema(false);   // 清理全屏监听与空闲计时器，恢复 UI 状态
       const video = this.$refs.playerVideo;
       if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
       d.visible = false;
@@ -2689,7 +2877,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.26.0 加载：线路优先 / 季 tab / 解析方案 / 播放器增强 / 视频标签');
+console.log('[GSCD] app.js v1.27.0 加载：记录清理 / 勾选删除 / 全屏影院模式');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

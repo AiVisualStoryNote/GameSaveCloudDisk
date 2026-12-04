@@ -1022,10 +1022,32 @@
             <el-button size="small" plain :loading="drawerDlHistory.uploading" :disabled="!(dl.settings[drawerDlHistory.cloud] || {}).sub_dir" @click="dlRecordsUpload" title="把下载记录 JSON 上传到网盘备份目标目录存档">
               <el-icon><Upload /></el-icon>&nbsp;上传记录到网盘
             </el-button>
+            <el-button size="small" :disabled="!drawerDlHistory.records.length" @click="dlRecToggleAll"
+                       title="点击在全选与反全选之间切换（默认全选）">
+              <el-icon><Finished /></el-icon>&nbsp;{{ dlRecAllChecked() ? '反全选' : '全选' }}
+            </el-button>
+            <el-button size="small" type="danger" plain :loading="drawerDlHistory.recordsBusy"
+                       :disabled="!dlRecSelectedRows().length" @click="dlRecDeleteSelected">
+              <el-icon><Delete /></el-icon>&nbsp;删除所选（{{ dlRecSelectedRows().length }}）
+            </el-button>
+            <el-button size="small" type="warning" plain :loading="drawerDlHistory.recordsBusy"
+                       :disabled="!dlRecInvalidRows().length" @click="dlRecCleanupInvalid"
+                       title="清理「文件已丢失」等无效记录，仅移除列表记录，不删除本地文件">
+              <el-icon><MagicStick /></el-icon>&nbsp;清理无效数据（{{ dlRecInvalidRows().length }}）
+            </el-button>
             <div class="flex-sp"></div>
-            <span class="dlg-footer-hint">开启「下载到网盘」时记录会自动随文件上传；封面缩略图需本机安装 FFmpeg</span>
+            <span class="dlg-footer-hint">默认全选；清理与删除只移除列表记录，不会删除本地视频文件</span>
           </div>
           <el-table :data="drawerDlHistory.records" size="small" height="490" empty-text="暂无下载记录（完成一次下载后自动生成）">
+            <el-table-column width="46" align="center">
+              <template #header>
+                <el-checkbox class="dl-rec-check-all" :model-value="dlRecAllChecked()" @change="dlRecToggleAll" title="全选 / 反全选" />
+              </template>
+              <template #default="{ row }">
+                <el-checkbox class="dl-rec-check" :model-value="drawerDlHistory.recChecked[dlRecKey(row)] !== false"
+                             @change="v => dlRecToggle(row, !!v)" />
+              </template>
+            </el-table-column>
             <el-table-column label="封面" width="96">
               <template #default="{ row }">
                 <el-image v-if="row.thumbnail" class="dl-thumb" fit="cover"
@@ -1268,7 +1290,8 @@
     </el-dialog>
 
     <!-- ============ 视频观看播放器（页面内全屏 + 右侧播放列表） ============ -->
-    <div class="player-overlay" v-if="dlgPlayer.visible">
+    <div class="player-overlay" v-if="dlgPlayer.visible"
+         :class="{ 'is-cinema': dlgPlayer.cinema, 'ui-hidden': dlgPlayer.cinema && !dlgPlayer.uiVisible }">
       <div class="player-stage-wrap">
         <div class="player-head">
           <span class="player-head-title" :title="dlgPlayer.current ? (dlgPlayer.current.title || dlgPlayer.current.file) : ''">
@@ -1414,6 +1437,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.26.0"></script>
+  <script src="/app.js?v=1.27.0"></script>
 </body>
 </html>

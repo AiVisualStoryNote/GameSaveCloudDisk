@@ -471,6 +471,45 @@ def get_records(name: str, cloud: str):
     return data
 
 
+@router.post("/records/delete")
+def delete_records(name: str, cloud: str, body: dict):
+    """删除勾选的已下载记录（仅删列表记录，不删除本地视频文件 / 封面）。"""
+    _require(name, cloud)
+    keys = body.get("keys")
+    if not isinstance(keys, list) or not keys:
+        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "请先勾选要删除的记录"})
+    removed = dl_store.delete_records(name, cloud, keys)
+    tags.remove_assignments(name, cloud, removed)
+    return {"ok": True, "removed": len(removed)}
+
+
+@router.post("/records/cleanup_invalid")
+def cleanup_invalid_records(name: str, cloud: str):
+    """清理「文件已丢失」等无效记录：后端实时 stat 判定，不信任前端传参。
+
+    仅删除记录元数据与对应标签绑定，绝不删除本地视频文件；无法判定文件状态
+    （未配置同步目录 / 目录不存在）时直接跳过，避免把全部记录误清空。
+    """
+    _require(name, cloud)
+    try:
+        sync = project_store.load(name).get("sync_path")
+    except Exception:  # noqa: BLE001 - 项目数据异常时保守跳过
+        sync = None
+    if not sync or not Path(str(sync)).is_dir():
+        return {"ok": True, "removed": 0, "skipped": True,
+                "message": "未配置同步目录或目录不存在，无法判断文件是否丢失，已跳过清理"}
+    data = dl_store.load_records(name, cloud)
+    decorated = tags.decorate_records(name, cloud, data.get("records") or [])
+    keys = [
+        {"sub_dir": str(r.get("sub_dir") or ""), "file": str(r.get("file") or "")}
+        for r in decorated
+        if r.get("exists") is False and str(r.get("file") or "").strip()
+    ]
+    removed = dl_store.delete_records(name, cloud, keys)
+    tags.remove_assignments(name, cloud, removed)
+    return {"ok": True, "removed": len(removed)}
+
+
 @router.get("/thumbnail")
 def get_thumbnail(name: str, cloud: str, file: str):
     """封面缩略图（file 为记录中的相对路径，防穿越）。"""

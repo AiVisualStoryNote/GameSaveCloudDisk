@@ -512,6 +512,41 @@ def save_record(project: str, cloud: str, record: dict) -> None:
         _write_json(_records_file(project, cloud), data)
 
 
+def delete_records(project: str, cloud: str, keys: list) -> list[dict]:
+    """按 (sub_dir, file) 批量删除下载记录，返回实际命中的记录键。
+
+    只修改 records.json 元数据，**绝不删除本地视频文件 / 封面文件**；
+    加锁 + 临时文件原子替换，保留 version 等其它字段以兼容旧数据。
+    """
+    wanted = set()
+    for k in keys or []:
+        if not isinstance(k, dict):
+            continue
+        f = str(k.get("file") or "").strip()
+        if not f:
+            continue
+        wanted.add((str(k.get("sub_dir") or ""), f))
+    if not wanted:
+        return []
+    with _lock(project, cloud):
+        data = load_records(project, cloud)
+        records = data.get("records") or []
+        kept, removed = [], []
+        for r in records:
+            if not isinstance(r, dict):
+                kept.append(r)
+                continue
+            key = (str(r.get("sub_dir") or ""), str(r.get("file") or ""))
+            if key in wanted:
+                removed.append({"sub_dir": key[0], "file": key[1]})
+            else:
+                kept.append(r)
+        if removed:
+            data["records"] = kept
+            _write_json(_records_file(project, cloud), data)
+        return removed
+
+
 def export_payload(project: str, cloud: str) -> dict:
     """导出明文载荷（导入导出用）：全局凭证解密后与 settings/历史/记录一并输出。"""
     with _lock(project, cloud):

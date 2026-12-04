@@ -1,0 +1,56 @@
+{
+  "version": "1.27.0",
+  "date": "2026-12-04",
+  "title": "已下载记录清理与全屏影院模式",
+  "summary": "任务历史抽屉「已下载记录」新增「清理无效数据」按钮（点击弹确认框，确定后清理「文件已丢失」类无效记录）、列表勾选与表头 / 工具栏全选反选（默认全选，可反全选后手动勾选）、「删除所选」按钮（点击弹确认框，确定后删除勾选记录）；两类操作均明确只移除列表记录元数据、绝不删除本地视频文件，并同步清理对应标签绑定。播放器新增全屏影院模式：全屏时视频铺满整个显示器、隐藏右侧播放列表，鼠标 / 键盘 3 秒无操作自动淡出标题栏、控制条、右下角按钮等所有非视频 UI 并隐藏鼠标指针，一有操作立即恢复；同时修正全屏 Esc 会误关播放器的问题，并为 Fullscreen API 被浏览器策略拒绝的环境提供「窗口内影院模式」兜底。三个网盘页签功能保持统一。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "已下载记录工具栏新增「清理无效数据（N）」按钮：点击弹出确认框提示检测到 N 条「文件已丢失」的无效记录，确定后由后端实时 stat 判定并删除这些无效记录，同步清理标签绑定；仅移除列表记录，不删除本地文件；未配置同步目录 / 目录不存在时保守跳过，避免误清空全部记录"
+    },
+    {
+      "type": "feature",
+      "desc": "已下载记录列表新增逐行勾选框与表头全选勾选框，默认全部勾选；工具栏「全选 / 反全选」按钮按当前状态切换，反全选后用户可自行勾选任意条目"
+    },
+    {
+      "type": "feature",
+      "desc": "新增「删除所选（N）」按钮：点击弹出确认框提示将删除勾选的 N 条记录，确定后按 (sub_dir, file) 精确删除；确认框明确写出「仅移除列表中的记录，不会删除本地视频文件」，删除后自动刷新列表并恢复默认全选"
+    },
+    {
+      "type": "feature",
+      "desc": "后端新增 store.delete_records 原子删除（加锁 + 临时文件替换，保留 version 字段兼容旧数据）、tags.remove_assignments 同步清理孤儿标签绑定；API 新增 POST /records/delete 与 POST /records/cleanup_invalid"
+    },
+    {
+      "type": "feature",
+      "desc": "播放器全屏影院模式：监听 fullscreenchange 精确识别本播放器全屏，进入后去掉内边距、纯黑底、视频 contain 铺满、隐藏右侧播放列表；标题栏改为悬浮遮罩不占布局高度；3 秒空闲计时器淡出标题栏 / 控制条 / 右下角「视频列表」按钮并隐藏鼠标指针，mousemove / mousedown / touchstart / wheel / keydown 任意活动立即恢复并重新计时"
+    },
+    {
+      "type": "fix",
+      "desc": "修正全屏状态下按 Esc 会直接 closePlayer() 关闭播放器的问题：全屏 Esc 只退出全屏并恢复 UI，非全屏 Esc 才关闭播放器；用「最近退出全屏时间戳」兜底事件顺序差异"
+    },
+    {
+      "type": "fix",
+      "desc": "requestFullscreen() / exitFullscreen() 返回 Promise，浏览器拒绝时原本会产生未处理 Promise rejection（控制台报错）；改为显式 catch 静默处理。被拒绝时自动退化为「窗口内影院模式」，仍隐藏全部非视频 UI 并启动 3 秒空闲计时，Esc 第一次先退出影院、第二次才关闭播放器"
+    },
+    {
+      "type": "chore",
+      "desc": "前端静态资源版本参数更新为 app.js?v=1.27.0；三个网盘页签共用同一套模板与状态机，新增功能完全一致"
+    },
+    {
+      "type": "docs",
+      "desc": "补充 docs/04-API接口说明文档.md 第 8.6 / 8.7 节（记录删除与清理无效数据接口）与 docs/使用说明.md 第 12 章（记录勾选清理、全屏影院模式操作说明）；README 顶部版本号与功能说明同步至 v1.27.0"
+    }
+  ],
+  "files": [
+    "passion/app/core/downloader/store.py",
+    "passion/app/core/downloader/tags.py",
+    "passion/app/api/downloader.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    ".versions/1.27.0.json",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md"
+  ]
+}
