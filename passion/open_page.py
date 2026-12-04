@@ -1,18 +1,26 @@
 """打开/聚焦管理页面：浏览器已有本应用页面窗口时聚焦它，否则才新开页签。
 
 服务启动链路（一键启动.bat 与 run.py）统一调用本模块，避免每次启动都重复开
-一个完全相同的新页签。原理：Windows 无法按 URL 聚焦浏览器页签，但 Chromium 系
-（Chrome/Edge）与 Firefox 主窗口标题 = 活动页签标题 + 浏览器名后缀，因此枚举
-顶层窗口按标题匹配即可定位页面窗口。窗口类名过滤确保不会误聚焦资源管理器、
-终端等其他窗口（它们标题也可能包含应用名，但类名不同）。
+一个完全相同的新页签。
+
+识别策略（必须精确，杜绝把别的服务当成自己）：
+- 服务识别：不只测端口连通——端口上可能跑着其他程序（例如 8765 也被别的
+  工具的服务占用）。必须请求 /api/app/identify 校验 app_id 与 instance_id，
+  只有本应用才认为"服务已在运行"；端口被其他程序占用时明确区分并报错。
+- 页签识别：前端把 instance_id 写进页面标题（"游戏存档云备份管理器 · <id>"），
+  枚举顶层窗口按"完整标题标记"匹配，只会聚焦本应用本实例的页签，
+  不会认错其他服务的窗口。窗口类名过滤进一步排除终端、资源管理器等。
 
 限制：浏览器里非活动页签的标题不出现在窗口标题上，检测不到时仍会新开页签
 （此时用户界面上确实没有可见的页面窗口），属 Windows 机制边界，可接受。
 """
 import ctypes
 import ctypes.wintypes as wt
+import json
 import socket
+import sys
 import time
+import urllib.request
 import webbrowser
 
 PAGE_TITLE = "游戏存档云备份管理器"
@@ -22,6 +30,12 @@ SW_SHOW = 5
 SW_RESTORE = 9
 VK_MENU = 0xA4        # ALT 键（绕过前台锁定策略的惯用手段）
 KEYEVENTF_KEYUP = 0x0002
+
+# probe 状态码（bat 按 errorlevel 分支）
+PROBE_OURS = 0      # 端口上是本应用 → 聚焦页签即可
+PROBE_FOREIGN = 2   # 端口被其他程序占用 → 明确报错，不能启动也不能聚焦
+PROBE_DOWN = 3      # 端口无人监听 → 正常启动服务
+PROBE_ERROR = 4     # 本地环境异常（如无法确定自身路径）
 
 
 def _user32():
@@ -40,15 +54,73 @@ def _window_class(hwnd) -> str:
     return buf.value
 
 
-def browser_page_windows() -> list:
-    """枚举可见顶层窗口，返回标题含应用名的浏览器窗口句柄（Z 序从前到后）。"""
+def _app_identity():
+    """读取本应用的唯一标识（与运行中的服务无依赖，纯本地路径计算）。"""
+    try:
+        from app import config  # passion 目录在 sys.path（bat 与 run.py 两种入口都满足）
+
+        return config.APP_ID, config.instance_id(), config.PORT
+    except Exception:
+        return None, None, 8765
+
+
+def _request_identify(port: float, timeout: float = 1.0):
+    """请求端口上的 identify；返回 (app_id, instance_id) 或 None（不是可识别的 HTTP 应用）。"""
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/identify")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict) and data.get("app_id"):
+            return str(data["app_id"]), str(data.get("instance_id") or "")
+    except Exception:
+        pass
+    return None
+
+
+def probe_port(port: int, app_id: str) -> str:
+    """精确判断端口状态：ours（本应用）/ foreign（被其他程序占用）/ down（无人监听）。"""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            connected = True
+    except OSError:
+        return "down"
+    if not connected:  # pragma: no cover - 防御
+        return "down"
+    ident = _request_identify(port)
+    if ident and ident[0] == app_id:
+        return "ours"
+    if ident is None:
+        # 连上了但不是本应用的 HTTP 接口：仍可能是别的程序占用（HTTP 或非 HTTP）
+        return "foreign"
+    return "foreign"
+
+
+def wait_app_ready(port: int, app_id: str, timeout: float = 10.0) -> str:
+    """等服务就绪并确认是本应用：ours / foreign / timeout。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        status = probe_port(port, app_id)
+        if status == "ours":
+            return "ours"
+        if status == "foreign":
+            return "foreign"
+        time.sleep(0.25)
+    return "timeout"
+
+
+def browser_page_windows(title_marker: str) -> list:
+    """枚举可见顶层窗口，返回标题含指定标记的浏览器窗口句柄（Z 序从前到后）。
+
+    title_marker 是完整精确的标题片段（应用名 + 本实例 ID），不会匹配到
+    其他应用或其他实例的同名窗口。
+    """
     user32 = _user32()
     hits = []
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def _on_window(hwnd, _lparam):
         if user32.IsWindowVisible(hwnd) and _window_class(hwnd) in BROWSER_CLASSES \
-                and PAGE_TITLE in _window_title(hwnd):
+                and title_marker in _window_title(hwnd):
             hits.append(hwnd)
         return True
 
@@ -56,10 +128,10 @@ def browser_page_windows() -> list:
     return hits
 
 
-def focus_page() -> bool:
-    """把已打开的管理页面浏览器窗口带到前台（最小化则先还原）；命中返回 True。"""
+def focus_page(title_marker: str) -> bool:
+    """把已打开的页面浏览器窗口带到前台（最小化则先还原）；命中返回 True。"""
     user32 = _user32()
-    for hwnd in browser_page_windows():
+    for hwnd in browser_page_windows(title_marker):
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, SW_RESTORE)   # 最小化：还原并激活
         else:
@@ -74,31 +146,61 @@ def focus_page() -> bool:
     return False
 
 
-def wait_service(port: int, timeout: float = 10.0) -> bool:
-    """等服务端口可连接（避免服务未就绪时打开页面得到拒绝连接/404）。"""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                return True
-        except OSError:
-            time.sleep(0.25)
-    return False
-
-
 def open_page(url: str, port: int) -> None:
-    """统一入口：已有页面窗口 → 聚焦；否则等服务就绪后新开页签。"""
-    if wait_service(port):
+    """统一入口：确认本应用服务就绪 → 已有本实例页面窗口则聚焦，否则新开页签。"""
+    app_id, instance, _port = _app_identity()
+    app_id = app_id or "GameSaveCloudDisk"
+    # 精确标题标记：页面标题由前端写入（应用名 + 本实例 ID）；前端未就绪的旧页面
+    # 匹配不到时会新开页签，新页签加载后标题即带标记。
+    marker = f"{PAGE_TITLE} · {instance}" if instance else PAGE_TITLE
+    status = wait_app_ready(port, app_id)
+    if status == "ours":
         try:
-            if focus_page():
+            if focus_page(marker):
                 return
         except Exception:
             pass
+    elif status == "foreign":
+        # 端口被其他程序占用：绝不打开别人的页面，打印提示（正常启动流程里
+        # run.py 会在启动前就拦截；此分支是兜底）。
+        print(f"[提示] 端口 {port} 已被其他程序占用，未打开任何页面。", file=sys.stderr)
+        return
     try:
         webbrowser.open(url)
     except Exception:
         pass
 
 
+def _cli() -> int:
+    """命令行入口：
+    - 无参数：完整流程（等本应用服务就绪 → 聚焦/新开页签）
+    - --probe：只探测端口状态并按状态码退出（一键启动.bat 用）
+    - --focus：服务已确认在运行时仅尝试聚焦（probe 返回 ours 后由 bat 调用）
+    """
+    argv = sys.argv[1:]
+    app_id, instance, port = _app_identity()
+    if not app_id:
+        print("[错误] 无法确定应用标识（请从工程目录运行）。", file=sys.stderr)
+        return PROBE_ERROR
+    if "--probe" in argv:
+        status = probe_port(port, app_id)
+        if status == "ours":
+            return PROBE_OURS
+        if status == "foreign":
+            print(f"[错误] 端口 {port} 已被其他程序占用（不是本应用）。", file=sys.stderr)
+            print("[解决] 请关闭占用该端口的程序后重试，或修改应用端口配置。", file=sys.stderr)
+            return PROBE_FOREIGN
+        return PROBE_DOWN
+    if "--focus" in argv:
+        marker = f"{PAGE_TITLE} · {instance}" if instance else PAGE_TITLE
+        try:
+            focus_page(marker)
+        except Exception:
+            pass
+        return PROBE_OURS
+    open_page(f"http://127.0.0.1:{port}/", port)
+    return PROBE_OURS
+
+
 if __name__ == "__main__":
-    open_page("http://127.0.0.1:8765/", 8765)
+    sys.exit(_cli())

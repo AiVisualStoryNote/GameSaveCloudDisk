@@ -21,6 +21,17 @@ VERSIONS_DIR = ROOT_DIR / ".versions"
 HOST = "127.0.0.1"
 PORT = 8765
 
+# 应用唯一标识：服务识别必须精确到"是不是本应用"，绝不能只测端口连通
+# （端口 8765 可能被其他程序占用，模糊判断会把别的服务当成自己而拒绝启动）。
+# APP_ID 固定标识应用本身；INSTANCE_ID 由安装路径哈希生成——同一份安装恒定不变，
+# 写入页面标题后用于精确匹配"本实例"的浏览器页签（不同副本/旧实例可区分）。
+APP_ID = "GameSaveCloudDisk"
+
+def instance_id() -> str:
+    import hashlib
+
+    return hashlib.sha1(str(ROOT_DIR).encode("utf-8")).hexdigest()[:8]
+
 # 打包标记：pack_release.py 打包时在产物根写入 .packaged 文件。
 # 打包（发布）模式 → 服务运行日志静默（仅保留 error 级别）；开发模式 → 正常输出 info 日志。
 PACKAGED = (ROOT_DIR / ".packaged").exists()

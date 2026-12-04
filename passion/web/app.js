@@ -836,6 +836,16 @@ const AppRoot = {
         if (this.bootId !== j.boot_id) location.reload();
       } catch (e) { /* 服务离线，等恢复 */ }
     },
+    /* 页面标题写入应用名 + 本实例 ID：启动器枚举浏览器窗口按此精确匹配本实例
+       页签（其他应用/其他副本的同名页签不会被误认、误聚焦） */
+    async applyTitleInstanceId() {
+      try {
+        const j = await api('GET', '/api/app/identify');
+        if (j && j.instance_id) {
+          document.title = document.title + ' · ' + j.instance_id;
+        }
+      } catch (e) { /* 静默：标题保持通用值，仅影响页签精确聚焦 */ }
+    },
 
     /* ---------- 配置保存 ---------- */
     async saveCloudCfg(cloud, patch) {
@@ -1994,6 +2004,7 @@ const AppRoot = {
     this.loadProjects();
     this.poll();
     this.watchBootId();
+    this.applyTitleInstanceId();
     setInterval(() => this.watchBootId(), 5000);
     // 页面回到前台立即检查一次：后台页签定时器会被浏览器节流，切回时即时比对补齐
     document.addEventListener('visibilitychange', () => {
@@ -2014,7 +2025,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261204a 加载：新增网盘页签内置视频下载器（平台识别/凭证/任务/历史）');
+console.log('[GSCD] app.js v20261204b 加载：下载器修复+FFmpeg+服务唯一识别');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

@@ -45,6 +45,21 @@ def _open_browser():
 
 if __name__ == "__main__":
     config.ensure_dirs()
+    # 启动前端口预检（精确识别，绝不只测端口连通）：
+    # ours    → 本应用已在运行：聚焦已有页面后退出，不重复启动
+    # foreign → 端口被其他程序占用：明确报错退出（绝不打开别人的页面）
+    # down    → 端口空闲：正常启动
+    from open_page import probe_port, open_page as _open_page_url
+
+    _pre = probe_port(config.PORT, config.APP_ID)
+    if _pre == "foreign":
+        print(f"[错误] 端口 {config.PORT} 已被其他程序占用，无法启动本应用。")
+        print("[解决] 请关闭占用该端口的程序后重试。")
+        sys.exit(1)
+    if _pre == "ours":
+        print(f"[提示] 服务已在运行中：http://{config.HOST}:{config.PORT}/，聚焦已有页面。")
+        _open_page_url(f"http://{config.HOST}:{config.PORT}/", config.PORT)
+        sys.exit(0)
     # uvicorn.run 的 dictConfig 只重设 handlers/level，不清已有 filters
     logging.getLogger("uvicorn.access").addFilter(_QuietAccessFilter())
     threading.Thread(target=_open_browser, daemon=True).start()

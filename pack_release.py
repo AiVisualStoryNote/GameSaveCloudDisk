@@ -25,6 +25,7 @@ COPY_TOP = [
     "python",
     "passion",
     "help",
+    "ffmpeg",
     ".versions",
     "AGENTS.md",
     "docs",
@@ -46,7 +47,7 @@ EXCLUDE_PATTERNS = [
     ".trae",
 ]
 
-MAX_ZIP_MB = 280  # 体积守卫：超过则判定误带入大文件（yt-dlp 及依赖约 +40MB）
+MAX_ZIP_MB = 320  # 体积守卫：超过则判定误带入大文件（yt-dlp +40MB、ffmpeg.exe +45MB）
 
 
 def _excluded(name: str) -> bool:

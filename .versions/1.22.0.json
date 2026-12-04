@@ -1,0 +1,27 @@
+{
+  "version": "1.22.0",
+  "date": "2026-12-04",
+  "title": "服务唯一识别修复 + FFmpeg 内置下载器增强",
+  "summary": "修复服务启动误判：端口 8765 被其他程序（如 ShortvideoTool 资源下载服务）占用时，旧逻辑只测端口连通会误认为服务已启动而拒绝启动、并打开别人的页面；新增应用唯一标识 /api/app/identify（app_id + 安装路径哈希 instance_id），启动链路三态精确探测（ours/foreign/down），页面标题写入实例 ID 供浏览器页签精确聚焦。下载器接入 FFmpeg（发布包内置，B 站等 DASH 平台可用），并完成「下载到网盘」全链路真实网盘验证（云端文件字节级一致 + 下载记录.json 同步上传）。",
+  "changes": [
+    {"type": "fix", "desc": "修复启动误判根因：一键启动.bat 与 run.py 旧逻辑用 netstat/端口连通判断服务状态，端口 8765 被其他程序占用时误认为服务已运行（不启动自己的服务）且 webbrowser.open 打开的是占用者的页面；现在必须请求 /api/app/identify 校验应用唯一标识才认定为本应用"},
+    {"type": "feature", "desc": "新增应用唯一标识：GET /api/app/identify 返回 app_id（应用种类）与 instance_id（安装路径 SHA1 前 8 位，同一份安装恒定）；启动探测三态化——ours（聚焦页签）/ foreign（明确报「端口被其他程序占用」并拒绝启动）/ down（正常启动），杜绝模糊判断"},
+    {"type": "feature", "desc": "浏览器页签精确聚焦：前端把 instance_id 写入页面标题（游戏存档云备份管理器 · <id>），枚举窗口按完整标题标记匹配，其他应用或其他安装副本的同名页签不会被误认、误聚焦"},
+    {"type": "feature", "desc": "发布包内置 FFmpeg（源自参考工程 YuE2 运行时的 88.8MB 精简版，含 mp4 muxer / mjpeg 抽帧 / libx264）：B 站等 DASH 分流平台下载合并与封面抽帧开箱即用，无需用户自行安装；引擎查找顺序新增 ffmpeg/ 目录，打包清单与 .gitignore 同步更新，体积守卫上调至 320MB"},
+    {"type": "chore", "desc": "「下载到网盘」遗留验证完成：真实百度网盘端到端测试通过——下载通用直链后自动上传，云端文件大小与本地字节级一致（788493），下载记录.json 同步上传到网盘子目录；B 站视频（DASH 双流 + FFmpeg 合并）与封面抽帧实测通过；测试临时目录与产物已全部清理"}
+  ],
+  "files": [
+    "passion/app/config.py",
+    "passion/app/api/misc.py",
+    "passion/open_page.py",
+    "passion/run.py",
+    "一键启动.bat",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/app/core/downloader/engine.py",
+    "pack_release.py",
+    ".gitignore",
+    ".versions/1.22.0.json",
+    "README.md"
+  ]
+}

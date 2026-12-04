@@ -28,13 +28,21 @@ if errorlevel 1 (
     )
 )
 
-rem 已有服务实例在运行时聚焦已有页面（无则新开），避免重复开新页签
-netstat -ano | findstr ":8765" | findstr "LISTENING" >nul 2>&1
-if not errorlevel 1 (
+rem 服务状态精确探测：请求 /api/app/identify 校验应用唯一标识，
+rem 绝不只测端口连通（端口可能被其他程序占用，误判会导致服务不启动、页面认错）
+"%PY%" "%~dp0passion\open_page.py" --probe
+set "PROBE=%errorlevel%"
+if "%PROBE%"=="0" (
     echo [提示] 服务已在运行中：http://127.0.0.1:8765/
     echo 正在聚焦已有页面，没有则新开...
     "%PY%" "%~dp0passion\open_page.py"
     exit /b 0
+)
+if "%PROBE%"=="2" (
+    echo [错误] 端口 8765 已被其他程序占用，无法启动本应用。
+    echo 请关闭占用该端口的程序后重试。
+    pause
+    exit /b 1
 )
 
 echo ==============================================

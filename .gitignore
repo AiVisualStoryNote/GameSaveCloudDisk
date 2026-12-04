@@ -4,6 +4,9 @@ save_proj/
 # ==== 便携 Python 运行时（非代码资产） ====
 python/
 
+# ==== FFmpeg 可选组件（大体积二进制，随发布包分发、不入代码库） ====
+ffmpeg/
+
 # ==== Python 缓存 ====
 __pycache__/
 *.pyc

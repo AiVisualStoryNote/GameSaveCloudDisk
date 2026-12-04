@@ -49,8 +49,8 @@ class DownloadCancelled(Exception):
 
 def _find_ffmpeg() -> str | None:
     """按 系统 PATH → 工程根目录 顺序查找 ffmpeg（可选依赖，缺失返回 None）。"""
-    exe = "ffmpeg.exe" if config.WEB_DIR.name else "ffmpeg"
     for candidate in (
+        config.ROOT_DIR / "ffmpeg" / "ffmpeg.exe",
         config.ROOT_DIR / "ffmpeg.exe",
         config.ROOT_DIR / "python" / "ffmpeg.exe",
     ):

@@ -48,3 +48,14 @@ def mark_first_run():
 def app_boot_id():
     """服务实例标识（前端心跳比对：与页面记录值不一致即服务重启过，前端自动刷新）。"""
     return {"boot_id": BOOT_ID}
+
+
+@router.get("/app/identify")
+def app_identify():
+    """应用唯一标识：启动器（bat / open_page）据此精确判断"端口上跑的是不是本应用"。
+
+    app_id 区分应用种类（别的服务占用端口时 app_id 不匹配 → 明确报端口冲突，
+    而不是误认为服务已启动）；instance_id 区分安装副本（同一份安装恒定），
+    前端把它写进页面标题，使浏览器页签可精确匹配本实例。
+    """
+    return {"app_id": config.APP_ID, "instance_id": config.instance_id(), "port": config.PORT}
