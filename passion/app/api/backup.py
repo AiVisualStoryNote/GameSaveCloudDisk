@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 
 from .. import config
 from ..core import project_store
+from ..core.downloader.engine import downloader as downloader_mod
 from ..core.engine import engine
 from ..core.project_store import ProjectError
 from ..core.registry import get_provider
@@ -129,7 +130,7 @@ def cancel_task(body: dict):
 
 @router.get("/backup/tasks")
 def tasks():
-    """进行中任务 + 调度状态 + 文件扫描信息（前端自适应轮询）。"""
+    """进行中任务 + 调度状态 + 文件扫描信息 + 下载器任务（前端自适应轮询）。"""
     schedules = []
     file_scans = {}
     for p in project_store.list_projects():
@@ -147,6 +148,20 @@ def tasks():
             )
         file_scans[p["name"]] = {"last_scan": p.get("last_file_scan")}
     jobs = [j for j in engine.jobs.values() if j["status"] == "running"]
+    # 下载器任务：全量快照（含刚结束的，供前端恢复任务对话框 / 收尾刷新）
+    dl_jobs = []
+    for (project, cloud), job in downloader_mod.jobs.items():
+        dl_jobs.append({
+            "job_id": job["job_id"],
+            "project": project,
+            "cloud": cloud,
+            "status": job["status"],
+            "url": job.get("url"),
+            "platform": job.get("platform"),
+            "sub_dir": job.get("sub_dir"),
+            "cloud_upload": job.get("cloud_upload"),
+            "finished": job["status"] != "running",
+        })
     # 近期结束任务（15 秒内）：前端据此做一次性结果提示（如"完全一致，无需备份"）
     now = time.time()
     recent = [
@@ -163,7 +178,7 @@ def tasks():
         for j in engine.jobs.values()
         if j["status"] != "running" and j.get("_done_ts") and now - j["_done_ts"] < 15
     ]
-    return {"jobs": jobs, "recent": recent, "schedules": schedules, "file_scans": file_scans}
+    return {"jobs": jobs, "recent": recent, "schedules": schedules, "file_scans": file_scans, "dl_jobs": dl_jobs}
 
 
 @router.get("/projects/{name}/backup/history")

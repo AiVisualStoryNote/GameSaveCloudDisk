@@ -18,6 +18,16 @@ if not exist "%APP%" (
     exit /b 1
 )
 
+rem 依赖自检：yt-dlp 缺失时自动补装（下载器功能依赖；失败仅提示不阻断备份功能启动）
+"%PY%" -c "import yt_dlp" >nul 2>nul
+if errorlevel 1 (
+    echo [提示] 首次使用检测到缺少 yt-dlp 依赖，正在自动安装（视频下载器功能）...
+    "%PY%" -m pip install -r "%~dp0passion\requirements.txt" --quiet --no-warn-script-location
+    if errorlevel 1 (
+        echo [警告] yt-dlp 安装失败，视频下载器功能暂不可用（备份功能不受影响）。请检查网络后重试。
+    )
+)
+
 rem 已有服务实例在运行时聚焦已有页面（无则新开），避免重复开新页签
 netstat -ano | findstr ":8765" | findstr "LISTENING" >nul 2>&1
 if not errorlevel 1 (

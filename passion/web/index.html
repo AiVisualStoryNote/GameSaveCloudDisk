@@ -116,13 +116,52 @@
 
         <!-- 网盘页签（同步目录缺失时内容区整区禁用，仅页签头可切换查看） -->
         <div class="cloud-zone" :class="{ disabled: syncMissing }">
-        <el-tabs v-model="activeCloud" class="cloud-tabs" @tab-change="loadCookies(activeCloud)">
+        <el-tabs v-model="activeCloud" class="cloud-tabs" :before-leave="beforeCloudLeave" @tab-change="cloudTabChanged">
           <el-tab-pane v-for="c in cloudIds" :key="c" :name="c">
             <template #label>
               <span class="tab-label"><el-icon><Coin /></el-icon>{{ cloudNames[c] }}</span>
             </template>
 
             <template v-if="projectDetail.clouds[c]">
+              <!-- 下载器（三个页签相互独立：链接 / 子目录 / 凭证 / 历史均按页签隔离） -->
+              <div class="card card-dl">
+                <div class="card-title"><el-icon><Download /></el-icon>下载器<el-tag size="small" type="info" effect="plain" style="margin-left:8px">{{ cloudNames[c] }}独立数据</el-tag></div>
+                <div class="row dl-row">
+                  <el-input v-model="dl.urlDraft[c]" class="dl-url" placeholder="粘贴视频链接（哔哩哔哩 / 抖音 / 小红书 / YouTube 或通用直链）" clearable @input="onDlInput(c)" />
+                  <el-select v-model="dl.platformSel[c]" style="width:150px" @change="onPlatformChange(c)">
+                    <el-option label="自动识别" value="auto" />
+                    <el-option label="哔哩哔哩" value="bilibili" />
+                    <el-option label="抖音" value="douyin" />
+                    <el-option label="小红书" value="xiaohongshu" />
+                    <el-option label="YouTube" value="youtube" />
+                    <el-option label="通用（无需凭证）" value="general" />
+                  </el-select>
+                  <span class="dlg-footer-hint dl-detect-hint">{{ dlDetectHint(c) }}</span>
+                </div>
+                <div class="row dl-row" style="align-items:center">
+                  <span class="lbl">下载子目录</span>
+                  <el-tag v-if="dl.settings[c] && dl.settings[c].sub_dir" size="small" type="success" effect="plain" class="dl-subdir">{{ dl.settings[c].sub_dir }}</el-tag>
+                  <span v-else class="dlg-footer-hint" style="color:var(--warn)">未选择（开始下载前必须选择）</span>
+                  <el-button size="small" type="primary" plain @click="openDlDirDlg(c)"><el-icon><FolderAdd /></el-icon>&nbsp;选择目录</el-button>
+                  <span class="dlg-footer-hint">下载的文件保存在同步目录下的该子文件夹中</span>
+                </div>
+                <div class="row dl-row" style="align-items:center">
+                  <el-checkbox v-model="dl.settings[c].skip_existing" @change="v => saveDlSettings(c, { skip_existing: !!v })">跳过已有同名文件</el-checkbox>
+                  <div class="dl-switch-box">
+                    <el-switch v-model="dl.settings[c].cloud_upload" @change="v => onCloudUploadChange(c, !!v)" />
+                    <span class="dl-switch-label">下载到网盘</span>
+                    <span class="dlg-footer-hint">开启后每个文件下载完成会自动上传到网盘备份目标目录（需已选择目标目录）；关闭仅下载到本地不上传</span>
+                  </div>
+                </div>
+                <div class="row dl-row dl-actions" style="align-items:center">
+                  <el-button type="primary" :loading="dlStarting[c]" @click="dlStart(c)"><el-icon><VideoPlay /></el-icon>&nbsp;开始下载</el-button>
+                  <el-button :disabled="!dlRunningTask(c)" @click="openDlTaskDlg(c)"><el-icon><Monitor /></el-icon>&nbsp;查看任务</el-button>
+                  <el-button @click="openDlHistory(c)"><el-icon><List /></el-icon>&nbsp;任务历史</el-button>
+                  <el-button @click="openDlCookieMgr(c)"><el-icon><Key /></el-icon>&nbsp;下载器凭证</el-button>
+                  <span v-if="dl.settings[c] && dl.settings[c].ffmpeg_available === false" class="dlg-footer-hint" style="color:var(--warn)">未检测到 FFmpeg：B 站等分流转平台可能下载失败，通用直链不受影响</span>
+                </div>
+              </div>
+
               <!-- 凭据（可折叠：默认展开，收起后仅显示组标题） -->
               <div class="card card-collapsible">
                 <div class="card-title card-toggle" @click="credOpen[c] = !credOpen[c]">
@@ -778,6 +817,227 @@
         </template>
       </template>
     </el-dialog>
+    <!-- ============ 下载子目录选择对话框 ============ -->
+    <el-dialog v-model="dlgDlDir.visible" title="选择下载子目录" width="580px" align-center>
+      <div class="dl-dir-sync-path">当前同步目录：<b>{{ dlgDlDir.syncPath || '未设置（请先选择同步目录）' }}</b></div>
+      <el-table :data="dlgDlDir.dirs" size="small" v-loading="dlgDlDir.loading" height="240" empty-text="同步目录下暂无子目录（可下方新建）"
+                highlight-current-row @current-change="dlgDlDir.selected = $event">
+        <el-table-column label="目录名" min-width="240">
+          <template #default="{ row }">
+            <div class="file-name-cell"><el-icon><Folder /></el-icon><span>{{ row.name }}</span></div>
+          </template>
+        </el-table-column>
+        <el-table-column label="修改时间" width="160">
+          <template #default="{ row }">{{ fmtTime(row.mtime) }}</template>
+        </el-table-column>
+      </el-table>
+      <div class="dlg-toolbar" style="margin-top:10px">
+        <el-input v-model="dlgDlDir.newName" size="small" style="width:220px" placeholder="新子目录名称" @keyup.enter="dlDirCreate" />
+        <el-button size="small" type="primary" plain :loading="dlgDlDir.creating" @click="dlDirCreate"><el-icon><FolderAdd /></el-icon>&nbsp;新建子目录</el-button>
+        <span class="dlg-footer-hint">子目录创建在同步目录根下（一级目录）</span>
+      </div>
+      <template #footer>
+        <span class="dlg-footer-hint" style="float:left;line-height:32px">{{ dlgDlDir.selected ? '已选中：' + dlgDlDir.selected.name : '请单击选中一个子目录（必选，下载文件将保存到这里）' }}</span>
+        <el-button @click="dlgDlDir.visible = false">取消</el-button>
+        <el-button type="primary" :disabled="!dlgDlDir.selected" @click="dlDirConfirm">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 下载任务对话框（运行中锁定：不可关闭、不可后台） ============ -->
+    <el-dialog v-model="dlgDlTask.visible" :title="'下载任务 · ' + (dlgDlTask.cloud ? cloudNames[dlgDlTask.cloud] : '')" width="720px" top="5vh"
+               :close-on-click-modal="false" :close-on-press-escape="false" :show-close="false" class="dl-task-dialog">
+      <template v-if="dlgDlTask.task">
+        <div class="dl-task-status">
+          <el-tag :type="dlTaskTagType(dlgDlTask.task.status)" effect="dark" size="small">{{ dlTaskStatusText(dlgDlTask.task) }}</el-tag>
+          <span class="dlg-footer-hint">{{ dlgDlTask.task.message }}</span>
+          <span class="dlg-footer-hint" style="margin-left:auto">{{ dlgDlTask.task.done }}/{{ dlgDlTask.task.total }} 个文件<template v-if="dlgDlTask.task.cloud_upload"> · 下载到网盘已开启</template></span>
+        </div>
+        <div class="dl-progress-block">
+          <div class="dl-progress-label">下载到本地</div>
+          <el-progress :percentage="Math.min(100, Math.round(dlgDlTask.task.download_progress || 0))" :stroke-width="12" striped striped-flow :status="dlgDlTask.task.status === 'failed' ? 'exception' : (dlgDlTask.task.status === 'completed' ? 'success' : undefined)" />
+        </div>
+        <div class="dl-progress-block" v-if="dlgDlTask.task.cloud_upload">
+          <div class="dl-progress-label">上传到网盘</div>
+          <el-progress :percentage="Math.min(100, Math.round(dlgDlTask.task.upload_progress || 0))" :stroke-width="12" striped striped-flow :status="dlgDlTask.task.upload_progress !== null && dlgDlTask.task.upload_progress >= 100 ? 'success' : undefined" />
+        </div>
+        <el-table :data="dlgDlTask.task.items" size="small" height="170" class="dl-items-table" empty-text="正在解析视频信息…">
+          <el-table-column label="文件" min-width="230">
+            <template #default="{ row }"><span class="dl-item-title" :title="row.title">{{ row.title }}</span></template>
+          </el-table-column>
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tooltip v-if="row.error" :content="row.error" placement="top"><el-tag size="small" type="danger" effect="plain">{{ dlItemStatusText(row) }}</el-tag></el-tooltip>
+              <el-tag v-else size="small" :type="dlItemTagType(row.status)" effect="plain">{{ dlItemStatusText(row) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="进度" width="160">
+            <template #default="{ row }">
+              <el-progress v-if="row.status === 'downloading' || row.status === 'processing'" :percentage="Math.min(100, Math.round(row.progress))" :stroke-width="8" />
+              <span v-else-if="row.status === 'completed'" class="dl-ok">✓ 已完成</span>
+              <span v-else-if="row.status === 'extracting'" class="dlg-footer-hint">解析中…</span>
+              <span v-else style="color:var(--text-faint)">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="速度" width="100">
+            <template #default="{ row }">{{ row.status === 'downloading' && row.speed ? fmtSpeed(row.speed) : '—' }}</template>
+          </el-table-column>
+        </el-table>
+        <div class="dl-log-box" ref="dlLogBox">
+          <div v-for="(line, i) in (dlgDlTask.task.logs || [])" :key="i" class="dl-log-line">{{ line }}</div>
+          <div v-if="!(dlgDlTask.task.logs || []).length" class="dl-log-line" style="color:var(--text-faint)">暂无日志</div>
+        </div>
+      </template>
+      <template #footer>
+        <span class="dlg-footer-hint" style="float:left;line-height:32px">下载过程中本页面处于锁定状态：不能切换页签 / 项目，也不能后台运行</span>
+        <el-button v-if="dlgDlTask.task && dlgDlTask.task.status === 'running'" type="danger" plain @click="stopDlTask">停止下载</el-button>
+        <el-button v-else type="primary" @click="closeDlTaskDlg">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 下载器凭证对话框（四平台页签，各平台独立列表） ============ -->
+    <el-dialog v-model="dlgDlCookieMgr.visible" :title="'下载器凭证 · ' + (dlgDlCookieMgr.cloud ? cloudNames[dlgDlCookieMgr.cloud] : '')" width="780px">
+      <el-tabs v-model="dlgDlCookieMgr.activeTab">
+        <el-tab-pane v-for="p in dlPlatforms" :key="p.id" :name="p.id">
+          <template #label>{{ p.label }}</template>
+          <div class="dlg-toolbar">
+            <el-button type="primary" size="small" @click="dlCmAdd"><el-icon><Plus /></el-icon>&nbsp;新增凭证</el-button>
+            <div class="flex-sp"></div>
+            <span class="dlg-footer-hint">粘贴自浏览器登录该平台网页版后的完整 Cookie（F12 → Network → 请求头 Cookie）；「使用中」的凭证在下载该平台视频时自动生效</span>
+          </div>
+          <el-table :data="(dlgDlCookieMgr.data[p.id] || {}).cookies" size="small" empty-text="暂无凭证记录，点击「新增凭证」添加">
+            <el-table-column prop="name" label="别名" min-width="110" />
+            <el-table-column label="关键字段" min-width="200">
+              <template #default="{ row }">
+                <div class="cookie-preview"><span v-for="(v, k) in (row.fields_masked || {})" :key="k" style="margin-right:10px">{{ k }}={{ v }}</span></div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="96">
+              <template #default="{ row }">
+                <el-tag v-if="row.is_current" size="small" type="success">使用中</el-tag>
+                <el-tag v-else size="small" type="info">未选用</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="检测" width="160">
+              <template #default="{ row }">
+                <span v-if="row.uname" class="dl-ok" style="font-size:12px">{{ row.uname }}</span>
+                <span v-else-if="row.last_validate" style="font-size:12px;color:var(--text-dim)">{{ row.last_validate }}</span>
+                <span v-else style="font-size:12px;color:var(--text-faint)">未检测</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="196" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" :disabled="row.is_current" @click="dlCmSelect(row)">选用</el-button>
+                <el-button link type="primary" size="small" :loading="dlgDlCookieMgr.checking === row.id" @click="dlCmCheck(row)">检测</el-button>
+                <el-button link size="small" @click="dlCmEdit(row)">编辑</el-button>
+                <el-button link type="danger" size="small" @click="dlCmDelete(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+      <template #footer><el-button @click="dlgDlCookieMgr.visible = false">关闭</el-button></template>
+    </el-dialog>
+
+    <!-- ============ 下载器凭证编辑对话框（新增/编辑共用） ============ -->
+    <el-dialog v-model="dlgDlCookieEditor.visible" :title="(dlgDlCookieEditor.editing ? '编辑' : '新增') + '凭证 · ' + dlPlatformLabel(dlgDlCookieEditor.platform)" width="680px" append-to-body>
+      <div style="padding:2px">
+        <div style="margin-bottom:14px">
+          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">凭证别名（平台内唯一）</div>
+          <el-input v-model="dlgDlCookieEditor.name" placeholder="如：主账号 / 小号" />
+        </div>
+        <div style="margin-bottom:14px">
+          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">完整 Cookie 字符串（浏览器登录该平台网页版 → F12 → Network 任选请求 → 复制请求头 Cookie）</div>
+          <el-input v-model="dlgDlCookieEditor.cookie_text" type="textarea" :rows="6" class="cookie-editor-raw"
+                    placeholder="SESSDATA=xxx; bili_jct=xxx; ...    或    sessionid=xxx; ttwid=xxx; ..." />
+        </div>
+        <div>
+          <div style="color:var(--text-dim);font-size:12px;margin-bottom:6px">自动解析的关键字段（实时）</div>
+          <el-alert v-if="dlgDlCookieEditor.cookie_text && dlEditorMissing.length" type="warning" :closable="false" show-icon
+                    :title="'缺少必需字段：' + dlEditorMissing.join('、')" style="margin-bottom:10px" />
+          <el-table :data="dlEditorFields" size="small" class="field-table" height="200" empty-text="在上方粘贴 Cookie 后自动解析">
+            <el-table-column prop="name" label="字段名" width="180" />
+            <el-table-column label="值（掩码）" min-width="200">
+              <template #default="{ row }"><span class="cookie-preview">{{ row.masked }}</span></template>
+            </el-table-column>
+            <el-table-column label="说明" width="140">
+              <template #default="{ row }">
+                <el-tag v-if="row.kind === '必需'" size="small" type="danger">必需</el-tag>
+                <el-tag v-else-if="row.kind === '可选'" size="small" type="info">可选</el-tag>
+                <el-tag v-else size="small" type="info" plain>其他</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="dlgDlCookieEditor.visible = false">取消</el-button>
+        <el-button type="primary" :loading="dlgDlCookieEditor.saving" @click="saveDlCookie">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 任务历史抽屉（URL 历史 + 已下载记录） ============ -->
+    <el-drawer v-model="drawerDlHistory.visible" :title="'任务历史 · ' + (drawerDlHistory.cloud ? cloudNames[drawerDlHistory.cloud] : '')" size="62%">
+      <el-tabs v-model="drawerDlHistory.tab">
+        <el-tab-pane label="下载历史（URL）" name="url">
+          <div class="dlg-toolbar">
+            <el-button size="small" type="danger" plain :disabled="!drawerDlHistory.urlSelection.length" @click="dlHistDeleteSelected">
+              <el-icon><Delete /></el-icon>&nbsp;删除所选（{{ (drawerDlHistory.urlSelection || []).length }}）
+            </el-button>
+            <div class="flex-sp"></div>
+            <span class="dlg-footer-hint">「选用地址」把该链接回填到下载器输入框，方便重复下载、避免重新粘贴</span>
+          </div>
+          <el-table :data="drawerDlHistory.history" size="small" height="520" empty-text="暂无下载历史（开始一次下载后自动记录）"
+                    @selection-change="drawerDlHistory.urlSelection = $event">
+            <el-table-column type="selection" width="42" />
+            <el-table-column prop="created_at" label="时间" width="160" />
+            <el-table-column label="链接" min-width="300">
+              <template #default="{ row }"><span class="dl-hist-url" :title="row.url">{{ row.url }}</span></template>
+            </el-table-column>
+            <el-table-column label="操作" width="110" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="dlHistUse(row)">选用地址</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane label="已下载记录" name="records">
+          <div class="dlg-toolbar">
+            <el-button size="small" plain :loading="drawerDlHistory.uploading" :disabled="!(dl.settings[drawerDlHistory.cloud] || {}).sub_dir" @click="dlRecordsUpload" title="把下载记录 JSON 上传到网盘备份目标目录存档">
+              <el-icon><Upload /></el-icon>&nbsp;上传记录到网盘
+            </el-button>
+            <div class="flex-sp"></div>
+            <span class="dlg-footer-hint">开启「下载到网盘」时记录会自动随文件上传；封面缩略图需本机安装 FFmpeg</span>
+          </div>
+          <el-table :data="drawerDlHistory.records" size="small" height="490" empty-text="暂无下载记录（完成一次下载后自动生成）">
+            <el-table-column label="封面" width="96">
+              <template #default="{ row }">
+                <el-image v-if="row.thumbnail" class="dl-thumb" fit="cover"
+                          :src="'/api/projects/' + encodeURIComponent(selectedName) + '/downloader/' + drawerDlHistory.cloud + '/thumbnail?file=' + encodeURIComponent(row.thumbnail)"
+                          :preview-src-list="['/api/projects/' + encodeURIComponent(selectedName) + '/downloader/' + drawerDlHistory.cloud + '/thumbnail?file=' + encodeURIComponent(row.thumbnail)]"
+                          preview-teleported hide-on-click-modal />
+                <el-image v-else-if="row.thumbnail_url" class="dl-thumb" fit="cover" :src="row.thumbnail_url">
+                  <template #error><div class="dl-thumb-fallback"><el-icon><VideoPlay /></el-icon></div></template>
+                </el-image>
+                <div v-else class="dl-thumb-fallback"><el-icon><VideoPlay /></el-icon></div>
+              </template>
+            </el-table-column>
+            <el-table-column label="标题 / 文件" min-width="240">
+              <template #default="{ row }">
+                <div class="dl-rec-title" :title="row.title">{{ row.title || row.file }}</div>
+                <div class="dl-rec-sub" :title="row.file">{{ row.file }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="平台" width="92">
+              <template #default="{ row }"><el-tag size="small" type="info" effect="plain">{{ dlPlatformLabel(row.platform) || '通用' }}</el-tag></template>
+            </el-table-column>
+            <el-table-column label="大小" width="88">
+              <template #default="{ row }">{{ row.size ? fmtBytes(row.size) : '—' }}</template>
+            </el-table-column>
+            <el-table-column prop="downloaded_at" label="下载时间" width="160" />
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </el-drawer>
   </el-container>
   </script>
 
@@ -785,6 +1045,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=20261203h"></script>
+  <script src="/app.js?v=20261204a"></script>
 </body>
 </html>

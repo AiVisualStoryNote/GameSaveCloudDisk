@@ -46,7 +46,7 @@ EXCLUDE_PATTERNS = [
     ".trae",
 ]
 
-MAX_ZIP_MB = 200  # 体积守卫：超过则判定误带入大文件
+MAX_ZIP_MB = 280  # 体积守卫：超过则判定误带入大文件（yt-dlp 及依赖约 +40MB）
 
 
 def _excluded(name: str) -> bool:

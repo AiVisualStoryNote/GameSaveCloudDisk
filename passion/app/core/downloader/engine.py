@@ -1,0 +1,698 @@
+# -*- coding: utf-8 -*-
+"""视频下载引擎：yt-dlp 集成、任务线程模型、取消、上传网盘衔接、封面抽帧。
+
+移植自参考工程 download_spider_tool 的 server.py（_download_one / _run_download），
+改造要点：
+- 任务按 (project, cloud) 隔离，每页签同时仅一个任务，与备份引擎共用页签锁互斥；
+- 下载目录 = 同步目录/<下载子目录>；上传阶段逐文件调 Provider.upload_file；
+- 下载记录写入项目数据目录 records.json（增量），开关开启时上传"下载记录.json"到网盘；
+- 一期不做浏览器兼容转码，保留原始文件；封面抽帧依赖 FFmpeg（可选）。
+"""
+from __future__ import annotations
+
+import copy
+import re
+import shutil
+import subprocess
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from ... import config
+from ...providers.base import CloudProvider, ProviderError
+from .. import project_store
+from ..registry import get_provider
+from . import store
+from .platforms import COOKIE_DOMAINS, PLATFORMS, detect_platform, write_netscape_cookiefile
+
+MAX_CONCURRENCY = 3          # 单任务内并发下载线程数（与参考工程默认一致）
+DOWNLOAD_CANCELLED_HINT = "下载已由用户停止"
+
+# 内容级元信息（写入 records.json）
+_RECORD_META_KEYS = (
+    "title", "description", "uploader", "uploader_id", "channel",
+    "channel_id", "creator", "artist", "album", "track", "genre",
+    "tags", "categories", "duration", "view_count", "like_count",
+    "comment_count", "upload_date", "timestamp", "release_date",
+    "location", "age_limit", "availability", "live_status",
+    "channel_follower_count",
+)
+_RECORD_MEDIA_KEYS = ("resolution", "width", "height", "fps", "ext")
+
+
+class DownloadCancelled(Exception):
+    """任务被用户停止：progress_hook / 循环检查点抛出。"""
+
+
+def _find_ffmpeg() -> str | None:
+    """按 系统 PATH → 工程根目录 顺序查找 ffmpeg（可选依赖，缺失返回 None）。"""
+    exe = "ffmpeg.exe" if config.WEB_DIR.name else "ffmpeg"
+    for candidate in (
+        config.ROOT_DIR / "ffmpeg.exe",
+        config.ROOT_DIR / "python" / "ffmpeg.exe",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("ffmpeg")
+
+
+_FFMPEG_CACHE: dict = {"path": None, "checked": False}
+_FFMPEG_LOCK = threading.Lock()
+
+
+def ffmpeg_path() -> str | None:
+    with _FFMPEG_LOCK:
+        if not _FFMPEG_CACHE["checked"]:
+            _FFMPEG_CACHE["path"] = _find_ffmpeg()
+            _FFMPEG_CACHE["checked"] = True
+        return _FFMPEG_CACHE["path"]
+
+
+def reset_ffmpeg_cache() -> None:
+    with _FFMPEG_LOCK:
+        _FFMPEG_CACHE["path"] = None
+        _FFMPEG_CACHE["checked"] = False
+
+
+def _yt_dlp_js_runtime_options() -> dict:
+    """探测可用的 JavaScript 运行时（deno/node/bun），供新版 yt-dlp 解析 YouTube 使用。
+
+    格式要求：{runtime: {config}}，config 至少含 {"path": 二进制路径}。
+    """
+    runtimes: dict = {}
+    for name in ("deno", "node", "bun"):
+        path = shutil.which(name)
+        if path:
+            runtimes[name] = {"path": path}
+    return {"js_runtimes": runtimes} if runtimes else {}
+
+
+def _friendly_error(exc: Exception) -> str:
+    """把 yt-dlp 异常转成面向用户的短错误文案。"""
+    text = str(exc) or exc.__class__.__name__
+    text = re.sub(r"\s+", " ", text).strip()
+    lowered = text.lower()
+    if "sign in to confirm" in lowered or "bot" in lowered and "youtube" in lowered:
+        return "YouTube 要求登录验证：请在下载器凭证中配置有效的 YouTube 登录 Cookie"
+    if "cookie" in lowered and ("no longer valid" in lowered or "expired" in lowered):
+        return "平台 Cookie 已失效：请在下载器凭证中更新该平台的登录 Cookie"
+    if "requested format" in lowered and "not available" in lowered:
+        return "未找到可下载的视频格式（B 站等 DASH 平台需要安装 FFmpeg 后重试）"
+    if "unsupported url" in lowered:
+        return "不支持的链接格式：平台可能已调整页面结构，或该链接不属于可识别的视频页"
+    return text[:400]
+
+
+class DownloadEngine:
+    """进程内单例：按 (project, cloud) 管理下载任务，每页签同时仅一个。"""
+
+    def __init__(self):
+        self.jobs: dict[tuple, dict] = {}   # (project, cloud) -> job
+
+    # ---------- 对外入口 ----------
+    def running_for(self, project: str, cloud: str) -> bool:
+        job = self.jobs.get((project, cloud))
+        return bool(job and job["status"] == "running")
+
+    def any_running_for_project(self, project: str) -> bool:
+        return any(
+            k[0] == project and j["status"] == "running" for k, j in self.jobs.items()
+        )
+
+    def snapshot(self, project: str, cloud: str) -> dict | None:
+        job = self.jobs.get((project, cloud))
+        return copy.deepcopy(job) if job else None
+
+    def start(
+        self,
+        project: str,
+        cloud: str,
+        url: str,
+        platform: str,
+        skip_existing: bool,
+        cloud_upload: bool,
+    ) -> str:
+        """启动下载任务；校验通过返回 job_id，业务冲突抛 ProviderError / 409 由 API 层转换。"""
+        data = project_store.load(project)
+        sync_path = data.get("sync_path")
+        if not sync_path:
+            raise ProviderError("请先为项目选择同步目录", "API_ERROR")
+        if data.get("is_file"):
+            raise ProviderError("同步对象为单个文件，下载器需要目录型同步目录", "API_ERROR")
+        if not Path(sync_path).is_dir():
+            raise ProviderError(f"本地同步目录不存在：{sync_path}", "API_ERROR")
+        settings = store.load_settings(project, cloud)
+        sub_dir = settings.get("sub_dir")
+        if not sub_dir:
+            raise ProviderError("请先选择下载子目录", "API_ERROR")
+
+        cfg = data["clouds"][cloud]
+        if cloud_upload:
+            if cfg.get("target_dir") is None:
+                raise ProviderError("开启「下载到网盘」前，请先在备份目标目录中选择网盘文件夹", "API_ERROR")
+
+        if (project, cloud) in self.jobs and self.jobs[(project, cloud)]["status"] == "running":
+            raise ProviderError("当前页签已有下载任务进行中", "API_ERROR")
+
+        # 平台解析：general=强制通用（匿名）；四平台=用户显式选择；auto=按 URL 识别
+        if platform == "general":
+            resolved_platform = ""
+        elif platform in PLATFORMS:
+            resolved_platform = platform
+        else:
+            resolved_platform = detect_platform(url) or ""
+        job_id = f"dl_{int(time.time())}_{threading.get_ident() % 10000}"
+        job = {
+            "job_id": job_id,
+            "project": project,
+            "cloud": cloud,
+            "url": url,
+            "platform": resolved_platform or detect_platform(url),
+            "sub_dir": sub_dir,
+            "skip_existing": bool(skip_existing),
+            "cloud_upload": bool(cloud_upload),
+            "status": "running",
+            "phase": "preparing",       # preparing / downloading / uploading
+            "message": "正在准备下载…",
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "finished_at": None,
+            "total": 0,
+            "done": 0,
+            "download_progress": 0.0,
+            "upload_progress": None,    # 未开启/未开始上传 = None
+            "items": [],
+            "logs": [],
+            "cancel": False,
+        }
+        self.jobs[(project, cloud)] = job
+        threading.Thread(target=self._worker, args=(job,), daemon=True, name=f"dl-{job_id}").start()
+        return job_id
+
+    def cancel(self, project: str, cloud: str) -> bool:
+        job = self.jobs.get((project, cloud))
+        if not job or job["status"] != "running" or job.get("cancel"):
+            return False
+        job["cancel"] = True
+        self._log(job, "收到停止请求，正在中断当前下载…")
+        return True
+
+    # ---------- 任务主流程 ----------
+    def _log(self, job: dict, msg: str):
+        job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+        del job["logs"][:-200]
+
+    def _check_cancel(self, job: dict):
+        if job.get("cancel"):
+            raise DownloadCancelled()
+
+    def _worker(self, job: dict):
+        # 延迟导入备份引擎（备份 engine.py 顶层 import 本模块，避免循环导入）
+        from ..engine import engine as backup_engine
+
+        lock = backup_engine.tab_lock(job["project"], job["cloud"])
+        if not lock.acquire(blocking=False):
+            job["status"] = "failed"
+            job["message"] = "该页签已有备份任务进行中，请等待完成后再下载"
+            job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            return
+        try:
+            self._download_phase(job)
+            if job["status"] == "running" and job.get("cloud_upload"):
+                self._upload_phase(job)
+            self._finalize(job)
+        except DownloadCancelled:
+            job["status"] = "stopped"
+            job["message"] = DOWNLOAD_CANCELLED_HINT
+            self._log(job, "任务已停止（已完成的文件保留）")
+        except ProviderError as e:
+            job["status"] = "failed"
+            job["message"] = e.message
+            self._log(job, f"失败：{e.message}")
+        except Exception as e:
+            job["status"] = "failed"
+            job["message"] = f"未预期错误：{_friendly_error(e)}"
+            self._log(job, traceback.format_exc()[-500:])
+        finally:
+            lock.release()
+            job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    def _finalize(self, job: dict):
+        if job["status"] != "running":
+            return
+        items = job["items"]
+        failed = [i for i in items if i["status"] == "failed"]
+        upload_failed = [i for i in items if i.get("upload_status") == "failed"]
+        if failed or upload_failed:
+            job["status"] = "completed_with_errors"
+            job["message"] = f"部分失败：下载失败 {len(failed)} 个" + (
+                f"，上传失败 {len(upload_failed)} 个" if upload_failed else ""
+            )
+        else:
+            job["status"] = "completed"
+            job["message"] = "下载完成" + ("（已全部上传到网盘）" if job.get("cloud_upload") else "")
+
+    def _set_items(self, job: dict, titles: list[tuple[str, str]]):
+        job["items"] = [
+            {
+                "id": str(i),
+                "title": title,
+                "url": url,
+                "status": "queued",
+                "progress": 0.0,
+                "downloaded_bytes": 0,
+                "total_bytes": 0,
+                "speed": None,
+                "eta": None,
+                "filename": "",
+                "error": "",
+                "upload_status": None,
+            }
+            for i, (title, url) in enumerate(titles)
+        ]
+        job["total"] = len(titles)
+
+    def _update_item(self, job: dict, item_id: str, **updates):
+        for item in job["items"]:
+            if item["id"] == item_id:
+                item.update(updates)
+                break
+        self._recompute(job)
+
+    def _recompute(self, job: dict):
+        items = job["items"]
+        if items:
+            job["download_progress"] = round(
+                sum(float(i.get("progress", 0)) for i in items) / len(items), 1
+            )
+            job["done"] = sum(1 for i in items if i["status"] in ("completed", "skipped"))
+
+    # ---------- 下载阶段 ----------
+    def _download_phase(self, job: dict):
+        project, cloud = job["project"], job["cloud"]
+        data = project_store.load(project)
+        sync_path = Path(data["sync_path"])
+        directory = sync_path / job["sub_dir"]
+        directory.mkdir(parents=True, exist_ok=True)
+
+        cookiefile, cookie_name = self._make_cookiefile(project, cloud, job.get("platform"))
+        try:
+            self._log(job, f"下载子目录：{job['sub_dir']}")
+            if cookie_name:
+                self._log(job, f"使用平台凭证：{cookie_name}")
+            elif job.get("platform"):
+                self._log(job, "该平台未配置凭证，将以匿名方式下载（受限时请在下载器凭证中配置）")
+
+            urls = self._resolve_urls(job, cookiefile)
+            job["phase"] = "downloading"
+            job["message"] = "正在下载…" if len(urls) > 1 else "正在解析视频信息…"
+            self._set_items(job, urls)
+            if len(job["items"]) == 1:
+                # 单视频模式：解析出真实标题前先占位（progress_hook 回填）
+                job["items"][0]["title"] = "正在解析视频…"
+
+            cancel_event = threading.Event()
+            executor = ThreadPoolExecutor(max_workers=MAX_CONCURRENCY, thread_name_prefix="gscd-dl")
+            futures = {}
+            try:
+                for item in job["items"]:
+                    if job["cancel"] or cancel_event.is_set():
+                        break
+                    future = executor.submit(
+                        self._download_one,
+                        job, item["id"], item["url"], directory, cancel_event,
+                        cookiefile, bool(job["skip_existing"]),
+                        item["title"] if len(job["items"]) > 1 else None,
+                    )
+                    futures[future] = item["id"]
+                pending = set(futures)
+                while pending:
+                    done, pending = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+                    if job["cancel"] and not cancel_event.is_set():
+                        cancel_event.set()
+                        for f in pending:
+                            f.cancel()
+                    for f in done:
+                        item_id = futures[f]
+                        try:
+                            f.result()
+                        except DownloadCancelled:
+                            self._update_item(job, item_id, status="stopped")
+                        except Exception as exc:
+                            self._update_item(
+                                job, item_id, status="failed",
+                                error=_friendly_error(exc)[:500],
+                            )
+            finally:
+                executor.shutdown(wait=False)
+
+            if job["cancel"]:
+                raise DownloadCancelled()
+        finally:
+            if cookiefile is not None:
+                try:
+                    cookiefile.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _resolve_urls(self, job: dict, cookiefile) -> list[tuple[str, str]]:
+        """解析出待下载的 [(标题, URL)] 列表；YouTube 播放列表自动展开。"""
+        url = job["url"]
+        is_playlist = job.get("platform") == "youtube" and bool(
+            parse_qs(urlsplit(url).query).get("list", [""])[0].strip()
+        )
+        if not is_playlist:
+            return [(url, url)]
+        import yt_dlp
+
+        self._log(job, "检测到 YouTube 播放列表，正在读取列表…")
+        options = {
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+            "ignoreerrors": True,
+            "quiet": True,
+            "socket_timeout": 15,
+            "retries": 3,
+        }
+        options.update(_yt_dlp_js_runtime_options())
+        if cookiefile is not None:
+            options["cookiefile"] = str(cookiefile)
+        with yt_dlp.YoutubeDL(options) as downloader:
+            info = downloader.extract_info(url, download=False)
+        entries = (info or {}).get("entries") or []
+        urls = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            entry_url = entry.get("webpage_url") or entry.get("url") or ""
+            if not str(entry_url).startswith(("http://", "https://")):
+                vid = entry.get("id")
+                entry_url = f"https://www.youtube.com/watch?v={vid}" if vid else ""
+            if entry_url:
+                urls.append((str(entry.get("title") or entry.get("id") or "未命名视频"), entry_url))
+        if not urls:
+            raise ProviderError("未能从此链接中读取到视频列表", "API_ERROR")
+        self._log(job, f"列表共 {len(urls)} 个视频")
+        return urls
+
+    def _make_cookiefile(self, project: str, cloud: str, platform: str | None):
+        """生成临时 Netscape cookiefile；无凭证返回 (None, "")。"""
+        record = store.get_active_cookie(project, cloud, platform) if platform in PLATFORMS else None
+        if not record or not record.get("fields"):
+            return None, ""
+        import tempfile
+
+        handle, temp_name = tempfile.mkstemp(prefix="gscd-dl-", suffix=".txt")
+        import os
+
+        os.close(handle)
+        path = Path(temp_name)
+        try:
+            write_netscape_cookiefile(path, record["fields"], COOKIE_DOMAINS[platform])
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise
+        return path, str(record.get("name") or "")
+
+    def _download_one(
+        self,
+        job: dict,
+        item_id: str,
+        url: str,
+        directory: Path,
+        cancel_event: threading.Event,
+        cookiefile,
+        skip_existing: bool,
+        forced_title: str | None,
+    ):
+        """单视频下载（移植参考工程 _download_one，去除抖音直链/转码）。"""
+        import yt_dlp
+
+        if job["cancel"] or cancel_event.is_set():
+            raise DownloadCancelled()
+        page_url = url
+        self._update_item(job, item_id, status="extracting")
+        created_paths: set = set()
+        completed_paths: set = set()
+        downloaded_any = False
+
+        def progress_hook(data: dict):
+            if job["cancel"] or cancel_event.is_set():
+                raise DownloadCancelled()
+            filename = data.get("filename")
+            if isinstance(filename, str):
+                path = Path(filename)
+                created_paths.add(path)
+                created_paths.add(Path(str(path) + ".part"))
+                created_paths.add(Path(str(path) + ".ytdl"))
+            info = data.get("info_dict")
+            title = info.get("title") if isinstance(info, dict) else None
+            if isinstance(title, str) and title and not forced_title:
+                self._update_item(job, item_id, title=title)
+            status = data.get("status")
+            if status == "downloading":
+                nonlocal downloaded_any
+                downloaded_any = True
+                downloaded = int(data.get("downloaded_bytes") or 0)
+                total = int(data.get("total_bytes") or data.get("total_bytes_estimate") or 0)
+                self._update_item(
+                    job, item_id,
+                    status="downloading",
+                    progress=round(min(99.9, downloaded * 100 / total), 1) if total else 0,
+                    downloaded_bytes=downloaded,
+                    total_bytes=total,
+                    speed=data.get("speed"),
+                    eta=data.get("eta"),
+                )
+                job["message"] = "正在下载…"
+            elif status == "finished":
+                self._update_item(job, item_id, status="processing", progress=99.0)
+
+        ffmpeg_binary = ffmpeg_path()
+        if forced_title:
+            import hashlib
+
+            short_id = hashlib.md5(url.encode("utf-8")).hexdigest()[:10]
+            outtmpl = str(directory / f"{store.sanitize_name(forced_title, '视频标题')} [{short_id}].%(ext)s")
+        else:
+            outtmpl = str(directory / "%(title).180B [%(id)s].%(ext)s")
+        options = {
+            "format": "bestvideo*+bestaudio/best" if ffmpeg_binary else "best[ext=mp4]/best",
+            "outtmpl": outtmpl,
+            "noplaylist": True,
+            "overwrites": not skip_existing,
+            "continuedl": False,
+            "nopart": True,
+            "quiet": True,
+            "socket_timeout": 15,
+            "retries": 3,
+            "fragment_retries": 3,
+            "extractor_retries": 3,
+            "file_access_retries": 1,
+            "progress_hooks": [progress_hook],
+            "windowsfilenames": True,
+        }
+        options.update(_yt_dlp_js_runtime_options())
+        if ffmpeg_binary:
+            options["ffmpeg_location"] = ffmpeg_binary
+        if cookiefile is not None:
+            options["cookiefile"] = str(cookiefile)
+
+        class _Logger:
+            """yt-dlp 关键日志透出到任务日志（过滤 debug 与进度噪声）。"""
+
+            _NOISE = ("[debug]", "Destination:", "Deleting", "Attached Cookies")
+
+            def debug(self, message):
+                pass
+
+            def info(self, message):
+                pass
+
+            def warning(self, message):
+                self._put(message)
+
+            def error(self, message):
+                self._put(message)
+
+            def _put(self, message):
+                text = str(message).strip()
+                if text and not any(noise in text for noise in self._NOISE):
+                    job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {text[:300]}")
+                    del job["logs"][:-200]
+
+        options["logger"] = _Logger()
+
+        try:
+            with yt_dlp.YoutubeDL(options) as downloader:
+                info = downloader.extract_info(url, download=True)
+                if not info:
+                    raise RuntimeError("平台未返回可下载的视频信息")
+                source_path = Path(downloader.prepare_filename(info))
+                created_paths.add(source_path)
+                if skip_existing and not downloaded_any and source_path.is_file():
+                    self._update_item(
+                        job, item_id, status="skipped", progress=100.0,
+                        filename=source_path.name,
+                    )
+                    self._log(job, f"已存在同名文件，跳过：{source_path.name}")
+                    return
+                output_path = source_path
+                if not output_path.is_file():
+                    # DASH 合并等场景 prepare_filename 可能与实际产物不同，按目录内最新视频兜底
+                    videos = sorted(
+                        (p for p in directory.iterdir() if p.is_file() and not p.name.endswith((".part", ".ytdl"))),
+                        key=lambda p: p.stat().st_mtime,
+                    )
+                    output_path = videos[-1] if videos else source_path
+                completed_paths.add(output_path)
+                if ffmpeg_binary:
+                    self._generate_thumbnail(output_path, job)
+                self._write_download_record(job, output_path, page_url, info, forced_title)
+                self._update_item(
+                    job, item_id, status="completed", progress=100.0,
+                    filename=output_path.name,
+                )
+                self._log(job, f"下载完成：{output_path.name}")
+        except Exception:
+            for path in created_paths:
+                if path in completed_paths:
+                    continue
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+    def _generate_thumbnail(self, video_path: Path, job: dict):
+        """FFmpeg 抽帧生成封面（失败静默，不影响下载）。"""
+        try:
+            ffmpeg = ffmpeg_path()
+            thumb_rel = Path(job["sub_dir"]) / (video_path.stem + ".jpg")
+            thumb_path = store.thumbnails_root(job["project"], job["cloud"]) / thumb_rel
+            thumb_path.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [ffmpeg, "-y", "-ss", "3", "-i", str(video_path), "-vframes", "1",
+                 "-vf", "scale=360:-2", str(thumb_path)],
+                capture_output=True, timeout=60, check=False,
+            )
+        except Exception:
+            pass
+
+    def _write_download_record(self, job: dict, output_path: Path, page_url: str, info: dict, forced_title):
+        """下载完成即写入记录（失败不影响下载结果）。"""
+        try:
+            record = {
+                "file": output_path.name,
+                "sub_dir": job["sub_dir"],
+                "downloaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "size": output_path.stat().st_size,
+                "webpage_url": page_url,
+                "platform": job.get("platform") or "",
+            }
+            extractor = str(info.get("extractor_key") or info.get("extractor") or "").strip()
+            if extractor:
+                record["platform"] = extractor
+            for key in _RECORD_META_KEYS + _RECORD_MEDIA_KEYS:
+                value = info.get(key)
+                if value is None or value == "":
+                    continue
+                if isinstance(value, (dict, tuple, list)):
+                    continue
+                record[key] = value
+            if isinstance(forced_title, str) and forced_title.strip():
+                record["title"] = forced_title.strip()
+            thumb_rel = Path(job["sub_dir"]) / (output_path.stem + ".jpg")
+            if (store.thumbnails_root(job["project"], job["cloud"]) / thumb_rel).is_file():
+                record["thumbnail"] = thumb_rel.as_posix()
+            if isinstance(info.get("thumbnail"), str) and info["thumbnail"].startswith("http"):
+                record["thumbnail_url"] = info["thumbnail"]
+            store.save_record(job["project"], job["cloud"], record)
+        except Exception:
+            pass
+
+    # ---------- 上传阶段 ----------
+    def _ensure_remote_dir(self, provider, target_handle: str, name: str) -> str:
+        """目标目录下找/建同名子目录，返回其 handle。"""
+        for node in provider.list_dir(target_handle):
+            if node.get("name") == name and node.get("is_dir"):
+                return node["id"]
+        return provider.mkdir(target_handle, name)
+
+    def _upload_phase(self, job: dict):
+        project, cloud = job["project"], job["cloud"]
+        data = project_store.load(project)
+        cfg = data["clouds"][cloud]
+        provider = get_provider(cloud, cfg.get("credential_alias"))
+        self._log(job, f"开始上传到{provider.cloud_name}：备份目标目录 / {job['sub_dir']}")
+
+        try:
+            remote_dir = self._ensure_remote_dir(provider, cfg["target_dir"], job["sub_dir"])
+        except ProviderError as e:
+            raise ProviderError(f"创建网盘子目录失败：{e.message}", e.code)
+
+        completed = [
+            item for item in job["items"]
+            if item["status"] == "completed" and item.get("filename")
+        ]
+        if not completed:
+            job["upload_progress"] = 100.0
+            self._log(job, "没有需要上传的新文件")
+            return
+
+        job["phase"] = "uploading"
+        job["message"] = "正在上传到网盘…"
+        total = len(completed)
+        directory = Path(data["sync_path"]) / job["sub_dir"]
+        for idx, item in enumerate(completed):
+            self._check_cancel(job)
+            local_file = directory / item["filename"]
+            if not local_file.is_file():
+                item["upload_status"] = "failed"
+                item["upload_error"] = "本地文件不存在"
+                continue
+            self._update_item(job, item["id"], status="uploading")
+            try:
+                provider.upload_file(
+                    local_file, remote_dir, item["filename"],
+                    progress=lambda done, t, _i=item["id"]: self._upload_progress(job, total, idx, done, t),
+                )
+                item["upload_status"] = "completed"
+                self._log(job, f"上传完成：{item['filename']}")
+            except ProviderError as e:
+                item["upload_status"] = "failed"
+                item["upload_error"] = e.message
+                self._log(job, f"上传失败：{item['filename']}（{e.message}）")
+            except DownloadCancelled:
+                raise
+            except Exception as e:
+                item["upload_status"] = "failed"
+                item["upload_error"] = str(e)[:300]
+                self._log(job, f"上传失败：{item['filename']}（{e}）")
+            job["upload_progress"] = round((idx + 1) * 100.0 / total, 1)
+
+        # 下载记录 JSON 上传到网盘（下载器区域跨机查看记录的存档）
+        if not job["cancel"]:
+            self._upload_records_file(job, provider, remote_dir)
+
+    def _upload_progress(self, job: dict, total: int, idx: int, done: int, total_bytes: int):
+        if total_bytes:
+            frac = (idx + done / total_bytes) / total * 100
+            job["upload_progress"] = round(min(99.9, frac), 1)
+
+    def _upload_records_file(self, job: dict, provider, remote_dir: str):
+        try:
+            self._check_cancel(job)
+            local = store._records_file(job["project"], job["cloud"])
+            if local.is_file():
+                provider.upload_file(local, remote_dir, "下载记录.json")
+                self._log(job, "下载记录.json 已同步上传到网盘")
+        except DownloadCancelled:
+            raise
+        except Exception as e:
+            self._log(job, f"下载记录上传网盘失败（不影响下载结果）：{e}")
+
+
+downloader = DownloadEngine()

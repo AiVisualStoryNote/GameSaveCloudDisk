@@ -22,11 +22,13 @@ from typing import Optional
 from .. import config
 from . import project_store
 from .credential_store import credential_store
+from .downloader import store as downloader_store
 from .project_store import ProjectError
 
 APP_TAG = "GameSaveCloudDisk"
 STAGING_DIR_NAME = "import_staging"
 CREDENTIALS_FILE = "credentials.json"
+DOWNLOADER_DIR_NAME = "下载器"
 
 
 class DataError(Exception):
@@ -83,6 +85,24 @@ def export_zip(dest_dir: str) -> dict:
                         if p.is_file():
                             z.write(p, f"projects/{name}/{project_store.SNAP_DIR_NAME}/{p.relative_to(root).as_posix()}")
                             snap_files += 1
+                # 下载器数据（按网盘页签独立）：设置/URL历史/下载记录直接打包，
+                # 凭据密文解密为明文 cookies.json（导入方按本机密钥重新加密落盘）
+                for cloud in config.CLOUD_IDS:
+                    cdir = base / DOWNLOADER_DIR_NAME / cloud
+                    if not cdir.is_dir():
+                        continue
+                    try:
+                        payload = downloader_store.export_payload(name, cloud)
+                        z.writestr(
+                            f"projects/{name}/{DOWNLOADER_DIR_NAME}/{cloud}/cookies.json",
+                            json.dumps(payload.get("cookies", {}), ensure_ascii=False, indent=2),
+                        )
+                    except Exception:
+                        pass  # 凭据导出失败不阻断整体导出
+                    for fname in ("settings.json", "url_history.json", "records.json"):
+                        f = cdir / fname
+                        if f.is_file():
+                            z.write(f, f"projects/{name}/{DOWNLOADER_DIR_NAME}/{cloud}/{fname}")
     except OSError as e:
         raise DataError(f"导出失败（目录不可写或磁盘异常）：{e}", status=500)
     return {
@@ -244,12 +264,23 @@ def apply_import(token: str) -> dict:
                 pdir.mkdir(parents=True, exist_ok=True)
                 (pdir / "project.json").write_text(
                     json.dumps(pdata, ensure_ascii=False, indent=2), encoding="utf-8")
-                # 2) 其余文件（file_states.json、备份历史快照）逐条解压覆盖
+                # 2) 其余文件（file_states.json、备份历史快照、下载器数据）逐条解压覆盖
                 for info in z.infolist():
                     if info.is_dir() or not info.filename.startswith(prefix):
                         continue
                     rel = info.filename[len(prefix):]
                     if rel in ("project.json", ""):
+                        continue
+                    # 下载器凭证明文 JSON：按本机密钥重新加密落盘（合并导入），不落明文
+                    dl_prefix = f"{DOWNLOADER_DIR_NAME}/"
+                    if rel.startswith(dl_prefix) and rel.endswith("cookies.json"):
+                        parts = rel[len(dl_prefix):].split("/")
+                        if len(parts) == 2 and parts[0] in config.CLOUD_IDS:
+                            try:
+                                db = json.loads(z.read(info).decode("utf-8"))
+                                downloader_store.import_payload(n, parts[0], {"cookies": db})
+                            except Exception:
+                                pass  # 下载器数据损坏不阻断项目导入
                         continue
                     target = _safe_target(pdir, rel)
                     if target is None:

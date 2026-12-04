@@ -11,6 +11,7 @@ from typing import Optional
 from .. import config
 from ..providers.base import CloudProvider, ProviderError
 from . import project_store
+from .downloader.engine import downloader
 from .registry import get_provider
 
 
@@ -108,6 +109,8 @@ class BackupEngine:
         """构建并启动备份线程；页签忙时 manual 返回 None，scheduled 等待。"""
         if self.snapshot_running_for(project):
             raise ProviderError("备份快照还原进行中，请等待完成后再备份", "API_ERROR")
+        if downloader.running_for(project, cloud):
+            raise ProviderError("下载任务进行中，请等待完成或停止下载后再备份", "API_ERROR")
         cfg = project_store.cloud_cfg(project, cloud)
         sync_path = project_store.load(project).get("sync_path")
         if not sync_path:
@@ -125,6 +128,8 @@ class BackupEngine:
         """网盘覆盖本地（下载恢复）：构建并启动下载任务；页签忙时返回 None。"""
         if self.snapshot_running_for(project):
             raise ProviderError("备份快照还原进行中，请等待完成后再操作", "API_ERROR")
+        if downloader.running_for(project, cloud):
+            raise ProviderError("下载任务进行中，请等待完成或停止下载后再操作", "API_ERROR")
         data = project_store.load(project)
         cfg = data["clouds"][cloud]
         sync_path = data.get("sync_path")
@@ -156,6 +161,8 @@ class BackupEngine:
             raise ProviderError(f"备份快照不存在或已被删除：{snapshot}", "NOT_FOUND")
         if self.active_for(project):
             return None
+        if downloader.any_running_for_project(project):
+            raise ProviderError("下载任务进行中，请等待完成或停止下载后再还原", "API_ERROR")
         job_id = self.new_job(project, "snapshot", "snapshot", "snapshot_restore")
         job = self.jobs[job_id]
         job["direction"] = "snapshot"

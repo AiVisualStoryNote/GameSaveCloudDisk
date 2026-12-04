@@ -2,3 +2,4 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 requests>=2.31
 cryptography>=42
+yt-dlp[default]>=2025.10.22

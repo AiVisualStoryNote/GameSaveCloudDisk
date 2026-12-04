@@ -542,3 +542,54 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 /* 开发目录下自动更新选项禁用态 */
 .sync-choice.upd-disabled { opacity: .55; filter: grayscale(.5); }
 .sync-choice.upd-disabled:hover { border-color: var(--border); background: var(--card); transform: none; }
+
+/* ===== 视频下载器（网盘页签内置，三页签独立） ===== */
+.card-dl { border: 1px solid rgba(74, 158, 255, 0.28); }
+.card-dl .card-title .el-icon { color: var(--primary); }
+.dl-row { flex-wrap: wrap; row-gap: 8px; }
+.dl-row .dl-url { flex: 1; min-width: 320px; }
+.dl-row .dl-detect-hint { min-width: 120px; }
+.dl-row .dl-subdir { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.dl-switch-box { display: flex; align-items: center; gap: 8px; margin-left: 22px; }
+.dl-switch-box .dl-switch-label { font-weight: 600; color: var(--text); }
+.dl-actions { margin-top: 2px; }
+
+/* 下载任务对话框：模态锁定（无关闭按钮），双进度条 + 文件列表 + 日志 */
+.dl-task-status { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.dl-progress-block { margin-bottom: 10px; }
+.dl-progress-label { font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
+.dl-items-table { margin-top: 4px; }
+.dl-item-title {
+  display: inline-block; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dl-ok { color: var(--success); font-weight: 600; }
+.dl-log-box {
+  margin-top: 10px; height: 140px; overflow-y: auto;
+  background: #0d1117; border: 1px solid var(--border-soft); border-radius: 6px;
+  padding: 8px 10px; font-family: Consolas, "Courier New", monospace; font-size: 12px;
+  line-height: 1.7;
+}
+.dl-log-line { color: #9fb0c3; word-break: break-all; white-space: pre-wrap; }
+
+/* 任务历史抽屉：URL 历史与已下载记录 */
+.dl-hist-url { word-break: break-all; color: var(--text); font-size: 12px; }
+.dl-thumb {
+  width: 72px; height: 44px; border-radius: 4px; background: #0d1117;
+  border: 1px solid var(--border-soft); display: block;
+}
+.dl-thumb-fallback {
+  width: 72px; height: 44px; border-radius: 4px;
+  background: #0d1117; border: 1px dashed var(--border);
+  display: flex; align-items: center; justify-content: center;
+  color: var(--text-faint); font-size: 16px;
+}
+.dl-rec-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-rec-sub { font-size: 11px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+
+/* 下载子目录选择对话框 */
+.dl-dir-sync-path { font-size: 12px; color: var(--text-dim); margin-bottom: 10px; }
+.dl-dir-sync-path b { color: var(--text); }
+
+/* 下载中锁定态：任务对话框遮罩加深，强化"不可后台"的模态语义 */
+.dl-task-dialog + .el-overlay { }

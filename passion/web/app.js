@@ -194,6 +194,29 @@ const AppRoot = {
       dragProj: null,               // 项目拖拽中：{ name, starred }
       dropHint: null,               // 拖拽插入位置指示：{ group, idx, after }
       bootId: null,                 // 服务实例标识基线（变化即服务重启过 → 自动刷新页面）
+      /* 视频下载器（三个页签相互独立，状态按 cloud 分片） */
+      dlPlatforms: [
+        { id: 'bilibili', label: '哔哩哔哩', required: ['SESSDATA', 'bili_jct', 'DedeUserID'], optional: ['DedeUserID__ckMd5', 'buvid3', 'buvid4', 'sid'] },
+        { id: 'douyin', label: '抖音', required: ['sessionid'], optional: ['sessionid_ss', 'sid_guard', 'ttwid', 'msToken', 'odin_tt', 'sid_tt', 'uid_tt'] },
+        { id: 'xiaohongshu', label: '小红书', required: ['web_session'], optional: ['a1', 'webId', 'websectiga'] },
+        { id: 'youtube', label: 'YouTube', required: [], optional: [] },
+      ],
+      dl: {
+        urlDraft: { baidu: '', quark: '', xunlei: '' },
+        platformSel: { baidu: 'auto', quark: 'auto', xunlei: 'auto' },
+        settings: {
+          baidu: { skip_existing: false, cloud_upload: false, sub_dir: null },
+          quark: { skip_existing: false, cloud_upload: false, sub_dir: null },
+          xunlei: { skip_existing: false, cloud_upload: false, sub_dir: null },
+        },
+      },
+      dlTasks: {},                  // "project::cloud" -> 下载任务概要（轮询维护）
+      dlStarting: { baidu: false, quark: false, xunlei: false },
+      dlgDlTask: { visible: false, cloud: null, task: null, _timer: null },
+      dlgDlCookieMgr: { visible: false, cloud: null, activeTab: 'bilibili', data: { bilibili: { current: null, cookies: [] }, douyin: { current: null, cookies: [] }, xiaohongshu: { current: null, cookies: [] }, youtube: { current: null, cookies: [] } }, checking: null },
+      dlgDlCookieEditor: { visible: false, cloud: null, platform: 'bilibili', editing: null, name: '', cookie_text: '', saving: false },
+      drawerDlHistory: { visible: false, cloud: null, tab: 'url', history: [], records: [], urlSelection: [], uploading: false },
+      dlgDlDir: { visible: false, loading: false, dirs: [], selected: null, syncPath: '', newName: '', creating: false },
     };
   },
   computed: {
@@ -240,6 +263,29 @@ const AppRoot = {
       return this.projects.filter((p) => !p.starred)
         .sort((a, b) => (a.sort_no || 0) - (b.sort_no || 0) || a.name.localeCompare(b.name));
     },
+    /* 下载器凭证编辑器：整段 Cookie 解析出的字段列表（掩码 + 必需/可选标签） */
+    dlEditorFields() {
+      const d = this.dlgDlCookieEditor;
+      const fields = this.parseDlCookieText(d.cookie_text);
+      const spec = this.dlPlatforms.find((p) => p.id === d.platform) || { required: [], optional: [] };
+      const names = Object.keys(fields);
+      const order = [
+        ...spec.required.filter((n) => names.includes(n)),
+        ...spec.optional.filter((n) => names.includes(n)),
+        ...names.filter((n) => !spec.required.includes(n) && !spec.optional.includes(n)),
+      ];
+      return order.map((name) => ({
+        name,
+        masked: maskVal(fields[name]),
+        kind: spec.required.includes(name) ? '必需' : spec.optional.includes(name) ? '可选' : null,
+      }));
+    },
+    dlEditorMissing() {
+      const d = this.dlgDlCookieEditor;
+      const spec = this.dlPlatforms.find((p) => p.id === d.platform) || { required: [] };
+      const fields = this.parseDlCookieText(d.cookie_text);
+      return spec.required.filter((k) => !(k in fields));
+    },
   },
   methods: {
     /* 迅雷用「凭据」而非「Cookie」，统一文案 */
@@ -254,6 +300,11 @@ const AppRoot = {
       }
     },
     async selectProject(name) {
+      // 下载任务运行中禁止切换项目（下载过程锁定，与页签切换拦截一致）
+      if (this.selectedName && this.selectedName !== name && this.hasRunningDlForProject()) {
+        ElMessage.warning('下载任务进行中：请等待完成或停止下载后再切换项目');
+        return;
+      }
       this.selectedName = name;
       await this.loadProject();
     },
@@ -266,7 +317,13 @@ const AppRoot = {
       if (this.projectDetail.clouds[c]) this.intervalDraft[c] = this.fmtInterval(this.projectDetail.clouds[c].interval || '00:05:00');
       this.loadCookies(this.activeCloud);
       this.loadAccount(this.activeCloud);
+      this.loadDownloader(this.activeCloud);
       this.checkSyncPath();
+    },
+    /* 页签切换联动：Cookie/账号 + 下载器设置（各页签独立加载） */
+    cloudTabChanged(cloud) {
+      this.loadCookies(cloud);
+      this.loadDownloader(cloud);
     },
     /* 校验同步目录本地是否存在（误删除/移动/改名后给出警告并禁用网盘区） */
     async checkSyncPath() {
@@ -386,6 +443,386 @@ const AppRoot = {
         ElMessage.error(e.message);
         this.loadProjects();
       }
+    },
+
+    /* ---------- 视频下载器（页签独立：设置 / 凭证 / 任务 / 历史） ---------- */
+    /* 平台 Cookie 解析（与后端 parse_cookie_text 同规则：保留全部键值对） */
+    parseDlCookieText(text) {
+      const result = {};
+      if (!text) return result;
+      let s = String(text).trim();
+      if (s.slice(0, 7).toLowerCase() === 'cookie:') s = s.slice(7);
+      const chunks = [];
+      for (const line of s.replace(/,/g, ';\n').split('\n')) {
+        for (const part of line.split(';')) {
+          const t = part.trim();
+          if (t) chunks.push(t);
+        }
+      }
+      for (const chunk of chunks) {
+        const eq = chunk.indexOf('=');
+        if (eq <= 0) continue;
+        const key = chunk.slice(0, eq).trim().replace(/^:+/, '').trim();
+        const value = chunk.slice(eq + 1).trim();
+        if (key && value) result[key] = value;
+      }
+      return result;
+    },
+    /* URL 平台识别（与后端 PLATFORM_HOSTS 同规则），未命中返回 null（通用） */
+    detectDlPlatform(url) {
+      let host = '';
+      try { host = (new URL(url).hostname || '').toLowerCase().replace(/\.$/, ''); } catch (e) { return null; }
+      const hosts = {
+        'bilibili.com': 'bilibili', 'b23.tv': 'bilibili',
+        'douyin.com': 'douyin', 'iesdouyin.com': 'douyin',
+        'xiaohongshu.com': 'xiaohongshu', 'xhslink.com': 'xiaohongshu',
+        'youtube.com': 'youtube', 'youtu.be': 'youtube',
+      };
+      for (const [domain, platform] of Object.entries(hosts)) {
+        if (host === domain || host.endsWith('.' + domain)) return platform;
+      }
+      return null;
+    },
+    dlPlatformLabel(id) {
+      const p = this.dlPlatforms.find((x) => x.id === id);
+      return p ? p.label : '';
+    },
+    /* 输入链接时：auto 模式下实时联动识别结果展示 */
+    onDlInput(cloud) { /* 自动识别为展示层逻辑，platformSel 保持 auto，提交时后端兜底 */ },
+    onPlatformChange(cloud) { /* 用户显式选择后以用户为准 */ },
+    dlDetectHint(cloud) {
+      const url = (this.dl.urlDraft[cloud] || '').trim();
+      if (!url) return '';
+      const detected = this.detectDlPlatform(url);
+      return '识别：' + (detected ? this.dlPlatformLabel(detected) : '通用（无需凭证）');
+    },
+    async loadDownloader(cloud) {
+      if (!this.selectedName) return;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/settings`);
+        this.dl.settings = { ...this.dl.settings, [cloud]: j.settings };
+        this.dl.credSummary = { ...this.dl.credSummary, [cloud]: j.credential_summary };
+        this.dl.ffmpeg = { ...this.dl.ffmpeg, [cloud]: j.ffmpeg_available };
+      } catch (e) { /* 项目未加载完成等场景静默 */ }
+    },
+    async saveDlSettings(cloud, patch) {
+      try {
+        const j = await api('PUT', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/settings`, patch);
+        this.dl.settings = { ...this.dl.settings, [cloud]: j.settings };
+      } catch (e) { ElMessage.error(e.message); this.loadDownloader(cloud); }
+    },
+    async onCloudUploadChange(cloud, v) {
+      await this.saveDlSettings(cloud, { cloud_upload: v });
+      if (v) {
+        const cfg = this.projectDetail.clouds[cloud] || {};
+        if (!cfg.target_dir) ElMessage.warning('已开启「下载到网盘」：尚未选择网盘备份目标目录，开始下载前请在「备份目标目录」中完成选择');
+        else ElMessage.success('已开启「下载到网盘」：每个文件下载完成后将自动上传到网盘备份目标目录');
+      } else {
+        ElMessage.info('已关闭「下载到网盘」：文件将仅下载到本地同步目录');
+      }
+    },
+
+    /* ---------- 下载子目录选择 ---------- */
+    async openDlDirDlg(cloud) {
+      const d = this.dlgDlDir;
+      d.cloud = cloud;
+      d.selected = null;
+      d.newName = '';
+      d.syncPath = (this.projectDetail && this.projectDetail.sync_path) || '';
+      d.visible = true;
+      d.loading = true;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/directories`);
+        d.dirs = j.dirs || [];
+        d.syncPath = j.sync_path || '';
+        const cur = (this.dl.settings[cloud] || {}).sub_dir;
+        if (cur) d.selected = d.dirs.find((x) => x.name === cur) || null;
+      } catch (e) { ElMessage.error(e.message); }
+      finally { d.loading = false; }
+    },
+    async dlDirCreate() {
+      const d = this.dlgDlDir;
+      const name = (d.newName || '').trim();
+      if (!name) { ElMessage.warning('请输入子目录名称'); return; }
+      d.creating = true;
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/directories`, { name });
+        ElMessage.success('子目录已创建：' + name);
+        d.newName = '';
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/directories`);
+        d.dirs = j.dirs || [];
+        d.selected = d.dirs.find((x) => x.name === name) || null;
+      } catch (e) { ElMessage.error(e.message); }
+      finally { d.creating = false; }
+    },
+    async dlDirConfirm() {
+      const d = this.dlgDlDir;
+      if (!d.selected) { ElMessage.warning('请先选中一个子目录'); return; }
+      await this.saveDlSettings(d.cloud, { sub_dir: d.selected.name });
+      d.visible = false;
+      ElMessage.success('下载子目录已设置：' + d.selected.name);
+    },
+
+    /* ---------- 开始下载 ---------- */
+    dlRunningTask(cloud) {
+      const job = this.dlTasks[this.selectedName + '::' + cloud];
+      return job && job.status === 'running' ? job : null;
+    },
+    hasRunningDlForProject() {
+      return Object.values(this.dlTasks).some((j) => j.project === this.selectedName && j.status === 'running');
+    },
+    /* 页签切换拦截：当前项目有运行中的下载任务时禁止切换（下载过程不可后台） */
+    beforeCloudLeave() {
+      if (this.hasRunningDlForProject()) {
+        ElMessage.warning('下载任务进行中：请等待完成或停止下载后再切换页签');
+        return false;
+      }
+      return true;
+    },
+    async dlStart(cloud) {
+      const url = (this.dl.urlDraft[cloud] || '').trim();
+      if (!url) { ElMessage.warning('请先粘贴视频链接'); return; }
+      if (!/^https?:\/\//i.test(url)) { ElMessage.warning('请输入有效的 HTTP/HTTPS 视频链接'); return; }
+      const settings = this.dl.settings[cloud] || {};
+      const detail = this.projectDetail;
+      if (!detail.sync_path) { ElMessage.warning('请先为项目选择同步目录（下载文件保存位置）'); return; }
+      if (this.syncCheck.exists === false) { ElMessage.warning('同步目录不存在，请先重新选择有效的同步目录'); return; }
+      if (!settings.sub_dir) { ElMessage.warning('请先选择下载子目录（下载文件保存的子文件夹）'); return; }
+      const toCloud = !!settings.cloud_upload;
+      if (toCloud && !(detail.clouds[cloud] || {}).target_dir) {
+        ElMessage.warning('已开启「下载到网盘」：请先在「备份目标目录」中选择网盘文件夹');
+        return;
+      }
+      const platformSel = this.dl.platformSel[cloud];
+      const platformText = platformSel === 'auto'
+        ? (this.detectDlPlatform(url) ? this.dlPlatformLabel(this.detectDlPlatform(url)) : '通用（自动识别）')
+        : (platformSel === 'general' ? '通用' : this.dlPlatformLabel(platformSel));
+      const tip = [
+        `下载链接：${url}`,
+        `识别平台：${platformText}`,
+        `保存位置：${detail.sync_path}\\${settings.sub_dir}`,
+        toCloud ? '下载到网盘：开启（每个文件下载完成后自动上传到网盘备份目标目录）' : '下载到网盘：关闭（仅下载到本地）',
+        settings.skip_existing ? '同名文件：跳过已有文件' : '同名文件：覆盖重下',
+      ].join('\n');
+      try {
+        await ElMessageBox.confirm(tip, '开始下载确认', { confirmButtonText: '开始下载', cancelButtonText: '取消', type: 'info', customStyle: { whiteSpace: 'pre-line' } });
+      } catch (_) { return; }
+      this.dlStarting[cloud] = true;
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/start`, {
+          url, platform: platformSel, skip_existing: !!settings.skip_existing, cloud_upload: toCloud,
+        });
+        ElMessage.info('下载任务已开始');
+        this.openDlTaskDlg(cloud);
+        this.poll();
+      } catch (e) { ElMessage.error(e.message); }
+      finally { this.dlStarting[cloud] = false; }
+    },
+
+    /* ---------- 下载任务对话框（运行中锁定，不可关闭/后台） ---------- */
+    openDlTaskDlg(cloud) {
+      this.dlgDlTask.cloud = cloud;
+      // 打开时先给默认骨架，完整快照由 dlTaskPoll 立即填充
+      if (!this.dlgDlTask.task || this.dlgDlTask.cloud !== cloud) {
+        this.dlgDlTask.task = {
+          status: 'running', phase: 'preparing', message: '正在读取任务状态…',
+          items: [], logs: [], total: 0, done: 0,
+          download_progress: 0, upload_progress: null, cloud_upload: false,
+        };
+      }
+      this.dlgDlTask.visible = true;
+      this.dlTaskPoll();
+    },
+    async dlTaskPoll() {
+      clearTimeout(this.dlgDlTask._timer);
+      if (!this.dlgDlTask.visible || !this.dlgDlTask.cloud) return;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlTask.cloud}/task`);
+        if (j.task) {
+          this.dlgDlTask.task = j.task;
+          this.dlTasks[this.selectedName + '::' + this.dlgDlTask.cloud] = {
+            ...(this.dlTasks[this.selectedName + '::' + this.dlgDlTask.cloud] || {}),
+            job_id: j.task.job_id, project: j.task.project, cloud: j.task.cloud, status: j.task.status,
+          };
+          this.$nextTick(() => {
+            const box = this.$refs.dlLogBox;
+            if (box) box.scrollTop = box.scrollHeight;
+          });
+        } else if (this.dlgDlTask.task && this.dlgDlTask.task.status === 'running') {
+          this.dlgDlTask.task = null;
+        }
+      } catch (e) { /* 服务瞬时不可用，下一轮重试 */ }
+      this.dlgDlTask._timer = setTimeout(() => this.dlTaskPoll(), 1000);
+    },
+    async stopDlTask() {
+      try {
+        await ElMessageBox.confirm(
+          '停止后：已下载完成的文件保留，未完成的条目终止。确认停止当前下载任务？',
+          '停止下载', { confirmButtonText: '确认停止', cancelButtonText: '继续下载', type: 'warning' }
+        );
+      } catch (_) { return; }
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlTask.cloud}/stop`);
+        ElMessage.info('停止请求已发送，正在中断下载…');
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    closeDlTaskDlg() {
+      this.dlgDlTask.visible = false;
+      clearTimeout(this.dlgDlTask._timer);
+      this.loadProject();
+      if (this.dlgDlTask.cloud) this.loadDownloader(this.dlgDlTask.cloud);
+    },
+    dlTaskTagType(status) {
+      if (status === 'completed') return 'success';
+      if (status === 'failed') return 'danger';
+      if (status === 'completed_with_errors') return 'warning';
+      if (status === 'stopped') return 'info';
+      return 'primary';
+    },
+    dlTaskStatusText(task) {
+      const map = {
+        running: task.phase === 'uploading' ? '上传中' : task.phase === 'downloading' ? '下载中' : '准备中',
+        completed: '已完成', completed_with_errors: '部分失败', failed: '失败', stopped: '已停止',
+      };
+      return map[task.status] || '进行中';
+    },
+    dlItemTagType(status) {
+      const map = { completed: 'success', skipped: 'info', failed: 'danger', stopped: 'info', uploading: 'warning' };
+      return map[status] || 'primary';
+    },
+    dlItemStatusText(item) {
+      const map = {
+        queued: '排队中', extracting: '解析中', downloading: '下载中', processing: '处理中',
+        uploading: '上传中', completed: item.upload_status === 'failed' ? '上传失败' : '已完成',
+        skipped: '已跳过', stopped: '已停止', failed: '失败',
+      };
+      return map[item.status] || item.status;
+    },
+    fmtSpeed(bytesPerSec) {
+      if (!bytesPerSec) return '—';
+      return fmtBytes(bytesPerSec) + '/s';
+    },
+
+    /* ---------- 下载器凭证（四平台页签） ---------- */
+    async openDlCookieMgr(cloud) {
+      this.dlgDlCookieMgr.cloud = cloud;
+      this.dlgDlCookieMgr.visible = true;
+      await this.dlCmReload();
+    },
+    async dlCmReload() {
+      if (!this.dlgDlCookieMgr.cloud) return;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlCookieMgr.cloud}/cookies`);
+        this.dlgDlCookieMgr.data = j.cookies;
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    dlCmAdd() {
+      this.dlgDlCookieEditor = {
+        visible: true, cloud: this.dlgDlCookieMgr.cloud, platform: this.dlgDlCookieMgr.activeTab,
+        editing: null, name: '', cookie_text: '', saving: false,
+      };
+    },
+    dlCmEdit(row) {
+      // 列表输出为掩码；编辑时回填原文需走后端完整记录（此处直接以整段粘贴重新保存）
+      this.dlgDlCookieEditor = {
+        visible: true, cloud: this.dlgDlCookieMgr.cloud, platform: row.platform,
+        editing: row.id, name: row.name, cookie_text: '', saving: false,
+      };
+    },
+    async dlCmDelete(row) {
+      try {
+        await ElMessageBox.confirm(`确定删除凭证「${row.name}」吗？`, '删除凭证', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' });
+      } catch (_) { return; }
+      try {
+        await api('DELETE', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlCookieMgr.cloud}/cookies/${row.id}`);
+        ElMessage.success('凭证已删除');
+        this.dlCmReload();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async dlCmSelect(row) {
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlCookieMgr.cloud}/cookies/${row.id}/select`);
+        ElMessage.success(`已选用「${row.name}」，下载该平台视频时自动生效`);
+        this.dlCmReload();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async dlCmCheck(row) {
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlCookieMgr.cloud}/cookies/${row.id}/check`);
+        if (j.ok === true) ElMessage.success(`登录有效（${j.uname || row.name}）`);
+        else if (j.ok === false) ElMessage.error(j.message || 'Cookie 已失效，请重新获取');
+        else ElMessage.info(j.message || '该平台暂不支持自动验证');
+        this.dlCmReload();
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async saveDlCookie() {
+      const d = this.dlgDlCookieEditor;
+      const name = (d.name || '').trim();
+      const text = (d.cookie_text || '').trim();
+      if (!name) { ElMessage.warning('请输入凭证别名'); return; }
+      if (!d.editing && !text) { ElMessage.warning('请粘贴完整的 Cookie 字符串'); return; }
+      d.saving = true;
+      try {
+        if (d.editing) {
+          await api('PUT', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/cookies/${d.editing}`, {
+            name, cookie_text: text || undefined,
+          });
+        } else {
+          await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/cookies`, {
+            platform: d.platform, name, cookie_text: text,
+          });
+        }
+        ElMessage.success(d.editing ? '凭证已更新' : '凭证已保存');
+        d.visible = false;
+        this.dlCmReload();
+        this.loadDownloader(d.cloud);
+      } catch (e) { ElMessage.error(e.message); }
+      finally { d.saving = false; }
+    },
+
+    /* ---------- 任务历史（URL 历史 + 已下载记录） ---------- */
+    async openDlHistory(cloud) {
+      this.drawerDlHistory.cloud = cloud;
+      this.drawerDlHistory.tab = 'url';
+      this.drawerDlHistory.urlSelection = [];
+      this.drawerDlHistory.visible = true;
+      try {
+        const [h, r] = await Promise.all([
+          api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/history`),
+          api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/records`),
+        ]);
+        this.drawerDlHistory.history = h.history || [];
+        this.drawerDlHistory.records = (r.records || []);
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    dlHistUse(row) {
+      this.dl.urlDraft = { ...this.dl.urlDraft, [this.drawerDlHistory.cloud]: row.url };
+      const detected = this.detectDlPlatform(row.url);
+      if (detected) this.dl.platformSel = { ...this.dl.platformSel, [this.drawerDlHistory.cloud]: 'auto' };
+      this.drawerDlHistory.visible = false;
+      ElMessage.success('已把链接回填到下载器输入框');
+    },
+    async dlHistDeleteSelected() {
+      const sel = this.drawerDlHistory.urlSelection || [];
+      if (!sel.length) return;
+      try {
+        await ElMessageBox.confirm(`确定删除所选 ${sel.length} 条下载历史吗？`, '删除历史', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' });
+      } catch (_) { return; }
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.drawerDlHistory.cloud}/history/delete`, { ids: sel.map((x) => x.id) });
+        ElMessage.success('所选历史已删除');
+        const h = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.drawerDlHistory.cloud}/history`);
+        this.drawerDlHistory.history = h.history || [];
+        this.drawerDlHistory.urlSelection = [];
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async dlRecordsUpload() {
+      this.drawerDlHistory.uploading = true;
+      try {
+        await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.drawerDlHistory.cloud}/records/upload`);
+        ElMessage.success('下载记录 JSON 已上传到网盘备份目标目录 / 下载子目录');
+      } catch (e) { ElMessage.error(e.message); }
+      finally { this.drawerDlHistory.uploading = false; }
     },
 
     /* ---------- 服务实例心跳 ---------- */
@@ -1502,6 +1939,32 @@ const AppRoot = {
           if (!jobs[key]) changed = true;
         });
         this.jobs = jobs;
+        /* 下载器任务：维护概要表；运行中任务自动恢复显示（刷新/切回页面场景） */
+        const dlPrevRunning = Object.values(this.dlTasks).some((x) => x.status === 'running');
+        (j.dl_jobs || []).forEach((job) => {
+          this.dlTasks[job.project + '::' + job.cloud] = job;
+        });
+        const runningDl = (j.dl_jobs || []).find((x) => x.status === 'running');
+        if (runningDl && !this.dlgDlTask.visible && !this._dlRestoring) {
+          // 任务对话框未打开时发现运行中下载 → 恢复：切到对应项目/页签并弹出
+          this._dlRestoring = true;
+          (async () => {
+            try {
+              if (runningDl.project !== this.selectedName) {
+                this.selectedName = runningDl.project;
+                await this.loadProject();
+              }
+              if (this.activeCloud !== runningDl.cloud) this.activeCloud = runningDl.cloud;
+              this.openDlTaskDlg(runningDl.cloud);
+            } finally { this._dlRestoring = false; }
+          })();
+        }
+        // 下载任务全部结束（此前有运行中）→ 刷新项目（记录/历史/一致性）
+        const dlStillRunning = (j.dl_jobs || []).some((x) => x.status === 'running');
+        if (dlPrevRunning && !dlStillRunning) {
+          changed = true;
+          if (this.dlgDlTask.visible && this.dlgDlTask.cloud) this.dlTaskPoll(); // 立即拉取终态
+        }
         // 近期结束任务一次性提示（手动/定时备份通用）：完全一致跳过 = 成功提示
         (j.recent || []).forEach((job) => {
           if (this._toastJobs[job.job_id]) return;
@@ -1523,7 +1986,7 @@ const AppRoot = {
       // 自适应轮询：有任务运行时保持 1.5s 高频更新进度，空闲时降为 5s 减少无谓请求
       this._syncWatchDone();
       this._restoreWatchDone();
-      const busy = j && (j.jobs || []).length > 0;
+      const busy = j && ((j.jobs || []).length > 0 || (j.dl_jobs || []).some((x) => x.status === 'running'));
       setTimeout(() => this.poll(), busy ? 1500 : 5000);
     },
   },
@@ -1551,7 +2014,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v20261203i 加载：备份/同步/还原任务支持中途取消');
+console.log('[GSCD] app.js v20261204a 加载：新增网盘页签内置视频下载器（平台识别/凭证/任务/历史）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
