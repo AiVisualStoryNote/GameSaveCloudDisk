@@ -3,3 +3,4 @@ uvicorn[standard]>=0.30
 requests>=2.31
 cryptography>=42
 yt-dlp[default]>=2025.10.22
+curl_cffi>=0.7

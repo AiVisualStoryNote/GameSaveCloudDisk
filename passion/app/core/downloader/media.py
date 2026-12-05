@@ -39,8 +39,13 @@ CACHE_MAX_BYTES = 2 * 1024 ** 3  # 代理缓存上限（2 GB，超过清理最�
 _MEDIA_TYPE = {
     ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
     ".webm": "video/webm", ".mkv": "video/x-matroska", ".flv": "video/x-flv",
-    ".ts": "video/mp2t", ".avi": "video/x-msvideo", ".3gp": "video/3gpp",
+    ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".mts": "video/mp2t",
+    ".avi": "video/x-msvideo", ".3gp": "video/3gpp",
     ".wmv": "video/x-ms-wmv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
+    ".m2v": "video/mpeg", ".vob": "video/mpeg", ".f4v": "video/x-flv",
+    ".asf": "video/x-ms-asf", ".ogv": "video/ogg", ".ogm": "video/ogg",
+    ".rmvb": "application/vnd.rn-realmedia-vbr", ".rm": "application/vnd.rn-realmedia",
+    ".divx": "video/x-msvideo", ".qt": "video/quicktime",
 }
 
 _probe_cache: dict[str, tuple] = {}      # abs_path -> (mtime, size, 探测结果 dict)

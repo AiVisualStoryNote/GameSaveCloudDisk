@@ -124,35 +124,58 @@
 
             <template v-if="projectDetail.clouds[c]">
               <!-- 下载器（三个页签相互独立：链接 / 子目录 / 凭证 / 历史均按页签隔离） -->
-              <div class="card card-dl">
+              <div class="card card-dl" :class="{ 'dl-has-sync-error': dlFieldError(c, 'sync') }">
                 <div class="card-title"><el-icon><Download /></el-icon>下载器<el-tag size="small" type="info" effect="plain" style="margin-left:8px">{{ cloudNames[c] }}独立数据</el-tag></div>
-                <div class="row dl-row">
-                  <el-input v-model="dl.urlDraft[c]" class="dl-url" placeholder="粘贴视频链接（哔哩哔哩 / 抖音 / 小红书 / YouTube 或通用直链）" clearable @input="onDlInput(c)" />
-                  <el-select v-model="dl.platformSel[c]" style="width:150px" @change="onPlatformChange(c)">
-                    <el-option label="自动识别" value="auto" />
-                    <el-option label="哔哩哔哩" value="bilibili" />
-                    <el-option label="抖音" value="douyin" />
-                    <el-option label="小红书" value="xiaohongshu" />
-                    <el-option label="YouTube" value="youtube" />
-                    <el-option label="通用（无需凭证）" value="general" />
-                  </el-select>
-                  <span class="dlg-footer-hint dl-detect-hint">{{ dlDetectHint(c) }}</span>
+                <div v-if="dlFieldError(c, 'sync')" class="dl-sync-error">
+                  <el-icon><WarningFilled /></el-icon><span>{{ dlFieldError(c, 'sync') }}</span>
                 </div>
-                <div class="row dl-row" style="align-items:center">
-                  <span class="lbl">下载子目录</span>
-                  <el-tag v-if="dl.settings[c] && dl.settings[c].sub_dir" size="small" type="success" effect="plain" class="dl-subdir">{{ dl.settings[c].sub_dir }}</el-tag>
-                  <span v-else class="dlg-footer-hint" style="color:var(--warn)">未选择（开始下载前必须选择）</span>
-                  <el-button size="small" type="primary" plain @click="openDlDirDlg(c)"><el-icon><FolderAdd /></el-icon>&nbsp;选择目录</el-button>
-                  <span class="dlg-footer-hint">下载的文件保存在同步目录下的该子文件夹中</span>
-                </div>
-                <div class="row dl-row" style="align-items:center">
-                  <el-checkbox v-model="dl.settings[c].skip_existing" @change="v => saveDlSettings(c, { skip_existing: !!v })">跳过已有同名文件</el-checkbox>
-                  <div class="dl-switch-box">
-                    <el-switch v-model="dl.settings[c].cloud_upload" @change="v => onCloudUploadChange(c, !!v)" />
-                    <span class="dl-switch-label">下载到网盘</span>
-                    <span class="dlg-footer-hint">开启后每个文件下载完成会自动上传到网盘备份目标目录（需已选择目标目录）；关闭仅下载到本地不上传</span>
+
+                <!-- 链接：校验失败时整块红框标记 -->
+                <div class="dl-field" :class="{ 'has-error': dlFieldError(c, 'url') }">
+                  <div class="row dl-row">
+                    <el-input v-model="dl.urlDraft[c]" class="dl-url" placeholder="粘贴视频链接（哔哩哔哩 / 抖音 / 小红书 / YouTube 或通用直链）" clearable @input="onDlInput(c)" />
+                    <el-select v-model="dl.platformSel[c]" style="width:150px" @change="onPlatformChange(c)">
+                      <el-option label="自动识别" value="auto" />
+                      <el-option label="哔哩哔哩" value="bilibili" />
+                      <el-option label="抖音" value="douyin" />
+                      <el-option label="小红书" value="xiaohongshu" />
+                      <el-option label="YouTube" value="youtube" />
+                      <el-option label="通用（无需凭证）" value="general" />
+                    </el-select>
+                    <span class="dlg-footer-hint dl-detect-hint">{{ dlDetectHint(c) }}</span>
                   </div>
+                  <div v-if="dlFieldError(c, 'url')" class="dl-field-error"><el-icon><WarningFilled /></el-icon>{{ dlFieldError(c, 'url') }}</div>
                 </div>
+
+                <!-- 下载子目录：存放下载视频的目录，常驻高亮，校验失败时红框 -->
+                <div class="dl-field dl-subdir-field" :class="{ 'has-error': dlFieldError(c, 'subdir') }">
+                  <div class="row dl-row" style="align-items:center">
+                    <span class="lbl dl-subdir-label"><el-icon><FolderOpened /></el-icon>下载子目录</span>
+                    <div class="dl-subdir-chip" :class="{ unset: !(dl.settings[c] && dl.settings[c].sub_dir) }">
+                      <el-icon class="dl-subdir-chip-icon"><Folder /></el-icon>
+                      <span class="dl-subdir-chip-text">{{ (dl.settings[c] && dl.settings[c].sub_dir) || '尚未选择' }}</span>
+                      <span class="dl-subdir-chip-flag">必选</span>
+                    </div>
+                    <el-button size="small" type="primary" plain @click="openDlDirDlg(c)"><el-icon><FolderAdd /></el-icon>&nbsp;选择目录</el-button>
+                    <span class="dlg-footer-hint">下载的视频保存在同步目录下的该子文件夹中</span>
+                  </div>
+                  <div v-if="dlFieldError(c, 'subdir')" class="dl-field-error"><el-icon><WarningFilled /></el-icon>{{ dlFieldError(c, 'subdir') }}</div>
+                  <div v-else class="dl-subdir-tip"><el-icon><InfoFilled /></el-icon>该目录是下载视频的存放位置，开始下载前必须先选择；播放器默认也会打开这个目录。</div>
+                </div>
+
+                <!-- 下载到网盘：开启但未选目标目录时红框 -->
+                <div class="dl-field" :class="{ 'has-error': dlFieldError(c, 'target') }">
+                  <div class="row dl-row" style="align-items:center">
+                    <el-checkbox v-model="dl.settings[c].skip_existing" @change="v => saveDlSettings(c, { skip_existing: !!v })">跳过已有同名文件</el-checkbox>
+                    <div class="dl-switch-box">
+                      <el-switch v-model="dl.settings[c].cloud_upload" @change="v => onCloudUploadChange(c, !!v)" />
+                      <span class="dl-switch-label">下载到网盘</span>
+                      <span class="dlg-footer-hint">开启后每个文件下载完成会自动上传到网盘备份目标目录（需已选择目标目录）；关闭仅下载到本地不上传</span>
+                    </div>
+                  </div>
+                  <div v-if="dlFieldError(c, 'target')" class="dl-field-error"><el-icon><WarningFilled /></el-icon>{{ dlFieldError(c, 'target') }}</div>
+                </div>
+
                 <div class="row dl-row" style="align-items:center;flex-wrap:wrap;gap:6px 0">
                   <el-checkbox v-model="dl.listMode[c]">列表下载</el-checkbox>
                   <span class="dlg-footer-hint">勾选后点击「开始下载」将在对话框中解析视频列表并勾选条目</span>
@@ -169,6 +192,9 @@
                 </div>
                 <div class="row dl-row dl-actions" style="align-items:center;flex-wrap:wrap;gap:6px 0">
                   <el-button type="primary" :loading="dlStarting[c]" @click="dlStart(c)"><el-icon><VideoPlay /></el-icon>&nbsp;开始下载</el-button>
+                  <button type="button" class="gscd-ghost-btn" @click="openPlayerFromDownloader(c)" title="打开视频播放器：浏览本地目录或云盘备份目录中的视频">
+                    <el-icon><VideoCamera /></el-icon><span>视频播放器</span>
+                  </button>
                   <el-button :disabled="!dlRunningTask(c)" @click="openDlTaskDlg(c)"><el-icon><Monitor /></el-icon>&nbsp;查看任务</el-button>
                   <el-button @click="openDlHistory(c)"><el-icon><List /></el-icon>&nbsp;任务历史</el-button>
                   <el-button @click="openParseSchemes(c)"><el-icon><Document /></el-icon>&nbsp;查看解析方案</el-button>
@@ -1373,29 +1399,73 @@
             </el-tooltip>
           </div>
         </div>
-        <div class="player-side-hint">拖拽列表项可自定义排序（自动保存，下次打开保持）；当前排序：{{ playerSortLabel() }}</div>
-        <div class="player-playlist">
-          <div v-for="(it, idx) in dlgPlayer.list" :key="it._key"
-               class="pl-item" :class="{ active: dlgPlayer.current && dlgPlayer.current._key === it._key, dragging: dlgPlayer._dragIdx === idx, missing: it.exists === false }"
-               draggable="true"
-               @dragstart="playerDragStart(idx)" @dragover.prevent="dlgPlayer._overIdx = idx"
-               @dragend="dlgPlayer._dragIdx = -1; dlgPlayer._overIdx = -1"
-               @drop.prevent="playerDrop(idx)" @click="playerPlayItem(it)">
-            <span class="pl-exists" :class="it.exists === false ? 'no' : 'yes'"
-                  :title="it.exists === false ? '本地文件已丢失（列表播放将自动跳过）' : '本地文件存在'">
-              {{ it.exists === false ? '✕' : '✓' }}
-            </span>
-            <el-icon class="pl-item-icon"><VideoPlay /></el-icon>
-            <div class="pl-item-main">
-              <div class="pl-item-line">
-                <span class="pl-item-name" :title="it.title || it.file">{{ it.title || it.file }}</span>
-                <span v-if="it.tag_name" class="pl-tag-chip" :title="'标签：' + it.tag_name">{{ it.tag_name }}</span>
-              </div>
-              <span class="pl-item-sub" :title="it.file">{{ it.file }}</span>
-            </div>
-            <button type="button" class="pl-tag-link" @click.stop="openTagDialog(it)">标签</button>
+
+        <!-- 来源 + 目录：双下拉，来源使用与目录不同的强调样式 -->
+        <div class="player-source-bar">
+          <div class="psb-field psb-dir">
+            <label class="psb-label"><el-icon><Folder /></el-icon>目录</label>
+            <select class="psb-select psb-select-dir" :value="dlgPlayer.sourceDir"
+                    :disabled="dlgPlayer.dirLoading || !dlgPlayer.sourceDirs.length"
+                    @change="playerSwitchDir($event)">
+              <option v-for="d in dlgPlayer.sourceDirs" :key="d.id" :value="d.id">{{ d.label }}</option>
+            </select>
           </div>
-          <div v-if="!dlgPlayer.list.length" class="pl-empty">当前项目该网盘还没有视频下载记录</div>
+          <div class="psb-field psb-source">
+            <label class="psb-label"><el-icon><Cloudy /></el-icon>来源</label>
+            <select class="psb-select psb-select-source" :value="dlgPlayer.source"
+                    :disabled="dlgPlayer.dirLoading" @change="playerSwitchSource($event)">
+              <option value="local">本地</option>
+              <option v-for="c in cloudIds" :key="c" :value="c">{{ cloudNames[c] }}</option>
+            </select>
+          </div>
+          <button type="button" class="psb-refresh" title="刷新目录与播放列表"
+                  :disabled="dlgPlayer.dirLoading || dlgPlayer.listLoading" @click="playerRefresh">
+            <el-icon><Refresh /></el-icon>
+          </button>
+        </div>
+        <div class="player-source-meta">
+          <span v-if="dlgPlayer.dirLoading || dlgPlayer.listLoading" class="psm-loading"><el-icon class="is-loading"><Loading /></el-icon>正在读取目录…</span>
+          <span v-else class="psm-path" :title="playerSourceDesc()">{{ playerSourceDesc() }}</span>
+        </div>
+
+        <!-- 云盘来源：直链不兼容时的编码兜底 -->
+        <div v-if="dlgPlayer.source !== 'local'" class="player-transcode-bar">
+          <label class="ptb-check"><input type="checkbox" v-model="dlgPlayer.cloudTranscode" @change="playerRestartCurrent" />兼容转码</label>
+          <span class="ptb-hint">视频编码不受浏览器支持时开启（H.264 / AAC）</span>
+        </div>
+
+        <div class="player-side-hint">拖拽列表项可自定义排序（自动保存）；切换「目录 / 来源」会重新扫描该目录下的视频文件。当前排序：{{ playerSortLabel() }}</div>
+        <div class="player-playlist">
+          <div v-if="dlgPlayer.listError" class="pl-source-error">
+            <el-icon class="pl-source-error-icon"><WarningFilled /></el-icon>
+            <div class="pl-source-error-title">无法读取该目录</div>
+            <div class="pl-source-error-msg">{{ dlgPlayer.listError }}</div>
+            <button type="button" class="pl-source-retry" @click="playerRefresh"><el-icon><Refresh /></el-icon>&nbsp;重试</button>
+          </div>
+          <template v-else>
+            <div v-for="(it, idx) in dlgPlayer.list" :key="it._key"
+                 class="pl-item" :class="{ active: dlgPlayer.current && dlgPlayer.current._key === it._key, dragging: dlgPlayer._dragIdx === idx, missing: it.exists === false }"
+                 draggable="true"
+                 @dragstart="playerDragStart(idx)" @dragover.prevent="dlgPlayer._overIdx = idx"
+                 @dragend="dlgPlayer._dragIdx = -1; dlgPlayer._overIdx = -1"
+                 @drop.prevent="playerDrop(idx)" @click="playerPlayItem(it)">
+              <span class="pl-exists" :class="it.exists === false ? 'no' : 'yes'"
+                    :title="it.exists === false ? '本地文件已丢失（列表播放将自动跳过）' : (it.source && it.source !== 'local' ? '云盘文件' : '本地文件存在')">
+                {{ it.exists === false ? '✕' : '✓' }}
+              </span>
+              <el-icon class="pl-item-icon"><VideoPlay /></el-icon>
+              <div class="pl-item-main">
+                <div class="pl-item-line">
+                  <span class="pl-item-name" :title="it.title || it.file">{{ it.title || it.file }}</span>
+                  <span v-if="it.tag_name" class="pl-tag-chip" :title="'标签：' + it.tag_name">{{ it.tag_name }}</span>
+                  <span v-if="it.source && it.source !== 'local'" class="pl-cloud-chip" :title="cloudNames[it.source] + ' 视频'">{{ cloudNames[it.source] }}</span>
+                </div>
+                <span class="pl-item-sub" :title="it.file">{{ it.file }}</span>
+              </div>
+              <button v-if="!it.source || it.source === 'local'" type="button" class="pl-tag-link" @click.stop="openTagDialog(it)">标签</button>
+            </div>
+            <div v-if="!dlgPlayer.list.length" class="pl-empty">{{ playerEmptyText() }}</div>
+          </template>
         </div>
       </div>
 
@@ -1437,6 +1507,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.27.0"></script>
+  <script src="/app.js?v=1.28.0"></script>
 </body>
 </html>

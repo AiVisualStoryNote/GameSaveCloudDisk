@@ -97,7 +97,8 @@ def media_cache_root(project: str, cloud: str) -> Path:
 # 视频文件扩展名（已下载记录「观看」入口与播放列表过滤用）
 VIDEO_EXTS = (
     ".mp4", ".mkv", ".webm", ".flv", ".avi", ".mov", ".m4v",
-    ".ts", ".3gp", ".wmv", ".mpg", ".mpeg", ".m2ts",
+    ".ts", ".m2ts", ".mts", ".3gp", ".wmv", ".mpg", ".mpeg", ".m2v",
+    ".vob", ".f4v", ".asf", ".ogv", ".ogm", ".rmvb", ".rm", ".divx", ".qt",
 )
 
 

@@ -1,0 +1,82 @@
+{
+  "version": "1.28.0",
+  "date": "2026-12-05",
+  "title": "下载器校验红框 / 视频播放器入口 / 本地与云盘目录切换播放",
+  "summary": "三个网盘页签的下载器区域新增字段级红色校验框（链接、下载子目录、下载到网盘目标目录、同步目录），下载子目录改为常驻高亮的醒目 chip（明确标注「必选」及视频存放位置）；新增带图标、彩色描边透明背景的「视频播放器」按钮，点击直接打开原有播放器对话框。播放器右侧播放列表顶部新增「目录」「来源」双下拉：目录默认当前下载子目录、可切换同步目录根及其全部一级子目录；来源默认本地、可切换百度/夸克/迅雷云盘备份目标目录及其子目录。播放列表只扫描当前目录下的常见视频文件（扩展名扩充至 20+ 种），本地播放复用 FFmpeg 兼容转码，云盘播放由后端取带鉴权临时直链并代理 Range 流，支持「兼容转码」兜底浏览器无法解码的编码；凭据缺失、未设置备份目标目录、网盘读取失败显示错误面板，空目录显示空列表。三个网盘页签行为完全一致。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "下载器点击「开始下载」时按字段生成 validation 错误状态：链接输入框、下载子目录、下载到网盘开关、同步目录分别用红色边框与错误文案框出，修正后即时清除；同时保留首个错误的轻提示"
+    },
+    {
+      "type": "feature",
+      "desc": "下载子目录改为常驻强调样式：带图标的渐变 chip、未选择时琥珀色「尚未选择」状态、「必选」徽标与用途说明，明确其为下载视频的存放目录，优先级显著高于普通表单项"
+    },
+    {
+      "type": "feature",
+      "desc": "下载器操作区新增「视频播放器」按钮：VideoCamera 图标 + 青色描边 + 透明背景（暗主题幽灵按钮），点击打开现有播放器对话框，默认定位到当前下载子目录"
+    },
+    {
+      "type": "feature",
+      "desc": "播放器右侧新增「目录 / 来源」双下拉：目录为中性描边、来源为紫调描边以区分语义；目录可切换本地同步目录根及一级子目录，来源可切换本地 / 百度网盘 / 夸克网盘 / 迅雷云盘，默认本地 + 当前下载子目录；同名子目录在切换来源时自动匹配"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 core/downloader/cloud_media.py：本地按目录扫描视频并与下载记录合并标题/封面/标签；云盘复用各 Provider 列目录读取备份目标目录及子目录，播放列表只返回常见视频文件；错误以 error 字段返回供前端渲染错误面板，空目录返回空列表"
+    },
+    {
+      "type": "feature",
+      "desc": "三家 Provider 新增 download_links()：百度 PCS 双 UA + filemetas dlink 备用、夸克 /file/download 取 download_url、迅雷 /files/{id} 多 CDN web_content_link；后端 /player/stream 代理直链并注入 Cookie/UA/Referer，浏览器不接触凭据，支持 Range 206，CDN 忽略 Range 时合成 206"
+    },
+    {
+      "type": "feature",
+      "desc": "云盘视频支持「兼容转码」：FFmpeg 直接以 HTTP 直链为输入（注入鉴权头）输出 fragmented MP4(H.264/AAC) 流，兜底 hevc/ac3/avi/rmvb 等浏览器无法直接解码的格式；本地播放沿用 media.py 的自动转码代理"
+    },
+    {
+      "type": "feature",
+      "desc": "视频扩展名扩充至 mp4/mkv/webm/flv/avi/mov/m4v/ts/m2ts/mts/3gp/wmv/mpg/mpeg/m2v/vob/f4v/asf/ogv/ogm/rmvb/rm/divx/qt，前后端过滤与 media.py 的 MIME 映射同步更新"
+    },
+    {
+      "type": "feature",
+      "desc": "云盘来源增加「重试」按钮与目录/直链缓存刷新；直链带签名缓存 5 分钟并在失败时强制刷新与换线路"
+    },
+    {
+      "type": "fix",
+      "desc": "修复夸克网盘 list_dir 返回的 mtime 为 13 位毫秒时间戳、_fmt_time 直接 fromtimestamp 溢出导致播放列表时间显示为空且按时间排序错乱的问题：新增 _normalize_epoch() 统一归一化为秒，<=0 返回空字符串，mtime 字段同步归一化"
+    },
+    {
+      "type": "docs",
+      "desc": "补充 docs/04-API接口说明文档.md §8.8~8.10（播放器目录 / 播放列表 / 视频流接口与三家网盘直链方案）、docs/使用说明.md 第 13 章（播放器入口、红色校验框、目录与来源切换、云盘播放与错误处理）；README 版本号同步至 v1.28.0"
+    },
+    {
+      "type": "chore",
+      "desc": "前端静态资源版本参数更新为 app.js?v=1.28.0；三个网盘页签共用同一套模板与状态机，新增功能完全一致"
+    },
+    {
+      "type": "chore",
+      "desc": "requirements.txt 补齐代码实际使用但未声明的 curl_cffi>=0.7（抖音签名 / 小红书抓取依赖），避免下载器导入失败"
+    },
+    {
+      "type": "chore",
+      "desc": "以三家网盘真实登录态完成端到端实测：本地 / 百度 / 夸克 / 迅雷的目录列表、播放列表、Range 206 首段与中段、FFmpeg 兼容转码均返回真实视频字节；夸克账号补充上传 5.4KB 测试视频完成闭环后已 delete_dir 清理，网盘无残留；临时测试项目全部删除"
+    }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "passion/app/api/downloader.py",
+    "passion/app/core/downloader/cloud_media.py",
+    "passion/app/core/downloader/store.py",
+    "passion/app/core/downloader/media.py",
+    "passion/app/providers/base.py",
+    "passion/app/providers/baidu.py",
+    "passion/app/providers/quark.py",
+    "passion/app/providers/xunlei.py",
+    "passion/requirements.txt",
+    ".versions/1.28.0.json",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md"
+  ]
+}

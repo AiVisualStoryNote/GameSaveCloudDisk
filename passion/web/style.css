@@ -554,6 +554,36 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dl-switch-box .dl-switch-label { font-weight: 600; color: var(--text); }
 .dl-actions { margin-top: 2px; }
 
+/* ===== v1.28.0：下载器字段级校验红框 / 下载子目录高亮 / 视频播放器入口 ===== */
+.dl-field { border: 1px solid transparent; border-radius: 9px; padding: 4px 7px; margin: 0 -7px 2px; transition: border-color .18s, background .18s, box-shadow .18s; }
+.dl-field.has-error { border-color: rgba(229, 88, 109, .78); background: rgba(229, 88, 109, .07); box-shadow: 0 0 0 1px rgba(229, 88, 109, .16) inset; }
+.dl-field-error { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: #ff96a6; font-size: 12px; font-weight: 600; line-height: 1.5; }
+.dl-field-error .el-icon { color: var(--danger); font-size: 14px; flex-shrink: 0; }
+.card-dl.dl-has-sync-error { border-color: rgba(229, 88, 109, .55) !important; }
+.dl-sync-error { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 11px; border: 1px solid rgba(229, 88, 109, .5); border-radius: 8px; background: rgba(229, 88, 109, .09); color: #ff96a6; font-size: 12.5px; font-weight: 600; line-height: 1.5; }
+.dl-sync-error .el-icon { color: var(--danger); font-size: 16px; flex-shrink: 0; }
+
+/* 下载子目录：下载视频的存放目录，常驻强调（优先级高于普通表单项） */
+.dl-subdir-field { margin: 2px 0 4px; padding: 8px 10px; border: 1px solid rgba(74, 158, 255, .3); border-radius: 10px; background: linear-gradient(90deg, rgba(74, 158, 255, .09), rgba(74, 158, 255, .02)); }
+.dl-subdir-field.has-error { border-color: rgba(229, 88, 109, .78); background: rgba(229, 88, 109, .08); box-shadow: 0 0 0 1px rgba(229, 88, 109, .16) inset; }
+.dl-subdir-label { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-weight: 700; }
+.dl-subdir-label .el-icon { color: var(--primary); font-size: 15px; }
+.dl-subdir-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 280px; min-height: 28px; padding: 3px 9px; border: 1px solid rgba(74, 158, 255, .55); border-radius: 7px; background: rgba(74, 158, 255, .13); color: #cfe6ff; font-size: 13px; font-weight: 700; box-shadow: 0 0 12px rgba(74, 158, 255, .12) inset; }
+.dl-subdir-chip.unset { border-color: rgba(217, 161, 60, .55); background: rgba(217, 161, 60, .1); color: var(--warn); }
+.dl-subdir-chip-icon { color: var(--primary); font-size: 15px; flex-shrink: 0; }
+.dl-subdir-chip.unset .dl-subdir-chip-icon { color: var(--warn); }
+.dl-subdir-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-subdir-chip-flag { flex-shrink: 0; font-size: 10px; font-weight: 800; letter-spacing: .5px; color: #0f1419; background: var(--primary); border-radius: 4px; padding: 1px 5px; }
+.dl-subdir-chip.unset .dl-subdir-chip-flag { background: var(--warn); }
+.dl-subdir-tip { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-faint); font-size: 11.5px; line-height: 1.5; }
+.dl-subdir-tip .el-icon { color: var(--primary); font-size: 13px; flex-shrink: 0; }
+
+/* 「视频播放器」入口：彩色描边 + 透明背景，暗主题下清晰醒目 */
+.gscd-ghost-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 32px; padding: 0 14px; border: 1px solid #5ad1ff; border-radius: 7px; background: transparent; color: #8ee6ff; font-size: 13px; font-weight: 700; letter-spacing: .3px; cursor: pointer; white-space: nowrap; box-shadow: 0 0 0 1px rgba(90, 209, 255, .12) inset, 0 0 14px rgba(90, 209, 255, .08); transition: background .18s, border-color .18s, color .18s, box-shadow .18s, transform .12s; }
+.gscd-ghost-btn:hover { background: rgba(90, 209, 255, .13); border-color: #8ee6ff; color: #d2f6ff; box-shadow: 0 0 0 1px rgba(90, 209, 255, .28) inset, 0 0 18px rgba(90, 209, 255, .2); transform: translateY(-1px); }
+.gscd-ghost-btn:active { transform: none; }
+.gscd-ghost-btn .el-icon { font-size: 16px; }
+
 /* 下载任务对话框：模态锁定（无关闭按钮），双进度条 + 文件列表 + 日志 */
 .dl-task-status { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .dl-progress-block { margin-bottom: 10px; }
@@ -664,7 +694,49 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .pl-item-name { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-item.active .pl-item-name { color: var(--primary); font-weight: 600; }
 .pl-item-sub { width: 118px; flex-shrink: 0; text-align: right; font-size: 10.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, monospace; }
-.pl-empty { text-align: center; color: var(--text-faint); font-size: 12px; padding: 24px 10px; }
+.pl-empty { text-align: center; color: var(--text-faint); font-size: 12px; padding: 24px 10px; line-height: 1.7; }
+
+/* ===== v1.28.0：播放器「目录 / 来源」双下拉、云盘错误态、兼容转码 ===== */
+.player-source-bar { display: grid; grid-template-columns: 1fr 118px 30px; gap: 8px; align-items: end; padding: 0 12px 6px; }
+.psb-field { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.psb-label { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--text-dim); letter-spacing: .4px; }
+.psb-label .el-icon { font-size: 13px; }
+.psb-dir .psb-label .el-icon { color: var(--primary); }
+.psb-source .psb-label .el-icon { color: #b9a6ff; }
+.psb-select {
+  width: 100%; height: 32px; padding: 0 28px 0 10px; border-radius: 7px;
+  font-family: inherit; font-size: 12.5px; font-weight: 600; color: var(--text);
+  outline: none; cursor: pointer; appearance: none; -webkit-appearance: none;
+  background-color: #101923;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-dim) 50%), linear-gradient(135deg, var(--text-dim) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 14px, calc(100% - 10px) 14px;
+  background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+  transition: border-color .18s, box-shadow .18s;
+}
+.psb-select option { background: var(--card); color: var(--text); font-size: 13px; }
+.psb-select:disabled { opacity: .5; cursor: not-allowed; }
+.psb-select-dir { border: 1px solid var(--border); }
+.psb-select-dir:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(74, 158, 255, .16); }
+/* 来源下拉：与目录不同的紫调描边，强调「切换的是存储来源」 */
+.psb-select-source { border: 1px solid #8b7cff; background-color: rgba(139, 124, 255, .09); color: #ddd5ff; box-shadow: 0 0 0 1px rgba(139, 124, 255, .14) inset; }
+.psb-select-source:focus { border-color: #b9a6ff; box-shadow: 0 0 0 2px rgba(139, 124, 255, .22); }
+.psb-refresh { display: flex; align-items: center; justify-content: center; width: 30px; height: 32px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); color: var(--text-dim); cursor: pointer; transition: color .18s, border-color .18s; }
+.psb-refresh:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); }
+.psb-refresh:disabled { opacity: .45; cursor: not-allowed; }
+.player-source-meta { min-height: 18px; padding: 0 12px 6px; }
+.psm-path { display: block; font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psm-loading { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--primary); }
+.player-transcode-bar { display: flex; flex-direction: column; gap: 4px; margin: 0 12px 8px; padding: 7px 9px; border: 1px dashed rgba(139, 124, 255, .45); border-radius: 8px; background: rgba(139, 124, 255, .06); }
+.ptb-check { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; color: #ddd5ff; cursor: pointer; }
+.ptb-check input { width: 14px; height: 14px; accent-color: #8b7cff; cursor: pointer; }
+.ptb-hint { font-size: 10.5px; color: var(--text-faint); line-height: 1.5; }
+.pl-source-error { margin: 10px 4px; padding: 16px 12px; border: 1px solid rgba(229, 88, 109, .45); border-radius: 10px; background: rgba(229, 88, 109, .07); text-align: center; }
+.pl-source-error-icon { font-size: 26px; color: var(--danger); }
+.pl-source-error-title { margin-top: 6px; font-size: 13px; font-weight: 700; color: #ff96a6; }
+.pl-source-error-msg { margin-top: 7px; font-size: 11.5px; line-height: 1.75; color: var(--text-dim); white-space: pre-line; word-break: break-word; }
+.pl-source-retry { display: inline-flex; align-items: center; gap: 5px; margin-top: 12px; padding: 5px 12px; border: 1px solid rgba(229, 88, 109, .5); border-radius: 6px; background: transparent; color: #ff96a6; font-size: 12px; cursor: pointer; }
+.pl-source-retry:hover { background: rgba(229, 88, 109, .14); border-color: var(--danger); }
+.pl-cloud-chip { flex-shrink: 0; max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #c9b8ff; background: rgba(139, 124, 255, .13); border: 1px solid rgba(139, 124, 255, .36); border-radius: 5px; padding: 0 6px; }
 .pl-mode-opt { display: flex; flex-direction: column; line-height: 1.35; padding: 2px 0; }
 .pl-mode-name { font-size: 13px; color: var(--text); }
 .pl-mode-desc { font-size: 11px; color: var(--text-dim); }

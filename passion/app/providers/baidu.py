@@ -27,6 +27,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -747,6 +748,30 @@ class BaiduProvider(CloudProvider):
         if self._download_via_dlink(full, path, size, progress):
             return
         raise ProviderError("百度网盘下载失败：直连与备用通道均未成功", "API_ERROR")
+
+    def download_links(self, remote_handle: str) -> list[dict]:
+        """播放器云盘流代理用：PCS 直连双 UA 通道 + filemetas dlink 备用通道。
+
+        返回按优先级排列的候选直链，全部自带 BDUSS Cookie 与对应 UA/Referer；
+        浏览器永远不接触凭据，由后端 /player/stream 代理转发 Range 请求。
+        """
+        full = str(remote_handle).replace("\\", "/")
+        pcs = (
+            PCS + "/rest/2.0/pcs/file?method=download&path="
+            + quote(full, safe="") + "&app_id=" + APP_ID
+        )
+        base = {"Cookie": self._cookie, "Referer": PAN + "/"}
+        links = [
+            {"url": pcs, "headers": dict(base, **{"User-Agent": DOWNLOAD_UA_ALT})},
+            {"url": pcs, "headers": dict(base, **{"User-Agent": DOWNLOAD_UA})},
+        ]
+        try:
+            dlink = self._dlink(full)
+        except Exception:  # noqa: BLE001 - 备用通道失败不影响主通道
+            dlink = ""
+        if dlink:
+            links.append({"url": dlink, "headers": dict(base, **{"User-Agent": DOWNLOAD_UA_ALT})})
+        return links
 
     def search(self, dir_handle: str, keyword: str) -> list[dict]:
         """百度网页版无公开目录内搜索 API：返回目录内容由前端过滤。"""

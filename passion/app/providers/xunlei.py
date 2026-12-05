@@ -864,3 +864,14 @@ class XunleiProvider(CloudProvider):
             last_err = "下载直链请求失败"
             time.sleep(0.5)
         raise ProviderError(f"迅雷网盘下载失败：{last_err or '未知错误'}", "API_ERROR")
+
+    def download_links(self, remote_handle: str) -> list[dict]:
+        """播放器云盘流代理用：连续取多条 web_content_link 轮换 CDN 节点。
+
+        与下载器同样采用多直链策略；CDN 需要网页版 UA + Referer，后端代理注入。
+        """
+        urls, _ = self._multi_links(remote_handle, want=3, budget=6)
+        if not urls:
+            raise ProviderError("迅雷网盘未返回播放直链", "API_ERROR")
+        headers = {"User-Agent": DOWNLOAD_UA, "Referer": "https://pan.xunlei.com/"}
+        return [{"url": u, "headers": dict(headers)} for u in urls]

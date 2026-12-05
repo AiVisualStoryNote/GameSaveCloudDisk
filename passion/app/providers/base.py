@@ -81,6 +81,15 @@ class CloudProvider(ABC):
     def search(self, dir_handle: str, keyword: str) -> list[dict]:
         """目录内搜索（能力不支持时返回空列表）。"""
 
+    def download_links(self, remote_handle: str) -> list[dict]:
+        """返回可直接 GET 的临时下载直链候选（播放器云盘流代理用）。
+
+        每项形如 {"url": str, "headers": dict}；headers 必须自带该网盘所需的
+        Cookie / User-Agent / Referer。直链带签名会过期，由调用方缓存与刷新。
+        默认不支持的 Provider 抛出 ProviderError，避免静默失败。
+        """
+        raise ProviderError(f"{self.cloud_name}暂不支持在线播放直链", "API_ERROR")
+
     # ---------- 工具 ----------
     @staticmethod
     def timestamp() -> str:

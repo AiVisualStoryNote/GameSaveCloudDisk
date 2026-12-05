@@ -756,3 +756,47 @@ History 条目（实测结构）：
 
 > §8.6 / §8.7 三个网盘页签（baidu / quark / xunlei）行为完全一致，共用同一套 `store.py` / `tags.py` 实现。
 
+### 8.8 `GET /player/directories` — 播放器「目录」下拉（v1.28.0 新增）
+
+`GET /api/projects/{name}/downloader/{cloud}/player/directories?source=local|baidu|quark|xunlei&refresh=0|1`
+
+| 项 | 说明 |
+|----|------|
+| `source` | 存储来源。`local`=本地同步目录；其余三个=对应网盘在项目里设置的「备份目标目录」 |
+| `refresh` | 传 `1` 时清空该来源的 Provider / 目录清单 / 直链缓存后重新读取（对应播放器「重试」） |
+| 成功 | `{"dirs": [{"id": "...", "label": "...", "name": "...", "root": true|false}], "error": ""}`，第一项恒为根目录 |
+| 失败 | HTTP 200 + `{"dirs": [], "error": "具体原因"}`，前端在播放列表区域渲染错误面板，不弹异常堆栈 |
+
+- 本地根目录 id 为空串，label 为「根目录（同步目录）」；其余为同步目录下的一级子目录（排除 `.GameSaveCloudDisk` 标记目录）；
+- 云盘根目录 id 为项目 `clouds[source].target_dir`（百度为绝对路径，夸克/迅雷为 fid/id），label 取自 `target_dir_label`；其余为该备份目录下的子文件夹；
+- 凭据缺失 / 凭据失效 / 未设置备份目标目录 / 列目录接口异常，均返回可读 `error` 文本。
+
+### 8.9 `GET /player/videos` — 播放列表（v1.28.0 新增）
+
+`GET /api/projects/{name}/downloader/{cloud}/player/videos?source=...&dir=...&refresh=0|1`
+
+只返回**当前来源、当前目录**下的视频文件，不做递归、不混入下载记录里已丢失的条目。
+
+- 支持的常见视频扩展名：`mp4 / mkv / webm / flv / avi / mov / m4v / ts / m2ts / mts / 3gp / wmv / mpg / mpeg / m2v / vob / f4v / asf / ogv / ogm / rmvb / rm / divx / qt`；
+- 本地条目会把「已下载记录」的标题、封面、标签按 `(sub_dir, file)` 合并进来，`_key` 保持 `sub_dir/file`，标签功能不受影响；
+- 云盘条目 `_key` 为 `cloud:<source>:<dir>:<file_id>`，附带 `id` / `dir_id` / `source` / `file` / `size` / `downloaded_at`；
+- 目录为空 → `{"items": [], "error": ""}`；读取失败 → `{"items": [], "error": "具体原因"}`。
+
+### 8.10 `GET /player/stream` — 播放器视频流（v1.28.0 新增）
+
+`GET /api/projects/{name}/downloader/{cloud}/player/stream?source=...&dir=...&id=...&name=<文件名>&transcode=0|1`
+
+| 来源 | 行为 |
+|------|------|
+| `local` | 解析 `dir/name` 为同步目录下的真实文件，复用 §8.x 的 `media.py`：编码不兼容自动 ffmpeg 转码代理 + Range 206 流式 |
+| 云盘 | 校验 `id` 属于 `dir` 且为受支持视频 → 调用各 Provider 的 `download_links()` 取带鉴权直链 → 后端转发浏览器 `Range` 请求，注入 Cookie / UA / Referer，**浏览器不接触任何凭据** |
+| `transcode=1` | 仅云盘生效：ffmpeg 直接以 HTTP 直链为输入（注入鉴权头），输出 H.264/AAC fragmented MP4 流，兜底浏览器无法解码的编码/容器 |
+
+- 直链带签名会过期：进程内缓存 5 分钟，失败时强制刷新并轮换候选线路（百度 PCS 双 UA + filemetas dlink、迅雷多 CDN 直链）；
+- 部分 CDN 忽略 `Range` 返回 200：后端按请求偏移跳过前缀并合成 `206 Content-Range`，保证拖动进度条可用；
+- 百度：`d.pcs.baidu.com/rest/2.0/pcs/file` + `BDUSS` Cookie + 客户端 UA；备用 `api/filemetas` 的 `dlink`；
+- 夸克：`POST /1/clouddrive/file/download` 取 `download_url`，直链需 `Referer: https://pan.quark.cn`、Cookie 与客户端 UA；
+- 迅雷：`GET /drive/v1/files/{id}` 取 `web_content_link`，直链需网页版 UA 与 `Referer: https://pan.xunlei.com/`，并连续取多条直链轮换 CDN 节点。
+
+> 云盘在线播放依赖各网盘网页版私有接口与用户自身有效凭据，接口变更或账号风控时前端会显示对应错误信息，可点「重试」刷新；本地播放与「兼容转码」不依赖外网直链有效期。
+

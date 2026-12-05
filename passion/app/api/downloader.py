@@ -1,11 +1,12 @@
 """下载器 API：设置 / 平台凭证 / 下载子目录 / 下载任务 / URL 历史 / 下载记录。"""
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from .. import config
 from ..core import project_store
+from ..core.downloader import cloud_media
 from ..core.downloader import store as dl_store
 from ..core.downloader import list_sources, schemes, tags, vod_series
 from ..core.downloader.engine import downloader as dl_engine
@@ -424,6 +425,46 @@ def media_stream_api(name: str, cloud: str, file: str, request: Request):
         return stream_file_response(served, request.headers.get("range"))
     except MediaError as e:
         raise HTTPException(status_code=e.status, detail={"code": "MEDIA_ERROR", "message": e.message})
+
+
+# ============ 播放器目录源：本地目录 / 三家云盘备份目录（v1.28.0） ============
+
+
+@router.get("/player/directories")
+def player_directories_api(name: str, cloud: str, source: str = "local", refresh: int = 0):
+    """播放器「目录」下拉：根目录 + 该来源下的一级子目录。
+
+    本地根目录 = 项目同步目录；云盘根目录 = 该网盘设置的备份目标目录。
+    凭据缺失 / 未设置目标目录 / 接口异常统一以 error 字段返回，由前端展示错误面板。
+    """
+    _require(name, cloud)
+    return cloud_media.player_directories(name, cloud, source, bool(refresh))
+
+
+@router.get("/player/videos")
+def player_videos_api(name: str, cloud: str, source: str = "local", dir: str = "", refresh: int = 0):
+    """播放器播放列表：只返回当前来源、当前目录下的常见视频文件。"""
+    _require(name, cloud)
+    return cloud_media.player_videos(name, cloud, source, dir, bool(refresh))
+
+
+@router.get("/player/stream")
+def player_stream_api(
+    name: str, cloud: str, request: Request,
+    source: str = "local", dir: str = "", id: str = "",
+    file_name: str = Query("", alias="name"), transcode: int = 0,
+):
+    """播放器视频流：本地复用兼容转码 + Range；云盘走鉴权直链 Range 代理 / ffmpeg 转码流。"""
+    _require(name, cloud)
+    try:
+        return cloud_media.player_stream(
+            name, cloud, source, dir, id, file_name,
+            request.headers.get("range"), bool(transcode),
+        )
+    except (cloud_media.MediaError, MediaError) as e:
+        raise HTTPException(status_code=e.status, detail={"code": "PLAYER_STREAM_ERROR", "message": e.message})
+    except ProviderError as e:
+        raise HTTPException(status_code=502, detail={"code": e.code, "message": e.message})
 
 
 @router.get("/task")

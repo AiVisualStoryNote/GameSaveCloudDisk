@@ -212,6 +212,7 @@ const AppRoot = {
         listMode: { baidu: false, quark: false, xunlei: false },   // 列表下载勾选框
         listKind: { baidu: 'normal', quark: 'normal', xunlei: 'normal' }, // normal=普通列表 / series=剧集列表
         concurrency: { baidu: 1, quark: 1, xunlei: 1 },            // 并发下载量（1-3，默认 1）
+        validation: { baidu: {}, quark: {}, xunlei: {} },           // 开始下载校验失败的字段 → 红框提示
       },
       dlgDlPreview: {              // 「开始下载」后弹出的解析预览对话框
         visible: false, cloud: null,
@@ -253,6 +254,14 @@ const AppRoot = {
         _idleTimer: null,           // 影院空闲计时器
         _cinemaExitAt: 0,           // 最近一次退出全屏时间戳（避免 Esc 误关播放器）
         _timer: null, _dragIdx: -1, _overIdx: -1,
+        /* 目录 / 来源切换（本地同步目录、三家云盘备份目录） */
+        source: 'local',            // local | baidu | quark | xunlei
+        sourceDirs: [],             // [{id,label,name,root}]
+        sourceDir: '',              // 当前目录 id（本地为子目录名 / 云盘为 handle）
+        dirError: '', listError: '',
+        dirLoading: false, listLoading: false,
+        cloudTranscode: false,      // 云盘直链编码不兼容时的 ffmpeg 兜底
+        pendingKey: '',             // 打开播放器时希望定位到的记录 key
       },
       dlgTag: {
         visible: false, cloud: null, record: null, currentTitle: '',
@@ -528,8 +537,22 @@ const AppRoot = {
       const p = this.dlPlatforms.find((x) => x.id === id);
       return p ? p.label : '';
     },
+    /* 下载器校验：字段级错误状态（红框），修正后即时清除 */
+    dlFieldError(cloud, field) {
+      return ((this.dl.validation || {})[cloud] || {})[field] || '';
+    },
+    dlClearError(cloud, field) {
+      const all = { ...(this.dl.validation || {}) };
+      const cur = { ...(all[cloud] || {}) };
+      if (!cur[field]) return;
+      delete cur[field];
+      all[cloud] = cur;
+      this.dl.validation = all;
+    },
     /* 输入链接时：auto 模式下实时联动识别结果展示（列表解析在预览对话框中进行） */
-    onDlInput(cloud) { /* 展示层逻辑，platformSel 保持 auto，提交时后端兜底 */ },
+    onDlInput(cloud) {
+      this.dlClearError(cloud, 'url');
+    },
     onPlatformChange(cloud) { /* 用户显式选择后以用户为准 */ },
     dlDetectHint(cloud) {
       const url = (this.dl.urlDraft[cloud] || '').trim();
@@ -554,6 +577,7 @@ const AppRoot = {
     },
     async onCloudUploadChange(cloud, v) {
       await this.saveDlSettings(cloud, { cloud_upload: v });
+      this.dlClearError(cloud, 'target');
       if (v) {
         const cfg = this.projectDetail.clouds[cloud] || {};
         if (!cfg.target_dir) ElMessage.warning('已开启「下载到网盘」：尚未选择网盘备份目标目录，开始下载前请在「备份目标目录」中完成选择');
@@ -600,6 +624,7 @@ const AppRoot = {
       const d = this.dlgDlDir;
       if (!d.selected) { ElMessage.warning('请先选中一个子目录'); return; }
       await this.saveDlSettings(d.cloud, { sub_dir: d.selected.name });
+      this.dlClearError(d.cloud, 'subdir');
       d.visible = false;
       ElMessage.success('下载子目录已设置：' + d.selected.name);
     },
@@ -622,16 +647,21 @@ const AppRoot = {
     },
     async dlStart(cloud) {
       const url = (this.dl.urlDraft[cloud] || '').trim();
-      if (!url) { ElMessage.warning('请先粘贴视频链接'); return; }
-      if (!/^https?:\/\//i.test(url)) { ElMessage.warning('请输入有效的 HTTP/HTTPS 视频链接'); return; }
       const settings = this.dl.settings[cloud] || {};
-      const detail = this.projectDetail;
-      if (!detail.sync_path) { ElMessage.warning('请先为项目选择同步目录（下载文件保存位置）'); return; }
-      if (this.syncCheck.exists === false) { ElMessage.warning('同步目录不存在，请先重新选择有效的同步目录'); return; }
-      if (!settings.sub_dir) { ElMessage.warning('请先选择下载子目录（下载文件保存的子文件夹）'); return; }
-      const toCloud = !!settings.cloud_upload;
-      if (toCloud && !(detail.clouds[cloud] || {}).target_dir) {
-        ElMessage.warning('已开启「下载到网盘」：请先在「备份目标目录」中选择网盘文件夹');
+      const detail = this.projectDetail || {};
+      const clouds = detail.clouds || {};
+      const errs = {};
+      if (!url) errs.url = '请先粘贴视频链接';
+      else if (!/^https?:\/\//i.test(url)) errs.url = '请输入有效的 HTTP/HTTPS 视频链接';
+      if (!detail.sync_path) errs.sync = '项目尚未选择同步目录：请先在上方为项目选择本地同步目录（下载文件的根目录）';
+      else if (this.syncCheck.exists === false) errs.sync = '同步目录不存在：请重新选择有效的本地同步目录';
+      if (!settings.sub_dir) errs.subdir = '必须先选择下载子目录：下载的视频会保存到该文件夹，请点击「选择目录」';
+      if (settings.cloud_upload && !(clouds[cloud] || {}).target_dir) {
+        errs.target = '已开启「下载到网盘」：请先在「备份目标目录」中选择网盘文件夹，或关闭该开关';
+      }
+      this.dl.validation = { ...(this.dl.validation || {}), [cloud]: errs };
+      if (Object.keys(errs).length) {
+        ElMessage.warning(errs.url || errs.subdir || errs.sync || errs.target);
         return;
       }
       // 打开解析预览对话框：列表模式解析列表勾选、单视频模式解析视频信息；确认后才真正开始下载
@@ -1214,7 +1244,7 @@ const AppRoot = {
 
     /* ---------- 已下载记录 / 凭证辅助 ---------- */
     dlIsVideoFile(file) {
-      return /\.(mp4|mkv|webm|flv|avi|mov|m4v|ts|3gp|wmv|mpg|mpeg|m2ts)$/i.test(file || '');
+      return /\.(mp4|mkv|webm|flv|avi|mov|m4v|ts|m2ts|mts|3gp|wmv|mpg|mpeg|m2v|vob|f4v|asf|ogv|ogm|rmvb|rm|divx|qt)$/i.test(file || '');
     },
     dlCookiePreview(row) {
       const f = row.fields_masked || {};
@@ -1228,11 +1258,22 @@ const AppRoot = {
       const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
       return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
     },
-    playerKeyOf(r) { return ((r && r.sub_dir) || '') + '/' + ((r && r.file) || ''); },
+    playerKeyOf(r) {
+      if (r && r._key) return r._key;
+      return ((r && r.sub_dir) || '') + '/' + ((r && r.file) || '');
+    },
     playerSortLabel() {
       return { name: '按名称', time: '按时间', custom: '自定义拖拽' }[this.dlgPlayer.sort] || '按名称';
     },
-    async openPlayer(cloud, record) {
+    playerApi(path) {
+      return `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgPlayer.cloud}${path}`;
+    },
+    /* 下载器区域「视频播放器」按钮：默认打开当前下载子目录 */
+    async openPlayerFromDownloader(cloud) {
+      const sub = ((this.dl.settings[cloud] || {}).sub_dir) || '';
+      await this.openPlayer(cloud, null, { source: 'local', dir: sub });
+    },
+    async openPlayer(cloud, record, opts = {}) {
       const d = this.dlgPlayer;
       d.visible = true; d.cloud = cloud;
       d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
@@ -1244,22 +1285,113 @@ const AppRoot = {
       d.sort = (st && st.sort) || 'name';
       d.playMode = (st && st.play_mode) || 'list';
       d.order = ((st && st.order) || []).slice();
-      d.current = Object.assign({}, record, { _key: this.playerKeyOf(record) });
-      try {
-        if (this.drawerDlHistory.cloud !== cloud || !(this.drawerDlHistory.records || []).length) {
-          const r = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/records`);
-          this.drawerDlHistory.records = r.records || [];
-          this.drawerDlHistory.cloud = cloud;
-        }
-      } catch (e) { /* 记录加载失败仍可播放当前文件 */ }
-      d.list = (this.drawerDlHistory.records || [])
-        .filter((r) => this.dlIsVideoFile(r.file))
-        .map((r) => Object.assign({}, r, { _key: this.playerKeyOf(r) }));
-      if (!d.list.find((x) => x._key === d.current._key)) d.list.unshift(d.current);
-      this.playerApplySort();
+      // 来源 / 目录：默认本地 + 当前下载子目录；从「观看」打开时定位到该记录
+      d.source = opts.source || 'local';
+      d.sourceDirs = []; d.dirError = ''; d.listError = '';
+      d.dirLoading = false; d.listLoading = false; d.cloudTranscode = false;
+      d.sourceDir = opts.dir !== undefined ? opts.dir : ((record && record.sub_dir) || '');
+      d.pendingKey = record ? this.playerKeyOf(record) : '';
+      d.current = null; d.list = [];
       this.playerBindKeys(true);
       this.playerBindCinema(true);
+      await this.playerLoadSource();
+    },
+    /* 切换来源 / 目录前先停掉当前视频，避免旧流继续占用连接 */
+    playerStopVideo() {
+      const d = this.dlgPlayer;
+      clearTimeout(d._timer);
+      const video = this.$refs.playerVideo;
+      if (video) { try { video.pause(); } catch (e) { /* ignore */ } video.removeAttribute('src'); try { video.load(); } catch (e) { /* ignore */ } }
+      d.ready = false; d.transcoding = false; d.playing = false; d.curTime = 0; d.duration = 0; d.error = '';
+    },
+    async playerLoadSource(refresh = false) {
+      const d = this.dlgPlayer;
+      d.dirLoading = true; d.dirError = ''; d.listError = '';
+      try {
+        const j = await api('GET', this.playerApi(`/player/directories?source=${encodeURIComponent(d.source)}&refresh=${refresh ? 1 : 0}`));
+        const dirs = j.dirs || [];
+        d.sourceDirs = dirs;
+        d.dirError = j.error || '';
+        if (!dirs.length) {
+          d.sourceDir = ''; d.list = []; d.current = null;
+          d.listError = j.error || '暂无可切换的目录';
+          return;
+        }
+        // 默认优先当前下载子目录（同名云盘子目录也自动匹配），否则根目录
+        const prefer = d.sourceDir || ((this.dl.settings[d.cloud] || {}).sub_dir || '');
+        const hit = dirs.find((x) => x.id === prefer || x.name === prefer);
+        d.sourceDir = hit ? hit.id : (dirs[0].id || '');
+        await this.playerLoadList(refresh);
+      } catch (e) {
+        d.sourceDirs = []; d.list = []; d.current = null;
+        d.listError = e.message || '读取目录失败';
+      } finally {
+        d.dirLoading = false;
+      }
+    },
+    async playerLoadList(refresh = false) {
+      const d = this.dlgPlayer;
+      d.listLoading = true; d.listError = '';
+      try {
+        const j = await api('GET', this.playerApi(
+          `/player/videos?source=${encodeURIComponent(d.source)}&dir=${encodeURIComponent(d.sourceDir)}&refresh=${refresh ? 1 : 0}`));
+        d.listError = j.error || '';
+        d.list = (j.items || []).map((it) => Object.assign({}, it, { _key: it._key || this.playerKeyOf(it) }));
+        this.playerApplySort();
+        if (d.listError || !d.list.length) {
+          d.current = null; d.ready = false;
+          return;
+        }
+        const wanted = d.pendingKey ? d.list.find((x) => x._key === d.pendingKey) : null;
+        d.pendingKey = '';
+        d.current = wanted || d.list[0];
+        this.playerStartCurrent();
+      } catch (e) {
+        d.list = []; d.current = null; d.listError = e.message || '读取播放列表失败';
+      } finally {
+        d.listLoading = false;
+      }
+    },
+    async playerSwitchDir(e) {
+      const d = this.dlgPlayer;
+      const next = e.target.value;
+      if (next === d.sourceDir) return;
+      this.playerStopVideo();
+      d.sourceDir = next; d.list = []; d.current = null; d.listError = ''; d.pendingKey = '';
+      await this.playerLoadList();
+    },
+    async playerSwitchSource(e) {
+      const d = this.dlgPlayer;
+      const next = e.target.value;
+      if (next === d.source) return;
+      this.playerStopVideo();
+      // 保留 sourceDir 作为「同名目录」偏好（本地子目录 → 云盘同名备份子目录）
+      d.source = next; d.sourceDirs = []; d.list = []; d.current = null;
+      d.dirError = ''; d.listError = ''; d.pendingKey = ''; d.cloudTranscode = false;
+      await this.playerLoadSource(true);
+    },
+    async playerRefresh() {
+      const d = this.dlgPlayer;
+      if (!d.sourceDirs.length) return this.playerLoadSource(true);
+      this.playerStopVideo();
+      d.list = []; d.current = null; d.listError = ''; d.pendingKey = '';
+      await this.playerLoadList(true);
+    },
+    playerRestartCurrent() {
+      if (!this.dlgPlayer.current) return;
+      this.playerStopVideo();
       this.playerStartCurrent();
+    },
+    playerSourceDesc() {
+      const d = this.dlgPlayer;
+      const dir = d.sourceDirs.find((x) => x.id === d.sourceDir);
+      const src = d.source === 'local' ? '本地' : (this.cloudNames[d.source] || d.source);
+      return `${src} · ${dir ? dir.label : '未选择目录'}`;
+    },
+    playerEmptyText() {
+      const d = this.dlgPlayer;
+      if (d.source === 'local') return '当前目录下没有视频文件（支持 mp4 / mkv / webm / flv / avi / mov / ts 等常见格式）';
+      return '该云盘目录下没有视频文件，或尚未上传视频到备份目标目录';
     },
     playerBindKeys(on) {
       if (on) {
@@ -1441,9 +1573,19 @@ const AppRoot = {
       } catch (e) { /* 持久化失败不影响播放 */ }
     },
     playerSrcUrl(rec) {
-      const key = this.playerKeyOf(rec);
-      return '/api/projects/' + encodeURIComponent(this.selectedName)
-        + '/downloader/' + this.dlgPlayer.cloud + '/media/stream?file=' + encodeURIComponent(key);
+      const d = this.dlgPlayer;
+      const base = '/api/projects/' + encodeURIComponent(this.selectedName) + '/downloader/' + d.cloud;
+      if (rec && rec.source && rec.source !== 'local') {
+        const q = new URLSearchParams({
+          source: rec.source,
+          dir: rec.dir_id || '',
+          id: rec.id || '',
+          name: rec.file || '',
+        });
+        if (d.cloudTranscode) q.set('transcode', '1');
+        return base + '/player/stream?' + q.toString();
+      }
+      return base + '/media/stream?file=' + encodeURIComponent(this.playerKeyOf(rec));
     },
     async playerStartCurrent() {
       const d = this.dlgPlayer;
@@ -1451,11 +1593,13 @@ const AppRoot = {
       d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
       d.curTime = 0; d.duration = 0;
       clearTimeout(d._timer);
+      // 云盘来源走后端直链代理 / ffmpeg 转码流，无需本地编码探测
+      if (d.source !== 'local') { d.ready = true; this.playerAttach(); return; }
       await this.playerStatusPoll();
     },
     async playerStatusPoll() {
       const d = this.dlgPlayer;
-      if (!d.visible || !d.current) return;
+      if (!d.visible || !d.current || d.source !== 'local') return;
       const key = this.playerKeyOf(d.current);
       try {
         const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/media/status?file=` + encodeURIComponent(key));
@@ -1521,7 +1665,11 @@ const AppRoot = {
     playerOnError() {
       const d = this.dlgPlayer;
       if (!d.ready) return;   // 解码掩码阶段的错误由 status 轮询处理
-      d.error = '视频加载失败：文件可能已被移动、损坏或编码不受支持';
+      if (d.source !== 'local') {
+        d.error = '云盘视频加载失败：直链可能已过期或编码不受浏览器支持。请点击「重试」刷新目录，或开启「兼容转码」后再试。';
+      } else {
+        d.error = '视频加载失败：文件可能已被移动、损坏或编码不受支持';
+      }
     },
     playerOnEnded() {
       const d = this.dlgPlayer;
@@ -1610,11 +1758,9 @@ const AppRoot = {
     },
     closePlayer() {
       const d = this.dlgPlayer;
-      clearTimeout(d._timer);
+      this.playerStopVideo();
       this.playerBindKeys(false);
       this.playerBindCinema(false);   // 清理全屏监听与空闲计时器，恢复 UI 状态
-      const video = this.$refs.playerVideo;
-      if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
       d.visible = false;
       this.dlgTag.visible = false;
       if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) { /* ignore */ } }
@@ -2877,7 +3023,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.27.0 加载：记录清理 / 勾选删除 / 全屏影院模式');
+console.log('[GSCD] app.js v1.28.0 加载：下载器校验红框 / 视频播放器入口 / 目录与云盘来源切换');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

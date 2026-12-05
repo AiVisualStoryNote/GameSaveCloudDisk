@@ -821,3 +821,15 @@ class QuarkProvider(CloudProvider):
                         done += len(chunk)
                         if progress:
                             progress(done, total or done)
+
+    def download_links(self, remote_handle: str) -> list[dict]:
+        """播放器云盘流代理用：POST /file/download 取带签名的 download_url。
+
+        直链需要 Referer / Cookie / 客户端 UA 才会返回视频字节，全部由后端代理注入。
+        """
+        j = self._request("POST", "/file/download", body={"fids": [remote_handle]})
+        items = j.get("data") or []
+        url = ((items[0] or {}).get("download_url") if items else None)
+        if not url:
+            raise ProviderError("夸克网盘未返回播放直链", "API_ERROR")
+        return [{"url": url, "headers": {"Referer": REFERER, "Cookie": self._cookie, "User-Agent": UA}}]
