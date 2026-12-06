@@ -110,6 +110,11 @@ MAX_DOWNLOAD_ROUNDS = 3                      # 整体重试轮数（每轮重新
 _CAPTCHA_CODES = {9}
 _TOKEN_CODES = {4122, 4121, 10, 16}
 
+# 自助换发长期 refresh_token 的进程内去重：避免多个并发请求同时构造 Provider
+# 时对同一个 access_token 重复调用 authorize（实测服务端会轮换 refresh_token）。
+_BOOTSTRAP_LOCK = threading.Lock()
+_BOOTSTRAPPED: set[str] = set()
+
 
 def _new_session(pool: int = 16) -> requests.Session:
     s = requests.Session()
@@ -247,6 +252,14 @@ class XunleiProvider(CloudProvider):
         self._dl = _new_session(pool=DOWNLOAD_WORKERS + 4)
         self._dl_noproxy = _new_session(pool=DOWNLOAD_WORKERS + 4)
         self._dl_noproxy.trust_env = False  # 代理异常时的直连兜底
+        # 网页版 access_token 仅 12 小时有效。旧实现只在「临期 60 秒」才尝试
+        # 续期，而用户首次粘贴 Bearer 后 refresh_token 往往从未生成；一旦程序
+        # 在过期期间没运行，下次启动就只能重新粘贴 —— 这就是「凭证很容易失效」
+        # 的根因。构造实例时若 token 仍有效且尚无 refresh_token，立即经
+        # authorize + PKCE 自助换发长期 refresh_token 并写回凭据库（实测
+        # authorize / authorization_code / refresh_token 全链路 200 可用），
+        # 之后任意时刻启动都能靠 refresh_token 无人值守自动续期。
+        self._ensure_refresh_token()
 
     # ------------------------------------------------------------ 凭据与令牌
     def _persist(self, name: str, value: str) -> None:
@@ -257,6 +270,25 @@ class XunleiProvider(CloudProvider):
             self.on_cookie_refresh(name, value)
         except Exception:
             pass
+
+    def _ensure_refresh_token(self) -> None:
+        """access_token 仍有效但尚无长期 refresh_token 时，自助换发并落盘。
+
+        幂等（同一 token 进程内只试一次）、失败静默降级（不影响当前请求）。
+        用户在凭证库里粘贴一次 Bearer 后即固化长期凭证，不必等临期窗口。
+        """
+        if not self._access_token or self._refresh_token or self._access_exp <= time.time():
+            return
+        key = self._access_token[-32:]
+        with _BOOTSTRAP_LOCK:
+            if key in _BOOTSTRAPPED:
+                return
+            _BOOTSTRAPPED.add(key)
+        try:
+            self._bootstrap_refresh()
+        except Exception:
+            with _BOOTSTRAP_LOCK:
+                _BOOTSTRAPPED.discard(key)  # 失败允许后续实例重试
 
     @staticmethod
     def _captcha_sign(timestamp_ms: str, device_id: str) -> str:
@@ -329,6 +361,10 @@ class XunleiProvider(CloudProvider):
             )
         self._access_token = at
         self._access_exp = time.time() + int(j.get("expires_in") or 43200)
+        # 续期得到的新 access_token / 过期时间一并落盘：下次构造 Provider 直接
+        # 用最新 token，凭据库里也不会长期停留在一个已过期的 JWT。
+        self._persist("access_token", at)
+        self._persist("exp", str(int(self._access_exp)))
         new_rt = (j.get("refresh_token") or "").strip()
         if new_rt and new_rt != self._refresh_token:
             self._refresh_token = new_rt
@@ -356,7 +392,7 @@ class XunleiProvider(CloudProvider):
                       "redirect_uri": REDIRECT_URI, "state": state,
                       "scope": BUSINESS_SCOPE, "code_challenge": challenge,
                       "code_challenge_method": "S256"},
-                timeout=(10, 30),
+                timeout=(6, 12),   # 自助换发在 Provider 构造时同步执行，短超时避免拖慢启动
             )
             j = r.json() if r.content else {}
             code = j.get("code") or ((j.get("data") or {}).get("code") or "")
@@ -368,7 +404,7 @@ class XunleiProvider(CloudProvider):
                 json={"client_id": CLIENT_ID, "grant_type": "authorization_code",
                       "code": code, "redirect_uri": REDIRECT_URI,
                       "code_verifier": verifier},
-                timeout=(10, 30),
+                timeout=(6, 12),
             )
             j2 = r2.json() if r2.content else {}
         except (requests.RequestException, ValueError) as e:
@@ -381,6 +417,9 @@ class XunleiProvider(CloudProvider):
         at = (j2.get("access_token") or "").strip() or self._access_token
         self._access_token = at
         self._access_exp = time.time() + int(j2.get("expires_in") or 43200)
+        # 授权码换发同时返回新的 access_token：一并回写，保持库内凭据最新
+        self._persist("access_token", at)
+        self._persist("exp", str(int(self._access_exp)))
         return at
 
     def _ensure_access_token(self, force: bool = False) -> str:
@@ -388,6 +427,9 @@ class XunleiProvider(CloudProvider):
             now = time.time()
             valid = bool(self._access_token) and (not self._access_exp or now < self._access_exp - 60)
             if not force and valid:
+                # 每次业务请求也做一次幂等检查：即使用户在凭据库里编辑过 raw
+                # 把 refresh_token 弄丢，只要 token 还有效就能再次自动固化。
+                self._ensure_refresh_token()
                 return self._access_token
             # 1) 优先用长期 refresh_token 续期
             if self._refresh_token:
@@ -697,9 +739,13 @@ class XunleiProvider(CloudProvider):
             self._put_multipart(base, sts, path, size, progress)
 
     # ------------------------------------------------------------ 下载
+    def _file_detail(self, remote_handle: str) -> dict:
+        """GET /files/{id} 取文件详情（含 web_content_link 与 medias 播放链接）。"""
+        return self._request("GET", "/files/" + quote(str(remote_handle), safe=""),
+                             params={"space": ""})
+
     def _link(self, remote_handle: str) -> tuple[str, int]:
-        j = self._request("GET", "/files/" + quote(str(remote_handle), safe=""),
-                          params={"space": ""})
+        j = self._file_detail(remote_handle)
         url = j.get("web_content_link") or ""
         if not url:
             raise ProviderError("迅雷网盘未返回下载直链", "API_ERROR")
@@ -866,12 +912,40 @@ class XunleiProvider(CloudProvider):
         raise ProviderError(f"迅雷网盘下载失败：{last_err or '未知错误'}", "API_ERROR")
 
     def download_links(self, remote_handle: str) -> list[dict]:
-        """播放器云盘流代理用：连续取多条 web_content_link 轮换 CDN 节点。
+        """播放器云盘流代理用：优先 medias[].link.url 官方「视频播放」直链。
 
-        与下载器同样采用多直链策略；CDN 需要网页版 UA + Referer，后端代理注入。
+        实测 /files/{id} 返回 medias 数组，其 link.url 是迅雷官方在线播放通道
+        （OpenList Thunder 驱动 UseVideoUrl 即取该字段）：官方对非会员的
+        web_content_link 下载直链按单连接限速（约 20KB/s），而播放通道不限速，
+        把下载直链直接喂给 <video> 会因首段迟迟不到而表现为「无法播放」。
+        因此播放优先取 medias 链接，web_content_link 仅作兜底候选。
         """
-        urls, _ = self._multi_links(remote_handle, want=3, budget=6)
+        try:
+            j = self._file_detail(remote_handle)
+        except ProviderError:
+            j = {}
+        urls: list[str] = []
+        for m in (j.get("medias") or []):
+            if not isinstance(m, dict):
+                continue
+            lk = m.get("link") or {}
+            u = lk.get("url") if isinstance(lk, dict) else None
+            if u and u not in urls:
+                urls.append(u)
+        # links 字典里也可能含播放直链，做防御式解析（字段结构随服务端版本变化）
+        lks = j.get("links")
+        if isinstance(lks, dict):
+            for v in lks.values():
+                u = (v or {}).get("url") if isinstance(v, dict) else (v if isinstance(v, str) else None)
+                if u and str(u).startswith("http") and u not in urls:
+                    urls.append(u)
+        wcl = j.get("web_content_link") or ""
+        if wcl and wcl not in urls:
+            urls.append(wcl)
+        if not urls:
+            # 详情接口异常时退回多 CDN 取链，保证至少有一条可用线路
+            urls, _ = self._multi_links(remote_handle, want=3, budget=6)
         if not urls:
             raise ProviderError("迅雷网盘未返回播放直链", "API_ERROR")
         headers = {"User-Agent": DOWNLOAD_UA, "Referer": "https://pan.xunlei.com/"}
-        return [{"url": u, "headers": dict(headers)} for u in urls]
+        return [{"url": u, "headers": dict(headers)} for u in urls[:6]]

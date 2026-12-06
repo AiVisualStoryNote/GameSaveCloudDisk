@@ -204,6 +204,54 @@ def post_directory(name: str, cloud: str, body: dict):
         _err(e)
 
 
+@router.post("/directories/delete")
+def delete_directory(name: str, cloud: str, body: dict):
+    """删除同步目录下的一级子目录（连同目录内所有本地文件/子孙目录一并删除）。
+
+    前端已弹二次确认，后端仍做严格校验：目录名必须通过 validate_sub_dir、禁止删除
+    一致性时间戳目录、路径必须落在同步目录根之下（防穿越/防 junction 越界）。
+    若被删目录正是当前下载子目录设置，则自动清空该设置，避免后续下载落到失效路径。
+    """
+    from ..core import explorer
+    from ..core.explorer import ExplorerError
+
+    _require(name, cloud)
+    try:
+        sub = dl_store.validate_sub_dir(body.get("name", ""))
+        if sub == project_store.STAMP_DIR_NAME:
+            raise DownloaderError("不能删除一致性时间戳目录")
+        data = project_store.load(name)
+        sync_path = data.get("sync_path")
+        if not sync_path or data.get("is_file"):
+            raise DownloaderError("请先为项目选择同步目录（目录型）")
+        root = Path(sync_path).resolve()
+        if not root.is_dir():
+            raise DownloaderError(f"本地同步目录不存在：{sync_path}")
+        target = (root / sub).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise DownloaderError("非法的子目录路径，已拒绝删除")
+        if target == root:
+            raise DownloaderError("不能删除同步目录本身")
+        if not target.exists():
+            raise DownloaderError(f"目录不存在：{sub}")
+        if not target.is_dir():
+            raise DownloaderError(f"不是目录：{sub}")
+        explorer.delete_entry(str(target))
+    except (DownloaderError, ExplorerError) as e:
+        _err(e)
+
+    cleared = False
+    try:
+        if dl_store.load_settings(name, cloud).get("sub_dir") == sub:
+            dl_store.save_settings(name, cloud, {"sub_dir": None})
+            cleared = True
+    except DownloaderError:
+        pass
+    return {"ok": True, "name": sub, "cleared_sub_dir": cleared}
+
+
 # ============ 下载任务 ============
 
 
@@ -466,7 +514,7 @@ def player_stream_api(
     try:
         return cloud_media.player_stream(
             name, cloud, source, dir, id, file_name,
-            request.headers.get("range"), bool(transcode),
+            request.headers.get("range"), int(transcode or 0),
         )
     except (cloud_media.MediaError, MediaError) as e:
         raise HTTPException(status_code=e.status, detail={"code": "PLAYER_STREAM_ERROR", "message": e.message})

@@ -244,7 +244,7 @@ const AppRoot = {
         recordsBusy: false,    // 删除 / 清理请求进行中
       },
       drawerSchemes: { visible: false, cloud: null, total: 0, groups: [] },
-      dlgDlDir: { visible: false, loading: false, dirs: [], selected: null, syncPath: '', newName: '', creating: false },
+      dlgDlDir: { visible: false, loading: false, dirs: [], selected: null, syncPath: '', newName: '', creating: false, deleting: false },
       dlgDirPicker: {                // 播放器多级目录选择框（本地 / 三家云盘通用）
         visible: false, source: 'local', loading: false, error: '',
         rootChildren: [], selected: '', selectedLabel: '', selectedTrail: [],
@@ -604,6 +604,7 @@ const AppRoot = {
       d.cloud = cloud;
       d.selected = null;
       d.newName = '';
+      d.deleting = false;
       d.syncPath = (this.projectDetail && this.projectDetail.sync_path) || '';
       d.visible = true;
       d.loading = true;
@@ -638,6 +639,28 @@ const AppRoot = {
       this.dlClearError(d.cloud, 'subdir');
       d.visible = false;
       ElMessage.success('下载子目录已设置：' + d.selected.name);
+    },
+    async dlDirDelete(row) {
+      const d = this.dlgDlDir;
+      if (!row || !row.name || d.deleting) return;
+      const tip = `确定删除子目录「${row.name}」吗？该目录下可能存有已下载的视频等本地文件，确认删除会把该目录连同目录内的所有文件、子文件夹一并永久删除且不可恢复（无论目录内是否有文件都会执行删除）。`;
+      try {
+        await ElMessageBox.confirm(tip, '删除子目录', {
+          type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消',
+          confirmButtonClass: 'el-button--danger',
+        });
+      } catch (_) { return; }
+      d.deleting = true;
+      try {
+        const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/directories/delete`, { name: row.name });
+        ElMessage.success('子目录已删除：' + row.name + (j.cleared_sub_dir ? '（已同步清空当前下载子目录设置）' : ''));
+        if (j.cleared_sub_dir) await this.loadDownloader(d.cloud);
+        if (d.selected && d.selected.name === row.name) d.selected = null;
+        const r = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/directories`);
+        d.dirs = r.dirs || [];
+        d.syncPath = r.sync_path || d.syncPath;
+      } catch (e) { ElMessage.error(e.message); }
+      finally { d.deleting = false; }
     },
 
     /* ---------- 开始下载 ---------- */
@@ -1672,6 +1695,12 @@ const AppRoot = {
           name: rec.file || '',
         });
         if (d.cloudTranscode) q.set('transcode', '1');
+        else {
+          // 浏览器 <video> 仅原生支持 mp4/m4v/mov/webm：mkv/avi/ts/flv/rmvb 等
+          // 自动请求后端「快速转封装」，无需用户手动勾选，保证能解码播放
+          const ext = String(rec.file || '').split('.').pop().toLowerCase();
+          if (ext && !['mp4', 'm4v', 'mov', 'webm'].includes(ext)) q.set('transcode', '2');
+        }
         return base + '/player/stream?' + q.toString();
       }
       return base + '/media/stream?file=' + encodeURIComponent(this.playerKeyOf(rec));
@@ -1680,7 +1709,7 @@ const AppRoot = {
       const d = this.dlgPlayer;
       if (!d.current) return;
       d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
-      d.curTime = 0; d.duration = 0;
+      d.curTime = 0; d.duration = 0; d._autoTranscodeTried = false;
       clearTimeout(d._timer);
       // 云盘来源走后端直链代理 / ffmpeg 转码流，无需本地编码探测
       if (d.source !== 'local') { d.ready = true; this.playerAttach(); return; }
@@ -1755,6 +1784,15 @@ const AppRoot = {
       const d = this.dlgPlayer;
       if (!d.ready) return;   // 解码掩码阶段的错误由 status 轮询处理
       if (d.source !== 'local') {
+        // 直链首播失败：自动启用「兼容转码」重试一次（覆盖 HEVC / AC3 等编码与
+        // 个别 CDN 返回非标准容器的情况），避免用户面对一个看不懂的加载失败。
+        if (!d.cloudTranscode && !d._autoTranscodeTried) {
+          d._autoTranscodeTried = true;
+          d.cloudTranscode = true;
+          d.error = '直链播放失败，已自动启用兼容转码重新加载…';
+          this.playerRestartCurrent();
+          return;
+        }
         d.error = '云盘视频加载失败：直链可能已过期或编码不受浏览器支持。请点击「重试」刷新目录，或开启「兼容转码」后再试。';
       } else {
         d.error = '视频加载失败：文件可能已被移动、损坏或编码不受支持';
@@ -2030,7 +2068,7 @@ const AppRoot = {
       return this.jobs[this.selectedName + '::' + cloud] || null;
     },
     async backupNow(cloud) {
-      const tip = `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：网盘备份目标目录内的同名文件/文件夹会先删除、再上传最新内容。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过备份。确认开始同步？`;
+      const tip = `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：本地同步目录下的所有文件和子文件夹会直接上传到网盘备份目标目录（不再多一层同名文件夹），目标目录内原有内容会先清空再上传。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过备份。确认开始同步？`;
       try {
         await ElMessageBox.confirm(tip, '立即备份', { confirmButtonText: '开始备份', cancelButtonText: '取消', type: 'warning' });
       } catch (_) { return; }
@@ -2156,7 +2194,7 @@ const AppRoot = {
     async syncToCloud(cloud) {
       try {
         await ElMessageBox.confirm(
-          '即将以【覆盖模式】上传本地内容到网盘：网盘备份目标目录内的同名文件/文件夹会先删除、再上传。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过上传。确认继续？',
+          '即将以【覆盖模式】上传本地内容到网盘：本地同步目录下的所有内容直接上传到网盘备份目标目录（不再多一层同名文件夹），目标目录内原有内容会先清空再上传。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过上传。确认继续？',
           '本地覆盖网盘',
           { confirmButtonText: '开始上传', cancelButtonText: '取消', type: 'warning' }
         );
@@ -2293,6 +2331,8 @@ const AppRoot = {
         if (j.ok) {
           const a = j.account;
           ElMessage.success(`Cookie 有效${a && a.total ? `（容量 ${fmtBytes(a.used)} / ${fmtBytes(a.total)}）` : ''}`);
+          // 迅雷首次检测会自动固化长期 refresh_token，刷新列表以显示「自动续期」状态
+          await this.cmReload();
         } else {
           ElNotification({ title: 'Cookie 检测失败', message: j.message, type: 'error', duration: 6000 });
         }
@@ -2755,9 +2795,15 @@ const AppRoot = {
       try {
         const { value } = await ElMessageBox.prompt('在当前网盘目录下新建文件夹', '新建文件夹', { inputValue: '新建文件夹', confirmButtonText: '创建', cancelButtonText: '取消' });
         if (!value) return;
-        await api('POST', `/api/cloud/${d.cloud}/mkdir`, { parent: top.id, name: value.trim() });
+        const name = value.trim();
+        await api('POST', `/api/cloud/${d.cloud}/mkdir`, { parent: top.id, name });
         ElMessage.success('文件夹已创建');
-        this.cloudLoad();
+        await this.cloudLoad();
+        // 兜底：后端已等待索引可见，极端情况下再延迟刷新一次，确保自动刷新即显示
+        if (!this.dlgCloud.nodes.some((n) => n.name === name)) {
+          await new Promise((r) => setTimeout(r, 900));
+          await this.cloudLoad();
+        }
       } catch (e) { if (e !== 'cancel' && e.message) ElMessage.error(e.message); }
     },
     async cloudMkdirProject() {
@@ -2769,7 +2815,11 @@ const AppRoot = {
       try {
         await api('POST', `/api/cloud/${d.cloud}/mkdir`, { parent: top.id, name });
         ElMessage.success(`文件夹「${name}」已就绪（如已存在同名文件夹则复用），双击进入后可设为备份目标`);
-        this.cloudLoad();
+        await this.cloudLoad();
+        if (!this.dlgCloud.nodes.some((n) => n.name === name)) {
+          await new Promise((r) => setTimeout(r, 900));
+          await this.cloudLoad();
+        }
       } catch (e) { ElMessage.error(e.message); }
     },
     async cloudDelete() {
@@ -3161,7 +3211,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.28.0 加载：下载器校验红框 / 视频播放器入口 / 目录与云盘来源切换');
+console.log('[GSCD] app.js v1.31.0 加载：备份内容直传目标目录 / 网盘视频云盘来源播放与兼容转码 / 迅雷长期凭证 / 下载子目录删除');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

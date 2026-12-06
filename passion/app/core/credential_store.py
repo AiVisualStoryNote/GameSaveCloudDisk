@@ -53,20 +53,41 @@ def _parse_xunlei_fields(raw: str) -> dict:
         if name and name.lower() != "authorization":
             fields[name] = value.strip()
     # 3) Bearer / 裸 JWT / authorization: Bearer ...
+    #    只作兜底：不覆盖 JSON / key=value 里已显式给出的 access_token。
+    #    否则续期回写 refresh_token（同样可能是 eyJ 开头的 JWT）后重建 raw，
+    #    正则会取到第一个 eyJ 把 access_token 误替换成 refresh_token。
     m = re.search(r"(?:Bearer\s+)?(eyJ[A-Za-z0-9_\-\.]+)", text)
     if m:
         tok = m.group(1)
-        fields["access_token"] = tok
+        fields.setdefault("access_token", tok)
         try:
             p = tok.split(".")[1]
             p += "=" * (-len(p) % 4)
             claims = json.loads(base64.urlsafe_b64decode(p))
             if claims.get("sub") and not fields.get("user_id"):
                 fields["user_id"] = str(claims["sub"])
-            if claims.get("exp"):
+            if claims.get("exp") and not fields.get("exp"):
                 fields["exp"] = str(claims["exp"])
         except Exception:
             pass
+    # 4) 浏览器 DevTools 复制的请求头（「键: 值」或「键\n值」）与手工拼接串：
+    #    支持直接粘贴整段抓包内容，自动识别长期 refresh_token 与设备指纹。
+    for key, canon in (
+        ("refresh_token", "refresh_token"),
+        ("x-device-id", "device_id"),
+        ("access_token", "access_token"),
+        ("authorization", "access_token"),
+    ):
+        pat = r"(?im)^\s*" + re.escape(key) + r"\s*(?:[:=]\s*|\r?\n\s*)([^\r\n;]+)"
+        mm = re.search(pat, text)
+        if not mm:
+            continue
+        val = mm.group(1).strip().strip('"').strip("'")
+        if canon == "access_token":
+            tm = re.search(r"(eyJ[A-Za-z0-9_\-\.]+)", val)
+            val = tm.group(1) if tm else ""
+        if val:
+            fields.setdefault(canon, val)
     return fields
 
 
@@ -196,7 +217,8 @@ class CredentialStore:
     @staticmethod
     def _parse_hint(cloud: str) -> str:
         if cloud == "xunlei":
-            return "请粘贴网页版 Authorization: Bearer <token>（或含 access_token 的 JSON）"
+            return ("请粘贴网页版 Authorization: Bearer <token>、含 access_token/refresh_token 的 JSON，"
+                    "或整段 F12 请求头；保存后会自动换发长期 refresh_token 并自动续期")
         return "请粘贴完整形如 name=value; name2=value2 的字符串"
 
     def add(self, cloud: str, alias: str, raw: str) -> dict:

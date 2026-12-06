@@ -135,7 +135,7 @@ History 条目（实测结构）：
 请求体：`{"name": "我的存档"}`
 
 - 名称规则：非空、≤64 字符、不含 `\ / : * ? " < > |`、不可为 `.`/`..`、全库唯一（重名返回 400）；
-- 备份方式固定为**覆盖上传**：每次备份先删除云端备份目标目录内的同名旧内容，再上传本地最新文件（旧版本可在备份历史中一键还原）。旧客户端携带 `mode` 字段会被 Pydantic 静默忽略（Project 对象中 `mode` 为历史遗留字段，新项目固定写 `overwrite`）；
+- 备份方式固定为**覆盖上传**（v1.31.0 路径语义统一）：每次备份先清空云端**备份目标目录内的全部现有子项**（删除范围由各 Provider 的 `delete_same_names` 限定在该目标目录内，绝不越界），再把本地同步目录**下的内容**直接上传到该目标目录——不再创建一层与同步目录同名的外壳文件夹，百度 / 夸克 / 迅雷三家统一；一致性时间戳 `.GameSaveCloudDisk` 仍写在目标目录下并在覆盖后重建。恢复侧兼容旧版云端 `目标目录/同步目录名/内容` 结构，仅当该同名目录是唯一非时间戳顶层项时才剥壳，避免把新版中正常的同名子目录误判为外壳（旧版本可在备份历史中一键还原）。旧客户端携带 `mode` 字段会被 Pydantic 静默忽略（Project 对象中 `mode` 为历史遗留字段，新项目固定写 `overwrite`）；
 - 项目以 `save_proj/<名称>/` 目录形式存在，**创建后不可改名**。
 
 响应：`{"project": <Project对象>}`
@@ -216,7 +216,7 @@ History 条目（实测结构）：
 
 1. 目录项目设置同步目录时，自动在其下创建隐藏文件夹 `.GameSaveCloudDisk`；
 2. 每次备份（立即/定时）**开始前**：删除本地 `.GameSaveCloudDisk` 内旧 `TST_*` 文件，新建 `TST_<YYYYMMDD_HHMMSS_mmm>`（文件名即时间戳，无需读取内容）；
-3. 文件上传完成后：把该 TST 文件上传到网盘备份目标目录内的 `.GameSaveCloudDisk` 文件夹（覆盖上传：目标目录内同名旧内容已先删除，云端无 `.GameSaveCloudDisk` 则创建）；
+3. 文件上传完成后：把该 TST 文件上传到网盘备份目标目录内的 `.GameSaveCloudDisk` 文件夹（覆盖上传：目标目录内**全部原有子项**已先清空，`.GameSaveCloudDisk` 由备份末尾的 `_ensure_stamp_dir` 重新创建）；
 4. 一致性判定：本地与云端 `.GameSaveCloudDisk` 内字典序最大的 `TST_*` 文件名相同 → 一致。
 
 响应字段：
@@ -307,7 +307,7 @@ History 条目（实测结构）：
 
 请求体：`{"alias": "主账号", "raw": "<完整 Cookie 串>"}`
 
-- 自动解析 Cookie/凭据串为字段表（如百度解析出 BDUSS/STOKEN，夸克解析出 `__pus`/`__puus`/`__kp`/`__kps` 等；迅雷识别 `Authorization: Bearer <JWT>` 或纯 JWT，本地解 payload 补 `user_id`/`exp`，raw 以 JSON 回写）；
+- 自动解析 Cookie/凭据串为字段表（如百度解析出 BDUSS/STOKEN，夸克解析出 `__pus`/`__puus`/`__kp`/`__kps` 等；迅雷识别 `Authorization: Bearer <JWT>`、纯 JWT、**整段 F12 请求头**或含 `refresh_token` 的 JSON，本地解 payload 补 `user_id`/`exp`，raw 以 JSON 回写）。**v1.31.0 起迅雷长期凭证**：Bearer 是约 12 小时的 `access_token`，凭据生效且无 `refresh_token` 时后端自动以 PKCE 换发长期 `refresh_token` 并回写 `access_token`/`exp`；令牌过期后自动 `grant_type=refresh_token` 续期并轮换，无需用户重贴；解析时 `refresh_token` 不会覆盖已回写的 `access_token`。`x-captcha-token` 为约 5 分钟短期令牌，由 Provider 用内置 `CLIENT_VERSION` / `DEVICE_ID` 与盐链现场生成，不落盘为长期凭证。Cookie 列表对迅雷额外返回 `xunlei_status {has_access_token, has_refresh_token, access_exp, auto_renew}`，前端据此显示「长期有效 · 自动续期」；
 - 别名全网盘唯一，重复返回 400（`Cookie 别名 xxx 已存在，请更换名称`）；
 - 夸克 Cookie 缺少 `__pus`/`__puus` 字段时，调用接口时报 `NEED_CREDENTIAL`；迅雷凭据缺少 access_token 时同样报 `NEED_CREDENTIAL`。
 
@@ -636,7 +636,7 @@ History 条目（实测结构）：
 | 立即备份（前端二次确认弹窗 + 进度展示） | 5.1 |
 | 定时状态机（关网页不停/开关联动停止/持久化自恢复） | 5.2-5.4 + 0.1 boot_restore |
 | 同步目录不存在红色警告并禁用网盘区 | 2.6 + 前端 checkSyncPath |
-| 严禁误删网盘已有文件 | 引擎层约束：仅删除备份目标目录内的同名项与 `.GameSaveCloudDisk`，不暴露任何网盘删除 API |
+| 严禁误删网盘已有文件 | 引擎层约束：覆盖前仅清空备份目标目录内的子项（由各 Provider 的 `delete_same_names` 限定删除范围），不暴露任何网盘删除 API |
 | 应用自动更新（GitHub Release 检查/下载/静默部署，v1.29.0 起经 winvpet.top 代理） | 7.1-7.6 |
 | 播放器多级目录选择（本地 / 三家网盘任意层级） | 8.8b + 8.9 / 8.10 |
 | 仅数据 / 完整版双模式导出与进度日志，导入兼容两种包 | 6.1 / 6.1b / 6.2 / 6.3 |
@@ -842,7 +842,7 @@ History 条目（实测结构）：
 | 失败 | HTTP 200 + `{"dirs": [], "error": "具体原因"}`，前端在播放列表区域渲染错误面板，不弹异常堆栈 |
 
 - 本地根目录 id 为空串，label 为「根目录（同步目录）」；其余为同步目录下的一级子目录（排除 `.GameSaveCloudDisk` 标记目录）；
-- 云盘根目录 id 为项目 `clouds[source].target_dir`（百度为绝对路径，夸克/迅雷为 fid/id），label 取自 `target_dir_label`；其余为该备份目录下的子文件夹；
+- 云盘根目录 id **固定为空串**（v1.31.0 修正：旧版误把 `clouds[source].target_dir` 自身 handle 当一级子目录 id 返回，导致 `/player/videos`、`/player/stream` 按 `|` 分隔的目录链路逐级校验必然失败，表现为三家网盘视频全部无法播放）；label 取自 `target_dir_label`；其余为该备份目录下的一级子目录，其 id 即目录链路的第一级；
 - 凭据缺失 / 凭据失效 / 未设置备份目标目录 / 列目录接口异常，均返回可读 `error` 文本。
 
 ### 8.8b `GET /player/dir/children` — 多级目录树懒加载（v1.30.0 新增）
@@ -861,6 +861,8 @@ History 条目（实测结构）：
 
 `dir` 语义与 8.8b 一致：本地为多级相对路径，云盘为 `|` 分隔的目录链路。其余不变。
 
+**v1.31.0 修复**：云盘条目回传的 `dir_id` 改为**目录链路 trail**（不再是解析后的目录 handle），`dir_handle` 单独给出解析后的 handle；这样前端把 `dir_id` 原样传给 8.10 才能逐级校验成功，三家网盘视频恢复正常播放。旧版误传 handle 的播放列表数据由 `_find_dir_trail()` 在目标目录树内 BFS 兜底找回合法 trail，不越出备份目录。
+
 `GET /api/projects/{name}/downloader/{cloud}/player/videos?source=...&dir=...&refresh=0|1`
 
 只返回**当前来源、当前目录**下的视频文件，不做递归、不混入下载记录里已丢失的条目。
@@ -870,21 +872,41 @@ History 条目（实测结构）：
 - 云盘条目 `_key` 为 `cloud:<source>:<dir>:<file_id>`，附带 `id` / `dir_id` / `source` / `file` / `size` / `downloaded_at`；
 - 目录为空 → `{"items": [], "error": ""}`；读取失败 → `{"items": [], "error": "具体原因"}`。
 
-### 8.10 `GET /player/stream` — 播放器视频流（v1.28.0 新增）
+### 8.10 `GET /player/stream` — 播放器视频流（v1.28.0 新增，v1.31.0 修复与增强）
 
-`GET /api/projects/{name}/downloader/{cloud}/player/stream?source=...&dir=...&id=...&name=<文件名>&transcode=0|1`
+`GET /api/projects/{name}/downloader/{cloud}/player/stream?source=...&dir=...&id=...&name=<文件名>&transcode=0|1|2`
+
+`dir` 必须是**从备份目标目录开始的 `|` 分隔目录链路**（根目录为空串），由 8.9 返回的 `dir_id` 原样回传；v1.31.0 前 8.9 误回传「已解析后的目录 handle」，导致逐级校验必然失败、三家网盘视频全部无法播放，现已统一修正，并保留在目标目录树内 BFS 找回合法 trail 的旧数据兼容逻辑。
 
 | 来源 | 行为 |
 |------|------|
 | `local` | 解析 `dir/name` 为同步目录下的真实文件，复用 §8.x 的 `media.py`：编码不兼容自动 ffmpeg 转码代理 + Range 206 流式 |
 | 云盘 | 校验 `id` 属于 `dir` 且为受支持视频 → 调用各 Provider 的 `download_links()` 取带鉴权直链 → 后端转发浏览器 `Range` 请求，注入 Cookie / UA / Referer，**浏览器不接触任何凭据** |
-| `transcode=1` | 仅云盘生效：ffmpeg 直接以 HTTP 直链为输入（注入鉴权头），输出 H.264/AAC fragmented MP4 流，兜底浏览器无法解码的编码/容器 |
+| `transcode=1` / `transcode=2` | 仅云盘生效，ffmpeg 直接以 HTTP 直链为输入（注入鉴权头）：`1`=H.264/AAC 全量重编码，`2`=快速转封装为 fragmented MP4。`mkv/avi/ts/flv/rmvb` 等浏览器不支持的容器会自动按 `2` 处理；直链首次播放失败前端自动按 `1` 重试一次 |
 
-- 直链带签名会过期：进程内缓存 5 分钟，失败时强制刷新并轮换候选线路（百度 PCS 双 UA + filemetas dlink、迅雷多 CDN 直链）；
+- 直链带签名会过期：进程内缓存 5 分钟，失败时强制刷新并轮换候选线路（百度 PCS 双 UA + filemetas dlink、夸克双 UA、迅雷多 CDN 播放直链）；
+- 代理层过滤 `application/json` / `text/html` / `mpegurl` 等非视频响应，避免把错误页当视频流返回；ffmpeg 输入增加 `-reconnect` 断线重连与多线路可达探测；
 - 部分 CDN 忽略 `Range` 返回 200：后端按请求偏移跳过前缀并合成 `206 Content-Range`，保证拖动进度条可用；
 - 百度：`d.pcs.baidu.com/rest/2.0/pcs/file` + `BDUSS` Cookie + 客户端 UA；备用 `api/filemetas` 的 `dlink`；
-- 夸克：`POST /1/clouddrive/file/download` 取 `download_url`，直链需 `Referer: https://pan.quark.cn`、Cookie 与客户端 UA；
-- 迅雷：`GET /drive/v1/files/{id}` 取 `web_content_link`，直链需网页版 UA 与 `Referer: https://pan.xunlei.com/`，并连续取多条直链轮换 CDN 节点。
+- 夸克：`POST /1/clouddrive/file/download` 取 `download_url`（带 `speedup_session`），直链需 `Referer: https://pan.quark.cn`、Cookie 与客户端 / Chrome 双 UA 候选；
+- 迅雷：`GET /drive/v1/files/{id}` **优先取 `medias[].link.url` 播放链接**（v1.31.0：`web_content_link` 是限速下载直链，非会员在线播放会被限速），再回退 `links` 字典 / `web_content_link` / `_multi_links()`；直链需网页版 UA 与 `Referer: https://pan.xunlei.com/`，并连续取多条直链轮换 CDN 节点。
 
 > 云盘在线播放依赖各网盘网页版私有接口与用户自身有效凭据，接口变更或账号风控时前端会显示对应错误信息，可点「重试」刷新；本地播放与「兼容转码」不依赖外网直链有效期。
+
+### 8.11 `POST /directories/delete` — 删除下载子目录（v1.31.0 新增）
+
+`POST /api/projects/{name}/downloader/{cloud}/directories/delete`
+
+请求体：`{"name": "<一级子目录名>"}`
+
+删除的是**本地同步目录下的一级子目录**，会连同目录内所有本地文件与子文件夹一并递归删除（前端先弹二次确认，明确「该目录下可能存有已下载的视频等本地文件，确认删除会把该目录连同目录内的所有文件、子文件夹一并永久删除且不可恢复」）。后端约束：
+
+- `name` 必须通过 `validate_sub_dir()`：非空、无 `\ / : * ? " < > |`、不含路径分隔符与 `..`、非 Windows 保留名、长度 ≤80；
+- 显式拒绝 `.GameSaveCloudDisk`（一致性时间戳目录）、同步目录根、`resolve()` 后越出同步目录的 junction / 符号链接，以及不存在或非目录的目标；
+- 实际删除复用 `core/explorer.py` 的 `delete_entry()`（`shutil.rmtree` + 只读属性清除 + 删除后存在性兜底校验，文件被占用时如实报错）；
+- 若被删目录正是当前 `settings.sub_dir`，自动清空该设置并返回 `cleared_sub_dir: true`，避免后续下载落到失效路径。
+
+响应：`{"ok": true, "name": "<目录名>", "cleared_sub_dir": true|false}`；失败为 HTTP 400 + `{"detail": {"code": ..., "message": "中文原因"}}`。
+
+> 本接口只删**本地**目录，不删除网盘上的任何文件；与「删除已下载记录」（8.6，仅删记录元数据、保留本地视频）是两个完全不同的操作。配套 `GET /directories` 列目录、`POST /directories` 新建目录。
 

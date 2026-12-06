@@ -187,6 +187,31 @@ def _local_dir_path(project: str, dir_id: str):
     return root, rel, target
 
 
+def _find_dir_trail(project: str, source: str, root_handle: str, wanted: str,
+                    refresh: bool = False, max_depth: int = 3) -> str | None:
+    """兼容兜底：在「备份目标目录树」内 BFS 查找 id == wanted 的目录，返回其合法 trail。
+
+    旧版 _cloud_videos 把「已解析的目录 handle」当作 dir_id 回传，新版前端拿到后
+    再传给 /player/stream 会无法按 trail 逐级解析。此处只在目标目录树内查找，
+    绝不跨出备份目录，既兼容旧数据又不引入越权风险。
+    """
+    from collections import deque
+
+    queue = deque([(root_handle, "", 0)])
+    while queue:
+        handle, trail, depth = queue.popleft()
+        if depth >= max_depth:
+            continue
+        for n in _nodes(project, source, handle, refresh):
+            if not n.get("is_dir") or not n.get("id"):
+                continue
+            child_trail = f"{trail}|{n['id']}" if trail else str(n["id"])
+            if str(n["id"]) == str(wanted):
+                return child_trail
+            queue.append((str(n["id"]), child_trail, depth + 1))
+    return None
+
+
 def _resolve_cloud_dir(project: str, source: str, dir_id: str, refresh: bool = False):
     """解析云盘目录 trail → (provider, cfg, handle, trail)。
 
@@ -196,9 +221,12 @@ def _resolve_cloud_dir(project: str, source: str, dir_id: str, refresh: bool = F
     """
     provider, cfg = _cloud_context(project, source, refresh)
     root_handle = str(cfg["target_dir"])
-    parts = [x for x in str(dir_id or "").split("|") if x]
-    if not parts:
+    raw = str(dir_id or "")
+    # 空串 = 根目录；等于备份目标目录自身 handle 时也视为根目录（兼容旧版把
+    # 「已解析 handle」当 dir_id 回传的情况，避免把根 handle 误当成一级子目录）。
+    if not raw or raw == root_handle:
         return provider, cfg, root_handle, ""
+    parts = [x for x in raw.split("|") if x]
     current = root_handle
     walked: list[str] = []
     for part in parts:
@@ -208,7 +236,10 @@ def _resolve_cloud_dir(project: str, source: str, dir_id: str, refresh: bool = F
             None,
         )
         if hit is None:
-            raise MediaError(f"{CLOUD_NAMES.get(source, source)}该目录已不存在或已被移动，请重新选择目录", 404)
+            trail = _find_dir_trail(project, source, root_handle, raw, refresh)
+            if trail is None:
+                raise MediaError(f"{CLOUD_NAMES.get(source, source)}该目录已不存在或已被移动，请重新选择目录", 404)
+            return provider, cfg, raw, trail
         walked.append(str(hit["id"]))
         current = str(hit["id"])
     return provider, cfg, current, "|".join(walked)
@@ -259,7 +290,10 @@ def player_directories(project: str, cloud: str, source: str, refresh: bool = Fa
         provider, cfg = _cloud_context(project, source, refresh)
         root_handle = str(cfg["target_dir"])
         label = str(cfg.get("target_dir_label") or "").strip() or "备份目标目录"
-        dirs = [{"id": root_handle, "label": f"根目录（{label}）", "name": "", "root": True}]
+        # 根目录 id 必须是空串（trail 语义），不能是 root_handle：
+        # /player/videos 与 /player/stream 会把 dir 按「| 分隔的目录链路」逐级解析，
+        # 若把备份目标目录自身的 handle 当作一级子目录 id，必然找不到而报错。
+        dirs = [{"id": "", "label": f"根目录（{label}）", "name": "", "root": True}]
         for n in _nodes(project, source, root_handle, refresh):
             if n.get("is_dir") and n.get("id"):
                 nm = str(n.get("name") or n["id"])
@@ -378,7 +412,7 @@ def _local_videos(project: str, cloud: str, dir_id: str) -> dict:
 def _cloud_videos(project: str, cloud: str, source: str, dir_id: str, refresh: bool = False) -> dict:
     name = CLOUD_NAMES.get(source, source)
     try:
-        _provider, _cfg, handle, _trail = _resolve_cloud_dir(project, source, dir_id, refresh)
+        _provider, _cfg, handle, trail = _resolve_cloud_dir(project, source, dir_id, refresh)
         nodes = _nodes(project, source, handle, refresh)
         items = []
         for n in nodes:
@@ -389,7 +423,11 @@ def _cloud_videos(project: str, cloud: str, source: str, dir_id: str, refresh: b
             items.append({
                 "_key": f"cloud:{source}:{handle}:{fid}",
                 "id": fid,
-                "dir_id": handle,
+                # 必须回传「目录链路 trail」而不是解析后的目录 handle：
+                # /player/stream 会再次按 trail 逐级校验目录，返回 handle 会导致
+                # 「该目录已不存在」→ 网盘视频全部无法播放（v1.31.0 修复）。
+                "dir_id": trail,
+                "dir_handle": handle,
                 "file": nm,
                 "sub_dir": "",
                 "title": nm,
@@ -503,7 +541,10 @@ def _open_remote(links: list[dict], range_header: str | None):
             last_err = f"HTTP {r.status_code}"
             r.close()
             continue
-        if "json" in ct or "text/html" in ct:
+        # 非视频内容一律换线：JSON 错误页 / HTML 登录页 / 文本 / HLS 清单
+        # （迅雷部分 medias 链接是 m3u8，<video> 不能直接播放，交给后续转码链路）
+        if ("json" in ct or "text/html" in ct or ct.startswith("text/")
+                or "mpegurl" in ct or "javascript" in ct):
             try:
                 j = r.json()
                 last_err = str(j.get("message") or j.get("error") or "接口返回非视频内容")
@@ -515,29 +556,75 @@ def _open_remote(links: list[dict], range_header: str | None):
     raise MediaError(f"云盘直链不可用（{last_err or '无可用线路'}），请点击「重试」刷新后重播", 502)
 
 
-def _ffmpeg_stream(link: dict) -> StreamingResponse:
-    """云盘编码兜底：ffmpeg 直接读 HTTP 直链，输出 fragmented MP4 流。"""
+# 浏览器 <video> 原生可播放的容器；其余容器（mkv/avi/ts/flv/rmvb…）自动转封装
+_BROWSER_CONTAINERS = {".mp4", ".m4v", ".mov", ".webm"}
+
+
+def _link_reachable(link: dict) -> bool:
+    """转码前轻量探测：确认直链确实能返回视频字节，避免 ffmpeg 读到错误页后输出空流。"""
+    url = str(link.get("url") or "")
+    if not url:
+        return False
+    headers = {str(k): str(v) for k, v in (link.get("headers") or {}).items()}
+    headers.setdefault("Accept-Encoding", "identity")
+    headers["Range"] = "bytes=0-65535"
+    try:
+        r = requests.get(url, headers=headers, stream=True, timeout=(8, 20), allow_redirects=True)
+    except Exception:  # noqa: BLE001 - 换下一条候选线路
+        return False
+    try:
+        ct = (r.headers.get("Content-Type") or "").lower()
+        if r.status_code not in (200, 206) or "json" in ct or "text/html" in ct:
+            return False
+        return bool(next(r.iter_content(1024), b""))
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        try:
+            r.close()
+        except Exception:
+            pass
+
+
+def _ffmpeg_stream(links: list[dict], mode: int = 1) -> StreamingResponse:
+    """云盘编码兜底：ffmpeg 直接读 HTTP 直链，输出 fragmented MP4 流。
+
+    mode=1 完整重编码 H.264/AAC（兜底 HEVC / AC3 / DTS 等浏览器不能解码的编码）；
+    mode=2 快速转封装（mkv/avi/ts/flv 等容器 → fMP4，视频流 copy、音频转 AAC），
+    几乎不耗 CPU，用于浏览器不兼容容器的自动兜底。
+    """
     ffmpeg = ffmpeg_path()
     if not ffmpeg:
         raise MediaError("未检测到 FFmpeg，无法启用兼容转码", 400)
-    url = str(link.get("url") or "")
-    if not url:
-        raise MediaError("播放直链为空，无法启用兼容转码", 502)
+    chosen = None
+    for link in links:
+        if _link_reachable(link):
+            chosen = link
+            break
+    if not chosen:
+        raise MediaError("网盘播放直链均不可用，无法启用兼容转码；请点击「重试」刷新后重播", 502)
+    url = str(chosen.get("url") or "")
     hdr_lines = []
-    for k, v in (link.get("headers") or {}).items():
+    for k, v in (chosen.get("headers") or {}).items():
         val = str(v).replace("\r", "").replace("\n", "")
         hdr_lines.append(f"{k}: {val}")
     header_arg = "\r\n".join(hdr_lines) + "\r\n"
     cmd = [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+        # CDN 抖动 / 直链签名中途失效时让 ffmpeg 自己重连，避免播放几秒就断
+        "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+        "-rw_timeout", "20000000",
         "-headers", header_arg,
         "-i", url,
         "-map", "0:v:0", "-map", "0:a:0?",
         "-sn", "-dn",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k",
-        "-f", "mp4", "-movflags", "frag_keyframe+empty_moov", "pipe:1",
     ]
+    if mode == 2:
+        cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ac", "2"]
+    else:
+        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k"]
+    cmd += ["-f", "mp4", "-movflags", "frag_keyframe+empty_moov", "pipe:1"]
     try:
         proc = subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -567,9 +654,9 @@ def _ffmpeg_stream(link: dict) -> StreamingResponse:
 
 
 def cloud_stream_response(links: list[dict], range_header: str | None,
-                          filename: str, transcode: bool = False) -> StreamingResponse | Response:
+                          filename: str, transcode: int = 0) -> StreamingResponse | Response:
     if transcode:
-        return _ffmpeg_stream(links[0])
+        return _ffmpeg_stream(links, int(transcode))
     r = _open_remote(links, range_header)
     status = 206 if r.status_code == 206 else 200
     size = int(r.headers.get("Content-Length") or 0)
@@ -623,7 +710,7 @@ def cloud_stream_response(links: list[dict], range_header: str | None,
 
 
 def player_stream(project: str, cloud: str, source: str, dir_id: str, file_id: str,
-                  filename: str, range_header: str | None, transcode: bool = False,
+                  filename: str, range_header: str | None, transcode: int = 0,
                   refresh_links: bool = False):
     """播放器视频流：本地复用 media.py（含自动转码），云盘走直链 Range 代理。"""
     if source not in SOURCE_IDS:
@@ -637,10 +724,16 @@ def player_stream(project: str, cloud: str, source: str, dir_id: str, file_id: s
         return media.stream_file_response(served, range_header)
 
     provider, _ = _cloud_node(project, source, dir_id, file_id, filename)
+    # 浏览器 <video> 只原生支持 mp4/m4v/mov/webm 容器：mkv / avi / ts / flv / rmvb
+    # 等即使编码兼容也播不出来，自动走「快速转封装」(mode=2)，保证音视频可解码。
+    # 用户手动勾选「兼容转码」时 mode=1 完整重编码，兜底 HEVC / AC3 等编码。
+    mode = int(transcode or 0)
+    if not mode and Path(filename).suffix.lower() not in _BROWSER_CONTAINERS:
+        mode = 2
     links = _links_for(project, source, file_id, provider, refresh_links)
     try:
-        return cloud_stream_response(links, range_header, filename, transcode)
+        return cloud_stream_response(links, range_header, filename, mode)
     except MediaError:
         # 直链过期 / CDN 节点抖动：强制换链再试一次
         links = _links_for(project, source, file_id, provider, True)
-        return cloud_stream_response(links, range_header, filename, transcode)
+        return cloud_stream_response(links, range_header, filename, mode)

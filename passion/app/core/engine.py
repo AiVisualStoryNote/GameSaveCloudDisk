@@ -295,14 +295,18 @@ class BackupEngine:
                 self.log(job, f"警告：本地时间戳写入失败（一致性凭证不可用）：{e}")
                 stamp_name = None
 
-        # 覆盖：先删除网盘目标目录内同名项（三重约束）；时间戳隐藏文件夹一并重建
-        deleted = provider.delete_same_names(
-            target_handle, [sync_path.name, project_store.STAMP_DIR_NAME]
-        )
+        # 覆盖：网盘备份目标目录「直接」承载本地同步目录的内容（不再创建同名外壳）。
+        # 旧逻辑是删掉 target/sync_path.name/ 整个外壳再重建；现在改为清空目标目录
+        # 内的全部子项（含一致性时间戳目录，稍后由 _ensure_stamp_dir 重建），
+        # 保证覆盖后云端与本地逐项一致。删除范围仍由各 Provider 的
+        # delete_same_names 限制在目标目录内，绝不越界。
+        existing = provider.list_dir(target_handle) or []
+        existing_names = [str(n["name"]) for n in existing if n.get("name")]
+        deleted = provider.delete_same_names(target_handle, existing_names)
         if deleted:
-            self.log(job, f"已删除网盘同名项：{', '.join(deleted)}（仅限备份目标目录内）")
+            self.log(job, f"已清空网盘备份目标目录内 {len(deleted)} 项（覆盖模式，仅限该目录内）")
         else:
-            self.log(job, "备份目标目录内无同名项")
+            self.log(job, "网盘备份目标目录为空，无需清理")
         root_name = sync_path.name
 
         # 统计文件量
@@ -331,7 +335,9 @@ class BackupEngine:
             provider.upload_file(sync_path, target_handle, root_name, self._bytes_progress(job))
             job["done_files"] = 1
         else:
-            root_fid = provider.mkdir(target_handle, root_name)
+            # 网盘备份目标目录 == 本地同步目录的内容根：不再 mkdir(sync_path.name)
+            # 外壳文件夹，本地目录下所有子文件/子文件夹/子孙内容直接落在目标目录下。
+            root_fid = target_handle
             dir_cache = {"": root_fid}
             # ① 先单线程建好整棵目录树：mkdir 串行互不竞争，并发上传时只读缓存
             for _fpath, rel_dirs in files:
@@ -541,16 +547,26 @@ class BackupEngine:
             raise ProviderError(f"本地同步目录不存在：{sync_path}", "API_ERROR")
 
         target_handle = cfg["target_dir"]
-        # 剥壳判定：备份时以同步目录名整体上传（target/MySaveDir/...），
-        # 恢复时若云端存在与 sync_path 同名的顶层目录，则下载其内部内容映射到 sync_path
+        # 剥壳判定（仅兼容旧版备份）：旧版以同步目录名整体上传
+        # （target/MySaveDir/...），目标目录下只有该外壳与时间戳目录；此时下载
+        # 外壳内部内容映射到 sync_path。新版备份内容直接位于目标目录下，故只有
+        # 「除时间戳目录外，目标目录内恰好仅剩同名目录」时才剥壳，避免把新版
+        # 里一个正常的同名子文件夹误判为旧版外壳。
         root_handle = target_handle
         peel = ""
-        for n in provider.list_dir(target_handle):
-            if n["name"] == sync_path.name and n["is_dir"]:
-                root_handle = n["id"]
-                peel = sync_path.name
-                self.log(job, f"检测到云端同步目录 {sync_path.name}/，恢复其内部内容到本地同步目录")
-                break
+        top_nodes = provider.list_dir(target_handle)
+        shell = next(
+            (n for n in top_nodes if n["name"] == sync_path.name and n["is_dir"]), None
+        )
+        others = [
+            n for n in top_nodes
+            if n["name"] != project_store.STAMP_DIR_NAME
+            and (not shell or n["id"] != shell["id"])
+        ]
+        if shell and not others:
+            root_handle = shell["id"]
+            peel = sync_path.name
+            self.log(job, f"检测到旧版云端同步目录 {sync_path.name}/，恢复其内部内容到本地同步目录")
 
         # 递归收集云端文件/目录清单（跳过时间戳文件夹，stamp 单独对齐）
         remote_files: list[dict] = []

@@ -55,7 +55,16 @@ def resolve_path(cloud: str, path: str):
 @router.post("/mkdir")
 def mkdir(cloud: str, body: dict):
     try:
-        fid = get_provider(cloud).mkdir(body.get("parent", ""), body.get("name", ""))
+        provider = get_provider(cloud)
+        parent = body.get("parent", "")
+        name = body.get("name", "")
+        fid = provider.mkdir(parent, name)
+        # 夸克网盘「写-索引分离」：POST /file 已返回 fid，但 /file/sort 列表要等
+        # 后台索引落盘才可见。等待可见后再响应，前端紧接着的那次自动刷新即可
+        # 显示新文件夹，无需用户再手动点一次刷新（仅夸克实现了该钩子）。
+        waiter = getattr(provider, "wait_dir_visible", None)
+        if callable(waiter):
+            fid = waiter(parent, name, fid) or fid
         return {"id": fid}
     except ProviderError as e:
         http_err(e)

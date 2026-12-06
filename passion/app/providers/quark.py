@@ -422,7 +422,8 @@ class QuarkProvider(CloudProvider):
             "cloud": self.cloud,
         }
 
-    def list_dir(self, handle: str) -> list[dict]:
+    def list_dir(self, handle: str, fast: bool = False) -> list[dict]:
+        """列目录；fast=True 走上传链路短节流，用于「新建后等索引可见」的轮询。"""
         fid = handle or ROOT_FID
         nodes = []
         page = 1
@@ -440,6 +441,7 @@ class QuarkProvider(CloudProvider):
                     "fetch_risk_file_name": 1,
                     "_sort": "file_type:asc,file_name:asc",
                 },
+                fast=fast,
             )
             d = j.get("data") or {}
             items = d.get("list") or []
@@ -473,6 +475,26 @@ class QuarkProvider(CloudProvider):
                         return n["id"]
                 raise
             raise
+
+    def wait_dir_visible(self, parent_handle: str, name: str, fallback_fid: str = "") -> str:
+        """等待新建文件夹出现在 /file/sort 列表里（夸克「写-索引分离」）。
+
+        夸克 POST /file 创建文件夹会立刻返回 fid，但后台索引异步落盘，紧接着
+        调用 /file/sort 往往还查不到该目录——这正是「新建后自动刷新列表看不到、
+        必须再手动点一次刷新」的原因。由「新建文件夹」接口在返回前轮询确认索引
+        可见，前端随后的一次刷新即可显示新文件夹。用短节流避免每次轮询空等 1 秒。
+        """
+        fid = parent_handle or ROOT_FID
+        for i in range(12):
+            try:
+                for n in self.list_dir(fid, fast=True):
+                    if n["name"] == name and n["is_dir"]:
+                        return str(n["id"])
+            except ProviderError:
+                pass
+            if i < 11:
+                time.sleep(0.35)
+        return fallback_fid
 
     def delete_same_names(self, target_handle: str, names: list[str]) -> list[str]:
         """三重约束 + 异步任务确认。"""
@@ -825,11 +847,25 @@ class QuarkProvider(CloudProvider):
     def download_links(self, remote_handle: str) -> list[dict]:
         """播放器云盘流代理用：POST /file/download 取带签名的 download_url。
 
-        直链需要 Referer / Cookie / 客户端 UA 才会返回视频字节，全部由后端代理注入。
+        直链需要 Referer / Cookie / 客户端 UA 才会返回视频字节，全部由后端代理注入；
+        额外提供网页版 Chrome UA 候选，规避个别 CDN 节点对云盘客户端 UA 的拦截。
         """
-        j = self._request("POST", "/file/download", body={"fids": [remote_handle]})
+        try:
+            j = self._request("POST", "/file/download",
+                              body={"fids": [remote_handle], "speedup_session": ""})
+        except ProviderError:
+            # 兼容旧服务端：忽略 speedup_session 参数再取一次
+            j = self._request("POST", "/file/download", body={"fids": [remote_handle]})
         items = j.get("data") or []
         url = ((items[0] or {}).get("download_url") if items else None)
         if not url:
             raise ProviderError("夸克网盘未返回播放直链", "API_ERROR")
-        return [{"url": url, "headers": {"Referer": REFERER, "Cookie": self._cookie, "User-Agent": UA}}]
+        chrome_ua = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        )
+        return [
+            {"url": url, "headers": {"Referer": REFERER, "Cookie": self._cookie, "User-Agent": UA}},
+            {"url": url, "headers": {"Referer": REFERER + "/", "Cookie": self._cookie,
+                                     "User-Agent": chrome_ua}},
+        ]

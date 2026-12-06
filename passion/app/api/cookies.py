@@ -28,8 +28,22 @@ def list_cookies(cloud: str):
     cookies = credential_store.list_cookies(cloud)
     # 输出字段值统一掩码（raw 保留原文供编辑对话框使用）
     for c in cookies:
-        c["fields_masked"] = {k: mask_value(v) for k, v in c.pop("fields").items()}
+        fields = c.pop("fields")
+        c["fields_masked"] = {k: mask_value(v) for k, v in fields.items()}
         c["key_fields"] = {k: mask_value(v) for k, v in c.get("key_fields", {}).items()}
+        if cloud == "xunlei":
+            # 迅雷：直观展示「是否已固化长期 refresh_token」，让用户一眼看出
+            # 该凭据是 12 小时临时令牌还是可自动续期的长期凭据。
+            try:
+                exp = float(fields.get("exp") or 0)
+            except (TypeError, ValueError):
+                exp = 0.0
+            c["xunlei_status"] = {
+                "has_access_token": bool(fields.get("access_token")),
+                "has_refresh_token": bool(fields.get("refresh_token")),
+                "access_exp": exp,
+                "auto_renew": bool(fields.get("refresh_token")),
+            }
     return {"cookies": cookies, "current": credential_store.current_alias(cloud)}
 
 

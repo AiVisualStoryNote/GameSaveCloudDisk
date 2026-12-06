@@ -190,7 +190,7 @@
                     <span class="dlg-footer-hint">同时下载的视频数（1 = 逐个下载）；剧集列表会先选线路、再按季分栏</span>
                   </template>
                 </div>
-                <div class="row dl-row dl-actions" style="align-items:center;flex-wrap:wrap;gap:6px 0">
+                <div class="row dl-row dl-actions" style="align-items:center;flex-wrap:wrap;gap:8px 12px">
                   <el-button type="primary" :loading="dlStarting[c]" @click="dlStart(c)"><el-icon><VideoPlay /></el-icon>&nbsp;开始下载</el-button>
                   <button type="button" class="gscd-ghost-btn" @click="openPlayerFromDownloader(c)" title="打开视频播放器：浏览本地目录或云盘备份目录中的视频">
                     <el-icon><VideoCamera /></el-icon><span>视频播放器</span>
@@ -501,7 +501,7 @@
           <el-icon class="sc-icon"><UploadFilled /></el-icon>
           <div class="sc-main">
             <div class="sc-title">本地覆盖网盘</div>
-            <div class="sc-desc">与立即备份相同：以本地最新内容覆盖网盘（覆盖模式会先删除网盘同名项）</div>
+            <div class="sc-desc">与立即备份相同：以本地最新内容覆盖网盘（同步目录内容直接上传到备份目标目录，覆盖前先清空该目录）</div>
           </div>
           <el-icon class="sc-arrow"><ArrowRight /></el-icon>
         </div>
@@ -710,9 +710,11 @@
         </div>
       </div>
       <template #footer>
-        <el-button v-if="dlgExportProgress.file" @click="exportOpenDir">打开所在目录</el-button>
-        <div class="flex-sp"></div>
-        <el-button type="primary" :disabled="dlgExportProgress.status === 'running'" @click="exportClose">关闭</el-button>
+        <div class="export-footer">
+          <el-button v-if="dlgExportProgress.file" @click="exportOpenDir">打开所在目录</el-button>
+          <div class="flex-sp"></div>
+          <el-button type="primary" :disabled="dlgExportProgress.status === 'running'" @click="exportClose">关闭</el-button>
+        </div>
       </template>
     </el-dialog>
 
@@ -775,7 +777,7 @@
         <el-button type="primary" size="small" @click="cmAdd"><el-icon><Plus /></el-icon>&nbsp;新增 Cookie</el-button>
         <div class="flex-sp"></div>
         <span class="dlg-footer-hint">
-          {{ dlgCookieMgr.cloud === 'xunlei' ? '粘贴网页版 F12 → Network 请求头中的 Authorization Bearer 令牌（首次保存后自动换发长期凭据）' : '粘贴自网页版 F12 的完整 Cookie' }}；「选用」决定各项目未单独指定时默认使用的凭据
+          {{ dlgCookieMgr.cloud === 'xunlei' ? '粘贴网页版 F12 → Network 的 Authorization Bearer 令牌、整段请求头或含 refresh_token 的 JSON；保存后自动换发长期凭据并无人值守续期' : '粘贴自网页版 F12 的完整 Cookie' }}；「选用」决定各项目未单独指定时默认使用的凭据
         </span>
       </div>
       <el-table :data="dlgCookieMgr.list" size="small" empty-text="暂无 Cookie 记录，点击「新增 Cookie」添加">
@@ -785,6 +787,8 @@
             <div class="cookie-preview">
               <span v-for="(v, k) in (row.key_fields || {})" :key="k" style="margin-right:10px">{{ k }}={{ v }}</span>
               <el-tag v-if="(row.missing_required || []).length" size="small" type="danger">缺 {{ (row.missing_required || []).join('/') }}</el-tag>
+              <el-tag v-if="row.xunlei_status && row.xunlei_status.auto_renew" size="small" type="success" style="margin-left:6px">长期有效 · 自动续期</el-tag>
+              <el-tag v-else-if="dlgCookieMgr.cloud === 'xunlei'" size="small" type="warning" style="margin-left:6px">临时令牌 · 检测后自动固化</el-tag>
             </div>
           </template>
         </el-table-column>
@@ -930,11 +934,16 @@
         <el-table-column label="修改时间" width="160">
           <template #default="{ row }">{{ fmtTime(row.mtime) }}</template>
         </el-table-column>
+        <el-table-column label="操作" width="104" align="center">
+          <template #default="{ row }">
+            <el-button size="small" type="danger" plain :disabled="dlgDlDir.deleting" @click.stop="dlDirDelete(row)"><el-icon><Delete /></el-icon>&nbsp;删除</el-button>
+          </template>
+        </el-table-column>
       </el-table>
       <div class="dlg-toolbar" style="margin-top:10px">
         <el-input v-model="dlgDlDir.newName" size="small" style="width:220px" placeholder="新子目录名称" @keyup.enter="dlDirCreate" />
         <el-button size="small" type="primary" plain :loading="dlgDlDir.creating" @click="dlDirCreate"><el-icon><FolderAdd /></el-icon>&nbsp;新建子目录</el-button>
-        <span class="dlg-footer-hint">子目录创建在同步目录根下（一级目录）</span>
+        <span class="dlg-footer-hint">子目录创建在同步目录根下（一级目录）；删除会连同目录内本地文件一并删除</span>
       </div>
       <template #footer>
         <span class="dlg-footer-hint" style="float:left;line-height:32px">{{ dlgDlDir.selected ? '已选中：' + dlgDlDir.selected.name : '请单击选中一个子目录（必选，下载文件将保存到这里）' }}</span>
@@ -1614,6 +1623,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.30.0"></script>
+  <script src="/app.js?v=1.31.0"></script>
 </body>
 </html>

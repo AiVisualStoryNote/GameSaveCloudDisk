@@ -1,0 +1,73 @@
+{
+  "version": "1.31.0",
+  "date": "2026-12-06",
+  "title": "备份路径语义统一 / 网盘视频可播放 / 迅雷长期凭证 / 下载子目录删除",
+  "summary": "本轮围绕用户反馈的四类真实痛点做重点升级。1) 三家网盘备份路径语义统一：旧逻辑会把本地同步目录本身（如「日漫JoJo」）作为一层外壳上传到备份目标目录，形成 /目标/日漫JoJo/日漫JoJo/…；新版让备份目标目录直接承载本地同步目录的「内容」——覆盖前清空目标目录内全部现有子项（删除范围仍受各 Provider 的 delete_same_names 约束在目标目录内），随后本地一级子文件/子文件夹及所有子孙内容直接落在目标目录下，不再创建同名外壳；恢复侧增加旧版剥壳兼容，仅当目标目录下除时间戳目录与同名目录外再无其它项时才剥去旧外壳，避免把新版中的正常同名子目录误判为外壳。百度/夸克/迅雷三家共用同一套引擎逻辑。2) 播放器网盘视频全部无法播放的根因定位与修复：_cloud_videos 误把「已解析后的目录 handle」当作 dir_id 回传，而 /player/stream 期望的是从备份目标目录开始的 | 分隔目录链路 trail；同时 player_directories 把 root_handle 当成一级子目录返回。新版统一回传 trail、根目录 id 固定为空串，并增加 BFS 兜底以兼容旧版误传 handle 的播放列表数据，逐级 list_dir 校验不越权。直链侧：迅雷改优先取 medias[].link.url 播放链接（普通 web_content_link 是限速下载直链），夸克补充 speedup_session 与双 UA 候选，代理层过滤 JSON/HTML/m3u8 等非视频响应；解码侧新增浏览器原生容器集合，mkv/avi/ts/flv 等自动 ffmpeg 快速转封装为 fMP4，直链首次播放失败自动重试兼容转码，全量重编码走 H.264/AAC，ffmpeg 增加断线重连参数。3) 迅雷云盘凭证长期有效：用户粘贴的网页版 Bearer 是约 12 小时的 access_token，新版在凭据生效时自动以 PKCE 换发 refresh_token 并回写 access_token/exp；后续过期自动用 grant_type=refresh_token 续期并轮换，凭据解析支持 Bearer / JSON / 整段 F12 请求头，Cookie 管理列表显示「长期有效·自动续期」状态。captcha_token 为 5 分钟短期令牌，仍由工程内置版本与设备指纹现场生成，不作为长期凭证保存。4) 夸克新建文件夹后列表不显示：POST /file 返回 fid 后 /file/sort 索引异步落盘，新版后端 mkdir 接口调用 wait_dir_visible 短节流轮询等待索引可见，前端再补一次延迟刷新兜底。5) 下载子目录支持删除（仅删除、不需要编辑）：后端 POST /directories/delete 做目录名合法性/路径穿越/时间戳目录/根目录多重校验并递归删除本地目录，前端二次确认明确「目录下可能存在文件，确认删除会把本地文件一同删除」，删除后刷新列表；若被删目录正是当前 sub_dir 设置则自动清空。6) 样式：导出完成对话框按钮改为水平排列并加间距，三个网盘下载器操作按钮补齐间距。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "core/engine.py 备份路径语义统一（百度/夸克/迅雷通用）：不再 mkdir(sync_path.name) 创建同名外壳，root_fid 直接等于备份目标目录 handle；覆盖前用 list_dir + delete_same_names 清空目标目录内全部现有子项；本地一级子文件/子文件夹及所有子孙内容直接落在目标目录下；一致性时间戳仍写在目标目录下的 .GameSaveCloudDisk"
+    },
+    {
+      "type": "fix",
+      "desc": "core/engine.py 恢复逻辑兼容旧版备份：仅当备份目标目录下除 .GameSaveCloudDisk 与「同步目录同名目录」外没有其它项时，才把该同名目录剥壳作为内容根，避免把新版正常同名子目录误判为旧版外壳"
+    },
+    {
+      "type": "fix",
+      "desc": "core/downloader/cloud_media.py 修复网盘视频全部无法播放：_cloud_videos 回传目录链路 trail（不再是解析后的 handle）、player_directories 根目录 id 固定为空串；_resolve_cloud_dir 兼容 root_handle 与旧版误传 handle，新增 _find_dir_trail 在目标目录树内 BFS 找回合法 trail，逐级校验杜绝越权"
+    },
+    {
+      "type": "feature",
+      "desc": "网盘视频解码兼容：_open_remote 过滤 JSON/HTML/m3u8 等非视频响应；新增 _BROWSER_CONTAINERS，mkv/avi/ts/flv/rmvb 等自动 ffmpeg 快速转封装为 fragmented MP4；直链首次播放失败前端自动启用兼容转码重试；_ffmpeg_stream 支持多线路可达探测、断线重连与 H.264/AAC 全量重编码"
+    },
+    {
+      "type": "fix",
+      "desc": "providers/xunlei.py 播放直链优先取文件详情 medias[].link.url（网盘播放链接），补充 links 字典、web_content_link 与 _multi_links 兜底，避免误用限速下载直链；providers/quark.py 下载直链补 speedup_session 参数与双 UA 候选"
+    },
+    {
+      "type": "feature",
+      "desc": "迅雷云盘长期凭证：providers/xunlei.py 新增 _ensure_refresh_token / _bootstrap_refresh，access_token 有效且无 refresh_token 时自动 PKCE 换发并回写；_refresh_access 续期时同步回写 access_token 与 exp；credential_store.py 支持 Bearer / JSON / 整段 F12 请求头解析且不再让 refresh_token 覆盖已回写的 access_token；api/cookies.py 返回 xunlei_status 供前端展示「长期有效·自动续期」"
+    },
+    {
+      "type": "fix",
+      "desc": "夸克新建文件夹后列表不显示：providers/quark.py 新增 list_dir(fast) 与 wait_dir_visible 短节流轮询等待 /file/sort 索引可见，api/cloud.py 的 /mkdir 返回前调用该钩子；前端 web/app.js 在 cloudLoad 后追加 900ms 延迟二次刷新兜底"
+    },
+    {
+      "type": "feature",
+      "desc": "下载器「选择下载子目录」支持删除子目录（仅删除、不做编辑）：api/downloader.py 新增 POST /directories/delete，校验一级目录名/路径穿越/.GameSaveCloudDisk/同步目录根，复用 explorer.delete_entry 递归删除本地目录及全部文件；被删目录若为当前 sub_dir 设置则自动清空；前端表格新增操作列、ElMessageBox 二次确认明确本地文件会一并删除，删除后刷新列表"
+    },
+    {
+      "type": "style",
+      "desc": "导出完成对话框 footer 包一层 .export-footer（flex 水平排列 + 12px 间距），修复「打开所在目录 / 关闭」上下叠放；三个网盘下载器按钮行 gap 调整为 8px 12px，补齐开始下载 / 视频播放器 / 查看任务之间的间距"
+    },
+    {
+      "type": "fix",
+      "desc": "web/app.js 备份确认文案、定时备份说明、Cookie 管理迅雷说明同步新语义；index.html 静态资源版本参数与 app.js 加载日志更新至 v1.31.0"
+    },
+    {
+      "type": "docs",
+      "desc": "README.md 顶部版本徽章与「当前版本」行同步 v1.31.0；docs/04-API接口说明文档.md 新增删除子目录接口、更新备份覆盖语义与播放器 trail 说明；docs/使用说明.md 补充备份路径、网盘播放、迅雷长期凭证与子目录删除说明"
+    },
+    {
+      "type": "chore",
+      "desc": "验证：全部后端改动 py_compile、web/app.js node --check、Vue 运行时模板编译校验（改动片段 + HEAD 基线对照）、服务健康检查；真实 HTTP 冒烟 22/22 通过（删除接口含路径穿越/时间戳目录/空名/绝对路径拒绝、连带删除文件、设置自动清空、播放器目录接口）；隔离 Mock 回归 26/26 通过（备份目录映射与播放器 trail 闭环）"
+    }
+  ],
+  "files": [
+    "passion/app/core/engine.py",
+    "passion/app/core/credential_store.py",
+    "passion/app/core/downloader/cloud_media.py",
+    "passion/app/providers/quark.py",
+    "passion/app/providers/xunlei.py",
+    "passion/app/api/cloud.py",
+    "passion/app/api/cookies.py",
+    "passion/app/api/downloader.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    ".versions/1.31.0.json",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md"
+  ]
+}
