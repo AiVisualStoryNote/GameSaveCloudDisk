@@ -712,3 +712,13 @@ def assign_tag(name: str, cloud: str, body: dict):
         )
     except tags.TagError as e:
         raise HTTPException(status_code=400, detail={"code": "TAG_ERROR", "message": str(e)})
+
+
+@router.delete("/tags/{tag_id}")
+def delete_tag(name: str, cloud: str, tag_id: str):
+    """删除标签（级联清除所有项目 / 视频上对该标签的绑定）。"""
+    _require(name, cloud)
+    try:
+        return tags.delete_tag(tag_id)
+    except tags.TagError as e:
+        raise HTTPException(status_code=400, detail={"code": "TAG_ERROR", "message": str(e)})

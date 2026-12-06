@@ -278,14 +278,23 @@ const AppRoot = {
         dirLoading: false, listLoading: false,
         cloudTranscode: false,      // 云盘直链编码不兼容时的 ffmpeg 兜底
         pendingKey: '',             // 打开播放器时希望定位到的记录 key
+        _restore: null,             // 上次播放记录恢复状态（运行时，不持久化）
+        _pendingTime: 0,            // 待恢复的播放进度（秒），loadedmetadata 时 seek
+        _lastSaveAt: 0,             // 播放进度节流保存时间戳
       },
       dlgTag: {
         visible: false, cloud: null, record: null, currentTitle: '',
         tags: [], newName: '', selected: '', saving: false,
+        deleteTarget: null, deleting: false,
       },
     };
   },
   computed: {
+    /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */
+    dlTaskRunning() {
+      const t = this.dlgDlTask.task;
+      return !!t && t.status === 'running';
+    },
     cfg() {
       if (!this.projectDetail) return null;
       return this.projectDetail.clouds[this.activeCloud] || {};
@@ -1048,6 +1057,16 @@ const AppRoot = {
       this.loadProject();
       if (this.dlgDlTask.cloud) this.loadDownloader(this.dlgDlTask.cloud);
     },
+    /* 下载任务对话框内的「视频播放器」入口（v1.33.0）：
+       保持下载任务对话框可见与后台轮询，播放器 overlay 层级更高盖在其上；
+       关闭播放器后自动回到下载进度页面，边下载边看已下载完的视频。 */
+    async openPlayerFromDlTask() {
+      const cloud = this.dlgDlTask.cloud;
+      if (!cloud) return;
+      try {
+        await this.openPlayerFromDownloader(cloud);
+      } catch (e) { ElMessage.error(e.message || '打开播放器失败'); }
+    },
     dlTaskTagType(status) {
       if (status === 'completed') return 'success';
       if (status === 'failed') return 'danger';
@@ -1319,19 +1338,28 @@ const AppRoot = {
       d.playing = false; d.curTime = 0; d.duration = 0; d._dragIdx = -1; d._overIdx = -1;
       d.listVisible = true; d.rate = 1;   // 每次打开播放器：列表默认展开、倍速归 1x
       d.cinema = false; d.cinemaFallback = false; d.uiVisible = true; d._cinemaExitAt = 0;
-      // 读取持久化的播放器状态（排序 / 播放模式 / 自定义顺序）
+      d._restore = null; d._pendingTime = 0; d._lastSaveAt = Date.now();
+      // 读取持久化的播放器状态（排序 / 播放模式 / 自定义顺序 / 上次播放记录）
       const st = (this.dl.settings[cloud] || {}).player || null;
       d.sort = (st && st.sort) || 'name';
       d.playMode = (st && st.play_mode) || 'list';
       d.order = ((st && st.order) || []).slice();
-      // 来源 / 目录：默认本地 + 当前下载子目录；从「观看」打开时定位到该记录
-      d.source = opts.source || 'local';
+      /* 每个项目独立的「上次播放记录」：随 settings 按「项目 × 网盘」落盘，
+         不同项目互不干扰。点击「观看」定位到具体记录时优先该记录，不恢复。 */
+      const last = (st && st.last && st.last.key) ? st.last : null;
+      const restore = !!last && !record && opts.restore !== false;
+      d._restore = restore ? { key: last.key, fallbackTried: false } : null;
+      // 来源 / 目录：默认本地 + 当前下载子目录；恢复时以上次记录的来源 / 目录为准
+      d.source = restore ? (last.source || 'local') : (opts.source || 'local');
       d.sourceDirs = []; d.dirError = ''; d.listError = '';
       d.dirLoading = false; d.listLoading = false; d.cloudTranscode = false;
-      d.sourceDir = opts.dir !== undefined ? opts.dir : ((record && record.sub_dir) || '');
+      d.sourceDir = restore ? (last.dir || '')
+        : (opts.dir !== undefined ? opts.dir : ((record && record.sub_dir) || ''));
       d.sourceDirLabel = '';
-      if (d.sourceDir) d.dirBySource[d.source] = d.sourceDir;
-      d.pendingKey = record ? this.playerKeyOf(record) : '';
+      // 恢复场景不预写 dirBySource：交给 playerLoadSource 校验目录有效性后再记住
+      if (d.sourceDir && !restore) d.dirBySource[d.source] = d.sourceDir;
+      d.pendingKey = restore ? last.key : (record ? this.playerKeyOf(record) : '');
+      d._pendingTime = restore ? Math.max(0, Number(last.cur_time) || 0) : 0;
       d.current = null; d.list = [];
       this.playerBindKeys(true);
       this.playerBindCinema(true);
@@ -1355,20 +1383,28 @@ const AppRoot = {
         d.dirError = j.error || '';
         if (!dirs.length) {
           d.sourceDir = ''; d.list = []; d.current = null;
+          d._restore = null; d._pendingTime = 0;
           d.listError = j.error || '暂无可切换的目录';
           return;
         }
-        // 默认优先上次选中的目录（可能是多级）/ 当前下载子目录（同名匹配），否则根目录
+        // 恢复场景：只按上次记录的目录找，命中不到一律回退根目录；
+        // 不能让「当前下载子目录」偏好把根目录记录顶掉。
         const remembered = d.dirBySource[d.source] || '';
-        const prefer = d.sourceDir || remembered || ((this.dl.settings[d.cloud] || {}).sub_dir || '');
+        const restoring = !!d._restore;
+        const prefer = restoring
+          ? d.sourceDir
+          : (d.sourceDir || remembered || ((this.dl.settings[d.cloud] || {}).sub_dir || ''));
         const hit = dirs.find((x) => x.id === prefer || x.name === prefer);
-        d.sourceDir = hit ? hit.id : (remembered || dirs[0].id || '');
+        const rememberedHit = (!restoring && remembered)
+          ? dirs.find((x) => x.id === remembered || x.name === remembered) : null;
+        d.sourceDir = hit ? hit.id : (rememberedHit ? rememberedHit.id : (dirs[0].id || ''));
         if (d.sourceDir) d.dirBySource[d.source] = d.sourceDir;
         const hitLabel = dirs.find((x) => x.id === d.sourceDir);
         if (hitLabel) d.sourceDirLabel = hitLabel.label;
         await this.playerLoadList(refresh);
       } catch (e) {
         d.sourceDirs = []; d.list = []; d.current = null;
+        d._restore = null; d._pendingTime = 0;
         d.listError = e.message || '读取目录失败';
       } finally {
         d.dirLoading = false;
@@ -1384,15 +1420,36 @@ const AppRoot = {
         d.list = (j.items || []).map((it) => Object.assign({}, it, { _key: it._key || this.playerKeyOf(it) }));
         this.playerApplySort();
         if (d.listError || !d.list.length) {
+          // 没有视频文件：停在（根）目录，不选中任何视频
           d.current = null; d.ready = false;
+          d._restore = null; d._pendingTime = 0;
           return;
         }
         const wanted = d.pendingKey ? d.list.find((x) => x._key === d.pendingKey) : null;
         d.pendingKey = '';
-        d.current = wanted || d.list[0];
+        if (wanted) {
+          d.current = wanted;               // 命中上次记录：进度在 playerOnMeta 里恢复
+          d._restore = null;
+          this.playerStartCurrent();
+          return;
+        }
+        /* 上次记录对应的文件不见了：按需求回退到「根目录第一个视频」。
+           当前若不在根目录，先以根目录重新加载一次（只回退一次，避免死循环）。 */
+        if (d._restore && !d._restore.fallbackTried && d.sourceDir) {
+          d._restore.fallbackTried = true;
+          d._pendingTime = 0;
+          const rootId = (d.sourceDirs[0] && d.sourceDirs[0].id) || '';
+          d.sourceDir = rootId; d.sourceDirLabel = '';
+          d.dirBySource[d.source] = rootId;
+          await this.playerLoadList();
+          return;
+        }
+        d._restore = null; d._pendingTime = 0;
+        d.current = d.list[0];
         this.playerStartCurrent();
       } catch (e) {
         d.list = []; d.current = null; d.listError = e.message || '读取播放列表失败';
+        d._restore = null; d._pendingTime = 0;
       } finally {
         d.listLoading = false;
       }
@@ -1684,10 +1741,36 @@ const AppRoot = {
     async playerPersist() {
       const d = this.dlgPlayer;
       try {
+        // 不传 last：后端保存 player 时会沿用已有的「上次播放记录」，避免被抹掉
         await this.saveDlSettings(d.cloud, {
           player: { sort: d.sort, order: d.order, play_mode: d.playMode },
         });
       } catch (e) { /* 持久化失败不影响播放 */ }
+    },
+    /* 保存「上次播放记录」（v1.33.0）：记录当前视频唯一 key / 文件名、所在目录、
+       来源与播放进度，随 downloader settings 按「项目 × 网盘」独立落盘。
+       当前没有可观看的视频时不覆盖旧记录（下次仍可恢复到最后一次有效记录）。 */
+    async playerSaveLast(rec, curTime, duration) {
+      const d = this.dlgPlayer;
+      if (!d.cloud || !rec) return;
+      const last = {
+        source: d.source,
+        dir: d.sourceDir || '',
+        key: this.playerKeyOf(rec),
+        file: rec.file || rec.title || '',
+        title: rec.title || rec.file || '',
+        cur_time: Math.max(0, Number(curTime) || 0),
+        duration: Math.max(0, Number(duration) || 0),
+        updated_at: new Date().toISOString(),
+      };
+      try {
+        await this.saveDlSettings(d.cloud, {
+          player: {
+            sort: d.sort, order: d.order, play_mode: d.playMode,
+            last,
+          },
+        });
+      } catch (e) { /* 持久化失败不影响播放器关闭 */ }
     },
     playerSrcUrl(rec) {
       const d = this.dlgPlayer;
@@ -1778,12 +1861,28 @@ const AppRoot = {
     playerOnTime() {
       const video = this.$refs.playerVideo;
       if (!video) return;
-      this.dlgPlayer.curTime = video.currentTime || 0;
-      if (video.duration && isFinite(video.duration)) this.dlgPlayer.duration = video.duration;
+      const d = this.dlgPlayer;
+      d.curTime = video.currentTime || 0;
+      if (video.duration && isFinite(video.duration)) d.duration = video.duration;
+      // 每 15 秒节流保存一次进度：刷新 / 崩溃也不会丢失（关闭时还会再保存一次）
+      const now = Date.now();
+      if (now - (d._lastSaveAt || 0) >= 15000) {
+        d._lastSaveAt = now;
+        this.playerSaveLast(d.current, d.curTime, d.duration);
+      }
     },
     playerOnMeta() {
       const video = this.$refs.playerVideo;
-      if (video && video.duration && isFinite(video.duration)) this.dlgPlayer.duration = video.duration;
+      const d = this.dlgPlayer;
+      if (video && video.duration && isFinite(video.duration)) d.duration = video.duration;
+      // 恢复上次播放进度：必须等元数据就绪后才能安全设置 currentTime
+      if (d._pendingTime > 0 && video && video.duration && isFinite(video.duration)) {
+        const t = Math.min(d._pendingTime, Math.max(0, video.duration - 1));
+        if (t > 0) {
+          try { video.currentTime = t; d.curTime = t; } catch (e) { /* 流不支持 seek */ }
+        }
+      }
+      d._pendingTime = 0;
     },
     playerOnError() {
       const d = this.dlgPlayer;
@@ -1890,11 +1989,15 @@ const AppRoot = {
     },
     closePlayer() {
       const d = this.dlgPlayer;
+      // playerStopVideo() 会清空 curTime / duration / current，必须先捕获再保存记录
+      this.playerSaveLast(d.current, d.curTime, d.duration);
       this.playerStopVideo();
       this.playerBindKeys(false);
       this.playerBindCinema(false);   // 清理全屏监听与空闲计时器，恢复 UI 状态
       d.visible = false;
+      d._restore = null; d._pendingTime = 0;
       this.dlgTag.visible = false;
+      this.dlgTag.deleteTarget = null;
       if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) { /* ignore */ } }
     },
 
@@ -1905,6 +2008,7 @@ const AppRoot = {
       d.record = rec;
       d.currentTitle = rec.title || rec.file || '';
       d.newName = ''; d.selected = rec.tag_id || '';
+      d.deleteTarget = null; d.deleting = false;
       try {
         const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/tags`);
         d.tags = j.tags || [];
@@ -1953,6 +2057,32 @@ const AppRoot = {
       this.dlgTag.selected = '';
       this.dlgTag.visible = false;
       ElMessage.success('已清除该视频的标签');
+    },
+    /* 删除标签（v1.33.0）：自绘内联二次确认，避免 Element Plus 弹窗被播放器 overlay 盖住；
+       后端删除标签库记录并级联清理所有绑定，前端同步刷新已展示的记录。 */
+    tagAskDelete(t) {
+      this.dlgTag.deleteTarget = t;
+    },
+    async tagDelete() {
+      const d = this.dlgTag;
+      const target = d.deleteTarget;
+      if (!target || d.deleting) return;
+      d.deleting = true;
+      try {
+        const j = await api('DELETE',
+          `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/tags/${encodeURIComponent(target.id)}`);
+        d.tags = d.tags.filter((t) => t.id !== target.id);
+        if (d.selected === target.id) d.selected = '';
+        d.deleteTarget = null;
+        const clear = (r) => {
+          if (r && r.tag_id === target.id) { r.tag_id = ''; r.tag_name = ''; }
+        };
+        this.dlgPlayer.list.forEach(clear);
+        if (this.dlgPlayer.current) clear(this.dlgPlayer.current);
+        (this.drawerDlHistory.records || []).forEach(clear);
+        ElMessage.success(`标签「${j.name || target.name}」已删除${j.cleared ? `，同时清除 ${j.cleared} 处绑定` : ''}`);
+      } catch (e) { ElMessage.error(e.message); }
+      finally { d.deleting = false; }
     },
 
     /* ---------- 服务实例心跳 ---------- */

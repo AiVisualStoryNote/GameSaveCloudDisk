@@ -322,6 +322,8 @@ class DownloadEngine:
         sync_path = Path(data["sync_path"])
         directory = sync_path / job["sub_dir"]
         directory.mkdir(parents=True, exist_ok=True)
+        # 分片并发数：默认 16，限制在 1~32，供每个 _download_one 复用
+        job["fragment_concurrency"] = max(1, min(32, int(job.get("fragment_concurrency") or 16)))
 
         cookiefile, cookie_name = self._make_cookiefile(project, cloud, job.get("platform"))
         try:
@@ -340,6 +342,7 @@ class DownloadEngine:
             job["phase"] = "downloading"
             job["message"] = "正在下载…" if len(urls) > 1 else "正在解析视频信息…"
             self._set_items(job, urls)
+            self._log(job, f"高速下载已启用：HLS/DASH 分片并发 {job['fragment_concurrency']}，原生 HLS 下载器")
             if len(job["items"]) == 1 and not job.get("list_items"):
                 # 普通单视频模式：解析出真实标题前先占位（progress_hook 回填）；
                 # 列表勾选模式（哪怕只勾 1 条）必须保留已解析标题，供下方强制命名
@@ -513,6 +516,17 @@ class DownloadEngine:
             outtmpl = str(directory / f"{store.sanitize_name(forced_title, '视频标题')} [{short_id}].%(ext)s")
         else:
             outtmpl = str(directory / "%(title).180B [%(id)s].%(ext)s")
+        # ---- 高速下载参数（v1.33.0）----------------------------------
+        # 旧版未设置 concurrent_fragment_downloads，yt-dlp 默认 1：HLS/DASH
+        # 分片串行拉取，每个分片都要付一次 RTT。以用户实测的 101movies「日漫JoJo」
+        # 为例，单集 360 个分片，串行仅 403 KB/s；并发 8 → 1757 KB/s，
+        # 并发 16 → 2249 KB/s（约 5.6 倍）。hls_prefer_native 强制走原生
+        # HlsFD（支持并发分片），避免 ffmpeg 串行拉整条 m3u8。
+        # 大缓冲 + 更高重试 + 长超时，降低抖动与偶发失败造成的停顿；
+        # 不设置 ratelimit / throttled_rate / sleep_interval_requests，
+        # yt-dlp 不会主动限速；也不设置 retry_sleep_functions（默认不 sleep，
+        # 失败后立即重试），把时间全部留给传输。
+        frag_workers = max(1, min(32, int(job.get("fragment_concurrency") or 16)))
         options = {
             "format": "bestvideo*+bestaudio/best" if ffmpeg_binary else "best[ext=mp4]/best",
             "outtmpl": outtmpl,
@@ -521,11 +535,16 @@ class DownloadEngine:
             "continuedl": False,
             "nopart": True,
             "quiet": True,
-            "socket_timeout": 15,
-            "retries": 3,
-            "fragment_retries": 3,
-            "extractor_retries": 3,
-            "file_access_retries": 1,
+            "socket_timeout": 20,
+            "retries": 10,
+            "fragment_retries": 10,
+            "extractor_retries": 5,
+            "file_access_retries": 3,
+            "buffersize": 1024 * 1024,
+            "concurrent_fragment_downloads": frag_workers,
+            "hls_prefer_native": True,
+            "skip_unavailable_fragments": True,
+            "keep_fragments": False,
             "progress_hooks": [progress_hook],
             "windowsfilenames": True,
         }
@@ -568,9 +587,13 @@ class DownloadEngine:
                 source_path = Path(downloader.prepare_filename(info))
                 created_paths.add(source_path)
                 if skip_existing and not downloaded_any and source_path.is_file():
+                    try:
+                        skipped_size = source_path.stat().st_size
+                    except OSError:
+                        skipped_size = 0
                     self._update_item(
                         job, item_id, status="skipped", progress=100.0,
-                        filename=source_path.name,
+                        filename=source_path.name, total_bytes=skipped_size,
                     )
                     self._log(job, f"已存在同名文件，跳过：{source_path.name}")
                     return
@@ -586,9 +609,17 @@ class DownloadEngine:
                 if ffmpeg_binary:
                     self._generate_thumbnail(output_path, job)
                 self._write_download_record(job, output_path, page_url, info, forced_title)
+                # 用最终产物大小回填：HLS 分片下载的 total_bytes 常为估算值，
+                # 完成后以磁盘实际字节数为准，让任务表格的「文件大小」准确。
+                try:
+                    final_size = output_path.stat().st_size
+                except OSError:
+                    final_size = 0
+                cur = next((i for i in job["items"] if i["id"] == item_id), {})
                 self._update_item(
                     job, item_id, status="completed", progress=100.0,
                     filename=output_path.name,
+                    total_bytes=final_size or int(cur.get("total_bytes") or 0),
                 )
                 self._log(job, f"下载完成：{output_path.name}")
         except Exception:

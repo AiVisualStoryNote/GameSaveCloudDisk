@@ -1,0 +1,49 @@
+{
+  "version": "1.33.0",
+  "date": "2026-12-06",
+  "title": "下载任务对话框增强 / 标签删除 / 项目独立播放记录 / HLS 分片并发提速",
+  "summary": "下载任务对话框加宽并新增「视频播放器」入口（边下载边看）、URL 单行省略与复制小图标、文件大小列；标签支持删除并级联清理所有绑定；每个项目独立记忆上次播放的视频、所在目录与播放进度并在下次打开时恢复；三家网盘下载器启用 HLS/DASH 分片并发与原生 HLS 下载器，实测约 5.6 倍提速。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "下载任务对话框（进度条 + 日志）由 720px 加宽至 1080px，底部新增「视频播放器」图标按钮：点击可在下载继续进行的同时打开播放器观看已下载完的视频，关闭播放器自动回到下载进度页面；百度 / 夸克 / 迅雷三家统一"
+    },
+    {
+      "type": "feature",
+      "desc": "下载数据表格新增 URL 列：单行省略、悬浮显示完整地址、带复制小图标可一键复制该视频下载地址；列表下载与单视频文件下载均展示，三家网盘统一"
+    },
+    {
+      "type": "feature",
+      "desc": "下载数据表格新增文件大小列：能解析/读取时显示实际字节大小，无法读取显示横杠「—」；下载中用 progress_hook 的 total_bytes 展示，完成或跳过后以磁盘实际大小回填，列表与单视频均生效"
+    },
+    {
+      "type": "feature",
+      "desc": "播放列表「设置视频标签」对话框新增删除标签：每个标签右侧删除图标 + 内联二次确认，后端 tags.delete_tag() 删除标签库记录并级联清理所有引用该标签的绑定，前端同步刷新已展示记录"
+    },
+    {
+      "type": "feature",
+      "desc": "每个项目独立的上次播放记录：关闭播放器时按「项目 × 网盘」保存当前视频唯一 key / 文件名、所在目录、来源、播放进度与时长；下次打开播放器优先定位到该视频并恢复进度；记录文件不存在时回退根目录第一个视频，无视频文件时显示根目录；播放中每 15 秒节流保存，刷新/崩溃不丢进度"
+    },
+    {
+      "type": "perf",
+      "desc": "三网盘下载器下载提速：yt-dlp 启用 concurrent_fragment_downloads=16、hls_prefer_native=True（强制原生 HlsFD 而非串行 FFmpegFD）、1MB 缓冲区、更长超时与更高重试，且不设置任何限速/退避参数。以用户实测 101movies「日漫JoJo」单集 360 个 HLS 分片为样本：串行 403 KB/s、并发 8 为 1757 KB/s、并发 16 为 2249 KB/s（约 5.6 倍）；12 分片真实短下载全链路验证通过"
+    },
+    {
+      "type": "docs",
+      "desc": "同步 API 文档（DELETE /tags/{tag_id}、settings.player.last、下载任务表格字段）与使用说明（下载任务播放器按钮、URL 复制、文件大小、标签删除、播放记录、高速下载）"
+    }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "passion/app/api/downloader.py",
+    "passion/app/core/downloader/tags.py",
+    "passion/app/core/downloader/store.py",
+    "passion/app/core/downloader/engine.py",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md",
+    "README.md",
+    ".versions/1.33.0.json"
+  ]
+}

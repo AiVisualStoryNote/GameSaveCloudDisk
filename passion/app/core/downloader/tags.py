@@ -91,6 +91,39 @@ def add_tag(name: str) -> dict:
         return dict(rec)
 
 
+def delete_tag(tag_id: str) -> dict:
+    """删除标签，并级联清理所有引用该标签的视频绑定。
+
+    标签库是全局共享的，删除后所有项目 / 网盘 / 视频上对该标签的引用都会失效，
+    因此必须同步清理 ``assignments``，避免残留孤儿绑定在下次装饰记录时变成脏数据。
+    返回 ``{id, name, cleared}``，前端据此同步刷新播放列表里的标签展示。
+    """
+    tid = str(tag_id or "").strip()
+    if not tid:
+        raise TagError("缺少要删除的标签")
+    with _LOCK:
+        db = _load()
+        tag = next(
+            (t for t in db["tags"]
+             if isinstance(t, dict) and str(t.get("id") or "") == tid),
+            None,
+        )
+        if not tag:
+            raise TagError("标签不存在或已被删除，请刷新后重试")
+        name = str(tag.get("name") or "")
+        db["tags"] = [
+            t for t in db["tags"]
+            if not (isinstance(t, dict) and str(t.get("id") or "") == tid)
+        ]
+        cleared = 0
+        for key, val in list(db["assignments"].items()):
+            if str(val) == tid:
+                db["assignments"].pop(key, None)
+                cleared += 1
+        _save(db)
+        return {"id": tid, "name": name, "cleared": cleared}
+
+
 def _assignment_key(project: str, cloud: str, sub_dir: str, file: str) -> str:
     return f"{project}|{cloud}|{str(sub_dir or '')}/{str(file or '')}"
 

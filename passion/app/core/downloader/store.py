@@ -153,6 +153,41 @@ def validate_sub_dir(sub_dir: str) -> str:
 # ============ 设置 ============
 
 
+def _normalize_player_last(raw) -> dict | None:
+    """规范化「上次播放记录」；非法或不完整输入返回 None（不落盘脏数据）。
+
+    记录随 ``settings`` 按「项目 × 网盘」独立存储，天然实现不同项目互不影响。
+    """
+    if not isinstance(raw, dict):
+        return None
+    key = str(raw.get("key") or "").strip()
+    if not key:
+        return None
+    source = str(raw.get("source") or "local").strip()
+    if source not in ("local", "baidu", "quark", "xunlei"):
+        source = "local"
+
+    def _num(value, cap):
+        try:
+            v = float(value or 0)
+        except (TypeError, ValueError):
+            return 0.0
+        if v < 0 or v != v:  # 负数 / NaN
+            return 0.0
+        return min(v, float(cap))
+
+    return {
+        "source": source,
+        "dir": str(raw.get("dir") or "")[:500],
+        "key": key[:500],
+        "file": str(raw.get("file") or "")[:300],
+        "title": str(raw.get("title") or "")[:300],
+        "cur_time": _num(raw.get("cur_time"), 86400 * 30),
+        "duration": _num(raw.get("duration"), 86400 * 30),
+        "updated_at": str(raw.get("updated_at") or "")[:40],
+    }
+
+
 def _default_settings() -> dict:
     return {
         "sub_dir": None,          # 下载子目录名（相对同步目录一级；None = 未选择）
@@ -160,7 +195,7 @@ def _default_settings() -> dict:
         "cloud_upload": False,    # 下载到网盘（每文件下载完成后自动上传）
         "last_platform": "auto",  # 上次平台选项（auto = 自动识别）
         "credential_ids": {},     # {平台: 选用凭证id}；缺失/失效 = 默认用该平台第一条
-        "player": None,           # 播放器状态 {sort, order, play_mode}；None = 未自定义
+        "player": None,           # 播放器状态 {sort, order, play_mode, last}；None = 未自定义
     }
 
 
@@ -201,7 +236,14 @@ def save_settings(project: str, cloud: str, patch: dict) -> dict:
                     if play_mode not in ("list", "loop_list", "loop_one"):
                         play_mode = "list"
                     order = [str(x) for x in (v.get("order") or []) if x][:500]
-                    cur[k] = {"sort": sort, "order": order, "play_mode": play_mode}
+                    # 排序/播放模式的保存不带上 last 时，必须沿用已有记录，
+                    # 否则 playerPersist() 会把「上次播放记录」抹掉。
+                    prev = cur.get(k) if isinstance(cur.get(k), dict) else {}
+                    last_raw = v.get("last", prev.get("last"))
+                    cur[k] = {
+                        "sort": sort, "order": order, "play_mode": play_mode,
+                        "last": _normalize_player_last(last_raw),
+                    }
                 else:
                     cur[k] = None
             else:

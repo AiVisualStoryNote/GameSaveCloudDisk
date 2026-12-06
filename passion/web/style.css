@@ -602,6 +602,42 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 }
 .dl-log-line { color: #9fb0c3; word-break: break-all; white-space: pre-wrap; }
 
+/* --- v1.33.0：下载任务对话框加宽后的 URL 列、底部播放器按钮 --- */
+.dl-task-footer { display: flex; align-items: center; gap: 10px; }
+.dl-task-footer .dlg-footer-hint { flex-shrink: 0; }
+.dl-task-player-btn { height: 32px; padding: 0 12px; font-size: 12.5px; }
+.dl-url-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dl-url-text {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-dim); font-size: 11.5px; font-family: Consolas, "Courier New", monospace;
+}
+.dl-url-copy {
+  flex-shrink: 0; width: 20px; height: 20px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-soft); border-radius: 5px;
+  background: var(--card); color: var(--text-faint); cursor: pointer;
+}
+.dl-url-copy:hover { color: var(--primary); border-color: rgba(74,158,255,.5); background: rgba(74,158,255,.1); }
+.dl-url-copy .el-icon { font-size: 12px; }
+
+/* --- v1.33.0：标签删除按钮与内联二次确认 --- */
+.tag-del {
+  flex-shrink: 0; width: 22px; height: 22px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 5px; background: transparent;
+  color: var(--text-faint); cursor: pointer;
+}
+.tag-del:hover { color: var(--danger); background: rgba(245,108,108,.14); }
+.tag-del .el-icon { font-size: 13px; }
+.tag-del-confirm {
+  margin-top: 10px; padding: 9px 11px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  border: 1px solid rgba(245,108,108,.4); background: rgba(245,108,108,.08); border-radius: 8px;
+}
+.tag-del-confirm-text { flex: 1; min-width: 180px; font-size: 11.5px; color: var(--text-dim); line-height: 1.5; }
+.tag-btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+.tag-btn.danger:hover { opacity: .88; }
+.tag-btn:disabled { opacity: .5; cursor: not-allowed; }
+
 /* 任务历史抽屉：URL 历史与已下载记录 */
 .dl-hist-url { word-break: break-all; color: var(--text); font-size: 12px; }
 .dl-thumb {
@@ -662,7 +698,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dl-cookie-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
 /* ===== 视频观看播放器（页面内全屏 + 右侧播放列表） ===== */
-.player-overlay { position: fixed; inset: 0; z-index: 2100; background: rgba(5, 8, 12, .96); display: flex; padding: 14px; gap: 12px; }
+.player-overlay { position: fixed; inset: 0; z-index: 3000; background: rgba(5, 8, 12, .96); display: flex; padding: 14px; gap: 12px; }
 .player-stage-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .player-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .player-head-title { flex: 1; font-size: 14px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

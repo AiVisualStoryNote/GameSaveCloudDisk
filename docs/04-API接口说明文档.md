@@ -816,6 +816,16 @@ History 条目（实测结构）：
 | `GET /tags` | → `{"tags":[{"id":"tg_...","name":"收藏","created_at":"..."}]}` | 全局共享标签库 `save_proj/data/downloader_tags.json` |
 | `POST /tags` | `{"name":"追剧"}` → `{"tag":{...}}` | 名称去首尾空白、最长 24 字、大小写不敏感唯一；重复返回 400 `TAG_ERROR`「标签名称已存在，不可重复添加」 |
 | `POST /tags/assign` | `{"sub_dir":"剧集","file":"xxx.mp4","tag_id":"tg_..."}` → `{"tag_id":"...","tag_name":"追剧"}` | `tag_id` 传空串表示清除绑定；绑定键为 `项目|网盘|子目录/文件名` |
+| `DELETE /tags/{tag_id}`（v1.33.0 新增） | → `{"id":"tg_...","name":"追剧","cleared":3}` | 删除标签库中的该标签，并**级联清除所有引用它的 `assignments`**（跨项目 / 网盘，因为标签库全局共享）；`cleared` 为被清理的绑定数；标签不存在或 id 为空返回 400 `TAG_ERROR` |
+
+#### 8.4b 播放器「上次播放记录」与下载任务表格字段（v1.33.0）
+
+- **上次播放记录**：随 `GET/PUT /settings` 的 `settings.player` 一起持久化，字段结构为
+  `{sort, order, play_mode, last}`。`last` 形如
+  `{"source":"local|baidu|quark|xunlei","dir":"目录id或相对路径","key":"唯一视频键","file":"文件名","title":"标题","cur_time":372.5,"duration":1440.0,"updated_at":"ISO8601"}`。
+  `PUT /settings` 的 `player` 分支在**未传 `last` 时沿用已有值**（因此 `playerPersist()` 只发排序 / 播放模式不会抹掉播放记录），传 `last: null` 或不合法值则规范化为 `null`。数据按「项目 × 网盘」存于各自的 settings 文件，天然实现不同项目互相独立；导出 / 导入会随 settings 一起迁移。
+- **下载任务表格**：`GET /task` 返回的 `task.items[]` 原本已含 `url` 与 `total_bytes`（`_set_items()` 统一生成，列表下载与单视频下载一致）；v1.33.0 起 `total_bytes` 在下载中由 `progress_hook` 的 `total_bytes` / `total_bytes_estimate` 回填，在 `completed` / `skipped` 时以磁盘实际文件大小回填，前端展示为「文件大小」，值为 0 时显示「—」。`url` 单行省略展示并提供复制小图标。
+- **下载提速**：`POST /start` 启动的任务在 `engine.py::_download_phase` 固定 `fragment_concurrency=16`；`_download_one()` 的 yt-dlp 参数新增 `concurrent_fragment_downloads=16`、`hls_prefer_native=True`、`buffersize=1MB`、`socket_timeout=20`、`retries/fragment_retries=10`、`extractor_retries=5`、`file_access_retries=3`、`skip_unavailable_fragments=True`、`keep_fragments=False`，不设置 `ratelimit` / `throttled_rate` / `retry_sleep_functions`（默认失败立即重试）。任务日志会打印「高速下载已启用：HLS/DASH 分片并发 16，原生 HLS 下载器」。
 
 ### 8.5 下载启动与命名
 

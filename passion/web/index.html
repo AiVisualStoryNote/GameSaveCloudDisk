@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=1.33.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -983,8 +983,8 @@
       </template>
     </el-dialog>
 
-    <!-- ============ 下载任务对话框（运行中锁定：不可关闭、不可后台） ============ -->
-    <el-dialog v-model="dlgDlTask.visible" :title="'下载任务 · ' + (dlgDlTask.cloud ? cloudNames[dlgDlTask.cloud] : '')" width="720px" top="5vh"
+    <!-- ============ 下载任务对话框（运行中保持进度/日志，可打开播放器边下边看） ============ -->
+    <el-dialog v-model="dlgDlTask.visible" :title="'下载任务 · ' + (dlgDlTask.cloud ? cloudNames[dlgDlTask.cloud] : '')" width="1080px" top="5vh"
                :close-on-click-modal="false" :close-on-press-escape="false" :show-close="false" class="dl-task-dialog">
       <template v-if="dlgDlTask.task">
         <div class="dl-task-status">
@@ -1001,16 +1001,27 @@
           <el-progress :percentage="Math.min(100, Math.round(dlgDlTask.task.upload_progress || 0))" :stroke-width="12" striped striped-flow :status="dlgDlTask.task.upload_progress !== null && dlgDlTask.task.upload_progress >= 100 ? 'success' : undefined" />
         </div>
         <el-table :data="dlgDlTask.task.items" size="small" height="170" class="dl-items-table" empty-text="正在解析视频信息…">
-          <el-table-column label="文件" min-width="230">
+          <el-table-column label="文件" min-width="200">
             <template #default="{ row }"><span class="dl-item-title" :title="row.title">{{ row.title }}</span></template>
           </el-table-column>
-          <el-table-column label="状态" width="110">
+          <el-table-column label="URL" min-width="230">
+            <template #default="{ row }">
+              <div v-if="row.url" class="dl-url-cell">
+                <span class="dl-url-text" :title="row.url">{{ row.url }}</span>
+                <button type="button" class="dl-url-copy" title="复制该视频的下载地址" @click.stop="copyToClipboard(row.url)">
+                  <el-icon><DocumentCopy /></el-icon>
+                </button>
+              </div>
+              <span v-else class="dlg-footer-hint">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
             <template #default="{ row }">
               <el-tooltip v-if="row.error" :content="row.error" placement="top"><el-tag size="small" type="danger" effect="plain">{{ dlItemStatusText(row) }}</el-tag></el-tooltip>
               <el-tag v-else size="small" :type="dlItemTagType(row.status)" effect="plain">{{ dlItemStatusText(row) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="进度" width="160">
+          <el-table-column label="进度" width="140">
             <template #default="{ row }">
               <el-progress v-if="row.status === 'downloading' || row.status === 'processing'" :percentage="Math.min(100, Math.round(row.progress))" :stroke-width="8" />
               <span v-else-if="row.status === 'completed'" class="dl-ok">✓ 已完成</span>
@@ -1018,8 +1029,13 @@
               <span v-else style="color:var(--text-faint)">—</span>
             </template>
           </el-table-column>
-          <el-table-column label="速度" width="100">
+          <el-table-column label="速度" width="95">
             <template #default="{ row }">{{ row.status === 'downloading' && row.speed ? fmtSpeed(row.speed) : '—' }}</template>
+          </el-table-column>
+          <el-table-column label="文件大小" width="100" align="right">
+            <template #default="{ row }">
+              <span :title="row.total_bytes > 0 ? fmtBytes(row.total_bytes) : '暂无法读取文件大小'">{{ row.total_bytes > 0 ? fmtBytes(row.total_bytes) : '—' }}</span>
+            </template>
           </el-table-column>
         </el-table>
         <div class="dl-log-box" ref="dlLogBox">
@@ -1028,9 +1044,16 @@
         </div>
       </template>
       <template #footer>
-        <span class="dlg-footer-hint" style="float:left;line-height:32px">下载过程中本页面处于锁定状态：不能切换页签 / 项目，也不能后台运行</span>
-        <el-button v-if="dlgDlTask.task && dlgDlTask.task.status === 'running'" type="danger" plain @click="stopDlTask">停止下载</el-button>
-        <el-button v-else type="primary" @click="closeDlTaskDlg">关闭</el-button>
+        <div class="dl-task-footer">
+          <span class="dlg-footer-hint">下载持续进行中：可打开播放器观看已下载完成的视频</span>
+          <div class="flex-sp"></div>
+          <button type="button" class="gscd-ghost-btn dl-task-player-btn" @click="openPlayerFromDlTask"
+                  title="打开视频播放器：边下载边看已下载完的视频">
+            <el-icon><VideoCamera /></el-icon><span>视频播放器</span>
+          </button>
+          <el-button v-if="dlTaskRunning" type="danger" plain @click="stopDlTask">停止下载</el-button>
+          <el-button v-if="!dlTaskRunning" type="primary" @click="closeDlTaskDlg">关闭</el-button>
+        </div>
       </template>
     </el-dialog>
 
@@ -1582,15 +1605,23 @@
             <input v-model="dlgTag.newName" class="tag-input" placeholder="输入新标签名称（不可重复）" @keyup.enter="tagAdd" />
             <button type="button" class="tag-add-btn" @click="tagAdd">添加标签</button>
           </div>
-          <div class="tag-list-title">已有标签（{{ dlgTag.tags.length }}）· 单击选中</div>
+          <div class="tag-list-title">已有标签（{{ dlgTag.tags.length }}）· 单击选中，右侧图标可删除</div>
           <div class="tag-list">
             <div v-for="t in dlgTag.tags" :key="t.id" class="tag-item"
                  :class="{ active: dlgTag.selected === t.id }" @click="dlgTag.selected = t.id">
               <span class="tag-dot"></span>
               <span class="tag-item-name">{{ t.name }}</span>
               <span v-if="dlgTag.selected === t.id" class="tag-check">✓</span>
+              <button type="button" class="tag-del" title="删除该标签" @click.stop="tagAskDelete(t)">
+                <el-icon><Delete /></el-icon>
+              </button>
             </div>
             <div v-if="!dlgTag.tags.length" class="tag-empty">暂无标签，请在上方添加</div>
+          </div>
+          <div v-if="dlgTag.deleteTarget" class="tag-del-confirm">
+            <span class="tag-del-confirm-text">确认删除标签「{{ dlgTag.deleteTarget.name }}」？该标签会从所有视频上移除，且不可恢复。</span>
+            <button type="button" class="tag-btn" @click="dlgTag.deleteTarget = null">取消</button>
+            <button type="button" class="tag-btn danger" :disabled="dlgTag.deleting" @click="tagDelete">确认删除</button>
           </div>
           <div class="tag-modal-foot">
             <button type="button" class="tag-btn" @click="tagClear">清除标签</button>
@@ -1654,6 +1685,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.32.0"></script>
+  <script src="/app.js?v=1.33.0"></script>
 </body>
 </html>
