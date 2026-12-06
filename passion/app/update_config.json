@@ -1,0 +1,9 @@
+{
+  "_说明": "自动更新代理配置。国内客户端经本站点中转访问 GitHub Release；更换域名或接口路径只需修改本文件。详细对接说明见 docs/04-API接口说明文档.md 第 7 章。",
+  "enabled": true,
+  "base_url": "https://www.winvpet.top",
+  "latest_path": "/api/gscd-release/latest",
+  "download_path": "/api/gscd-release/download",
+  "timeout_seconds": 20,
+  "fallback_to_github": true
+}

@@ -624,19 +624,19 @@ History 条目（实测结构）：
 | 定时状态机（关网页不停/开关联动停止/持久化自恢复） | 5.2-5.4 + 0.1 boot_restore |
 | 同步目录不存在红色警告并禁用网盘区 | 2.6 + 前端 checkSyncPath |
 | 严禁误删网盘已有文件 | 引擎层约束：仅删除备份目标目录内的同名项与 `.GameSaveCloudDisk`，不暴露任何网盘删除 API |
-| 应用自动更新（GitHub 检查/下载/静默部署） | 7.1-7.5 |
+| 应用自动更新（GitHub Release 检查/下载/静默部署，v1.29.0 起经 winvpet.top 代理） | 7.1-7.6 |
 
 ---
 
-## 7. 应用自动更新（api/update.py，v1.13.0 新增，v1.24.0 下载引擎重写）
+## 7. 应用自动更新（api/update.py，v1.13.0 新增，v1.24.0 下载引擎重写，v1.29.0 接入更新代理）
 
-基于 GitHub Releases 的应用自更新。整体流程：启动时前端调 7.1 检查 → 有新版本时左栏版本号旁显示「可更新」标签 → 点击弹出更新对话框 → 选择自动更新后调 7.2 下载（前端轮询 7.3 展示进度）→ 下载解压完成后前端自动调 7.4 部署：服务退出、部署脚本逐项覆盖安装目录并重启服务。**仅发布目录（安装根存在 `.packaged` 标记）支持下载与部署**，开发目录仅提供版本检查（7.2/7.4 返回 400）。
+基于 GitHub Releases 的应用自更新；v1.29.0 起版本检查与下载默认经 `https://www.winvpet.top/` 代理中转（详见 7.6）。整体流程：启动时前端调 7.1 检查 → 有新版本时左栏版本号旁显示「可更新」标签 → 点击弹出更新对话框 → 选择自动更新后调 7.2 下载（前端轮询 7.3 展示进度）→ 下载解压完成后前端自动调 7.4 部署：服务退出、部署脚本逐项覆盖安装目录并重启服务。**仅发布目录（安装根存在 `.packaged` 标记）支持下载与部署**，开发目录仅提供版本检查（7.2/7.4 返回 400）。
 
 安全约束：部署脚本只覆盖更新包内存在的顶层项（目录 robocopy /E、文件 copy /Y），绝不整目录镜像，安装目录内的 `save_proj/` 用户数据不受影响；部署前检查引擎任务，有备份/还原任务进行中时拒绝安装（409）。
 
 ### 7.1 `GET /api/update/check` — 检查最新版本
 
-行为：查询 GitHub `releases/latest`（5 分钟缓存），与本地版本按语义版本逐段比较。**网络失败不报错**：返回 `offline=true`，前端静默处理。
+行为：v1.29.0 起优先经 www.winvpet.top 代理查询 GitHub `releases/latest`（5 分钟缓存），代理不可用时按配置回退 GitHub 直连；与本地版本按语义版本逐段比较。**网络失败不报错**：返回 `offline=true`，前端静默处理。响应新增 `update_source`（`proxy` / `github`）标识本次查询来源，前端可忽略。
 
 响应：`{"has_update": true, "offline": false, "current_version": "1.23.0", "latest_version": "1.24.0", "notes": "<Release 说明 markdown，截取前 1200 字>", "published_at": "...", "asset": {"name": "GameSaveCloudDisk_v1.24.0.zip", "size": 81822848, "id": 123456789, "digest": "sha256:c1e73e6b...", "download_url": "https://github.com/.../releases/download/..."}, "can_auto_update": true}`
 
@@ -648,7 +648,7 @@ History 条目（实测结构）：
 
 响应：`{"state": "downloading", "percent": 0, "downloaded": 0, "total": 81822848, "message": "正在下载 v1.24.0 更新包…", "error": "", "latest_version": "1.24.0"}`
 
-错误：400 开发目录 / 当前已最新 / Release 无 ZIP 附件 / 无法连接 GitHub；409 已有更新在进行中。
+错误：400 开发目录 / 当前已最新 / Release 无 ZIP 附件 / 无法连接更新服务器；409 已有更新在进行中。
 
 ### 7.3 `GET /api/update/download/status` — 下载/部署进度
 
@@ -679,6 +679,63 @@ History 条目（实测结构）：
 5. **回退与调优**：目标不支持 Range 时回退单连接流式（同样带续传与重试）；`GSCD_UPDATE_CONNECTIONS`（默认 8，上限 32）、`GSCD_UPDATE_SEG_MB`（默认 4）可按网络环境调优；`GSCD_UPDATE_MIRROR` 为可选镜像前缀，**默认不启用**，避免更新包经不可信第三方中转。
 
 **产物命名**：下载中为 `<版本号>.part` + `.resume_<版本号>.json`，完成后改名 `<版本号>.zip` 再解压；账本在校验通过后删除。
+
+### 7.6 v1.29.0 更新代理（winvpet.top / simple_saas）
+
+**背景**：国内直连 `api.github.com`（7.1 版本检查）与 `github.com/.../releases/download/...`（7.2 包下载）经常不可达，导致检查更新失败、自动更新下载不动。v1.29.0 起，版本检查与包下载默认经部署在 `https://www.winvpet.top/` 的 simple_saas 代理接口中转，客户端只与该站点通信，由**服务端**访问 GitHub。
+
+**配置文件**：`passion/app/update_config.json`（随 Git 提交、随发布包分发），由 `config.py` 的 `_load_update_config()` 读取并暴露 `UPDATE_*` 常量，`core/update.py` 只引用常量，**域名与接口路径不在代码中硬编码**。
+
+```json
+{
+  "enabled": true,
+  "base_url": "https://www.winvpet.top",
+  "latest_path": "/api/gscd-release/latest",
+  "download_path": "/api/gscd-release/download",
+  "timeout_seconds": 20,
+  "fallback_to_github": true
+}
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否启用代理；置 `false` 完全回到旧版 GitHub 直连 |
+| `base_url` | `https://www.winvpet.top` | 站点基址 |
+| `latest_path` | `/api/gscd-release/latest` | 版本 / 下载地址查询代理 |
+| `download_path` | `/api/gscd-release/download` | ZIP 下载代理（支持 Range） |
+| `timeout_seconds` | `20` | 版本检查请求超时（秒，最小 5） |
+| `fallback_to_github` | `true` | 代理不可用时自动回退 GitHub 直连 |
+
+**对应代理接口**（simple_saas 侧，完整文档见其仓库 `Docs/GameSaveCloudDisk_Release代理接口说明_v1.0.0.md`）：
+
+| 用途 | 地址 | 说明 |
+| --- | --- | --- |
+| 版本检查 | `GET https://www.winvpet.top/api/gscd-release/latest[?tag=vX.Y.Z]` | 返回结构与 GitHub `releases/latest` 兼容；`assets[].browser_download_url` 已重写为本站代理下载地址 |
+| 包下载 | `GET https://www.winvpet.top/api/gscd-release/download?tag=vX.Y.Z&file=GameSaveCloudDisk_vX.Y.Z.zip` | 流式转发 ZIP，透传 `Range` → 返回 `206` + `Content-Range` |
+
+**链路变化（对既有前端零改动）**：
+
+1. `check_latest()`（7.1）改为优先 GET 代理 `/latest`；代理返回 `tag_name / body / published_at / assets[]`（含 `id` / `size` / `digest` / `browser_download_url`），原解析代码无需区分来源。响应新增 `update_source`（`proxy` / `github`）字段便于排障，前端可忽略；`offline` 语义保持不变。
+2. 代理下发的 `browser_download_url` 已是代理下载地址。若版本检查因回退走了 GitHub 直连，`core/update.py` 会把原始 `https://github.com/...` 地址同样重写为代理端点，保证**下载流量始终经国内可访问的站点中转**。
+3. `_resolve_direct()` 识别到代理端点后直接返回该地址，不再对它做一次无意义的 302 解析；代理内部负责解析 GitHub 签名直链并**透传 Range**。因此 7.5 的 8 连接 × 4MB 分段下载、`Content-Range` 起始偏移校验、断点账本、401/403 换链重试全部原样工作。
+4. 代理不改变 ZIP 任何字节（上游强制 `Accept-Encoding: identity`，不透传 `Content-Encoding`），按 Release `digest`(sha256) 的完整性校验依旧有效。
+
+**回退策略**：代理请求失败（网络异常 / 超时 / 响应无法解析）且 `fallback_to_github=true` 时，自动改用原 `LATEST_API` 直连查询；两条链路都失败才返回 `offline=true`（前端静默跳过，与旧版行为一致）。`enabled=false` 时完全回到旧版直连。
+
+**环境变量（临时覆盖，优先级高于配置文件）**：
+
+| 变量 | 作用 |
+| --- | --- |
+| `GSCD_UPDATE_BASE_URL` | 覆盖 `base_url`，本地联调 simple_saas 时可指向 `http://127.0.0.1:3000` |
+| `GSCD_UPDATE_DISABLE_PROXY=1` | 临时关闭代理 |
+| `GSCD_UPDATE_CONNECTIONS` / `GSCD_UPDATE_SEG_MB` / `GSCD_UPDATE_MIRROR` | 沿用 7.5 的下载调优参数，行为不变 |
+
+**维护约定**：
+
+- 更换站点域名或代理路径**只改 `passion/app/update_config.json`**，且必须与 simple_saas 的 `PROXY_LATEST_PATH` / `PROXY_DOWNLOAD_PATH` 保持一致，否则下载地址 404。
+- 新 Release 发布后，代理 `/latest` 与客户端各有 5 分钟缓存，验证请用 `?tag=vX.Y.Z` 指定版本。
+- 发布包必须包含该配置文件：`pack_release.py` 的 `COPY_TOP` 已包含 `passion`，会自动带入。
+- 安全：代理端对仓库、`tag`、资产名均为白名单校验；客户端只重写 `https://github.com/` 开头的原始地址，不会接受任意 URL。
 
 ---
 

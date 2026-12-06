@@ -1,4 +1,6 @@
 """全局配置与目录约定。"""
+import json
+import os
 import shutil
 from pathlib import Path
 
@@ -35,6 +37,56 @@ def instance_id() -> str:
 # 打包标记：pack_release.py 打包时在产物根写入 .packaged 文件。
 # 打包（发布）模式 → 服务运行日志静默（仅保留 error 级别）；开发模式 → 正常输出 info 日志。
 PACKAGED = (ROOT_DIR / ".packaged").exists()
+
+# ---- 自动更新代理配置（v1.29.0）----
+# 配置文件：passion/app/update_config.json（随 Git 提交、随发布包分发）
+# 国内客户端默认经 https://www.winvpet.top 的 simple_saas 代理接口访问 GitHub Release，
+# 版本查询与包下载都走中转；更换域名 / 接口路径只需改这份 JSON，无需改动 core/update.py。
+UPDATE_CONFIG_PATH = PASSION_DIR / "app" / "update_config.json"
+_UPDATE_DEFAULTS = {
+    "enabled": True,
+    "base_url": "https://www.winvpet.top",
+    "latest_path": "/api/gscd-release/latest",
+    "download_path": "/api/gscd-release/download",
+    "timeout_seconds": 20,
+    "fallback_to_github": True,
+}
+
+
+def _load_update_config() -> dict:
+    """读取更新代理配置；读取失败时回退内置默认值，保证服务始终可启动。
+
+    环境变量优先级最高，便于本地开发 / 临时排障：
+      GSCD_UPDATE_BASE_URL        覆盖 base_url（如指向本地 simple_saas）
+      GSCD_UPDATE_DISABLE_PROXY=1 临时关闭代理，回退 GitHub 直连
+    """
+    data = dict(_UPDATE_DEFAULTS)
+    try:
+        raw = json.loads(UPDATE_CONFIG_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            for key in _UPDATE_DEFAULTS:
+                if key in raw and raw[key] is not None:
+                    data[key] = raw[key]
+    except (OSError, ValueError):
+        pass
+    env_base = os.environ.get("GSCD_UPDATE_BASE_URL", "").strip()
+    if env_base:
+        data["base_url"] = env_base.rstrip("/")
+    if os.environ.get("GSCD_UPDATE_DISABLE_PROXY") == "1":
+        data["enabled"] = False
+    return data
+
+
+UPDATE_CONFIG = _load_update_config()
+UPDATE_PROXY_ENABLED = bool(UPDATE_CONFIG["enabled"])
+UPDATE_BASE_URL = str(UPDATE_CONFIG["base_url"]).rstrip("/")
+UPDATE_LATEST_API = f"{UPDATE_BASE_URL}{UPDATE_CONFIG['latest_path']}"
+UPDATE_DOWNLOAD_API = f"{UPDATE_BASE_URL}{UPDATE_CONFIG['download_path']}"
+try:
+    UPDATE_TIMEOUT = max(5, int(UPDATE_CONFIG["timeout_seconds"]))
+except (TypeError, ValueError):
+    UPDATE_TIMEOUT = 20
+UPDATE_FALLBACK_TO_GITHUB = bool(UPDATE_CONFIG["fallback_to_github"])
 
 CLOUD_IDS = ("baidu", "quark", "xunlei")
 CLOUD_NAMES = {"baidu": "百度网盘", "quark": "夸克网盘", "xunlei": "迅雷云盘"}

@@ -12,8 +12,9 @@ def _err(e: update_core.UpdateError, status_code: int = 400) -> None:
 
 @router.get("/update/check")
 def update_check():
-    """检查 GitHub 最新 Release 并与本地版本比较。
+    """检查最新 Release 并与本地版本比较。
 
+    v1.29.0：优先经 www.winvpet.top 更新代理查询，代理不可用按配置回退 GitHub 直连。
     网络失败不报错：返回 offline=true，前端静默处理不打扰用户。
     """
     return update_core.check_latest()

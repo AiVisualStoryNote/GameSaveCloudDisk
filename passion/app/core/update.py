@@ -27,6 +27,18 @@ Accept-Ranges: bytes / 206）与跨境代理普遍存在「单连接突发配额
 并发数与段大小可用环境变量 GSCD_UPDATE_CONNECTIONS / GSCD_UPDATE_SEG_MB 调整；
 GSCD_UPDATE_MIRROR 可由用户自行指定镜像前缀（默认不启用，避免更新包经不可信第三方）。
 
+v1.29.0 国内更新代理（本轮改动重点）：
+版本检查与包下载默认不再直连 GitHub，而是经 https://www.winvpet.top 上部署的
+simple_saas 代理接口中转，解决国内访问 api.github.com / github.com release 不通的问题。
+- 域名与接口路径统一由 passion/app/update_config.json 配置、config.py 读取，
+  不在本文件硬编码；更换站点只需改配置文件。
+- 版本检查优先请求代理的 /api/gscd-release/latest（返回结构与 GitHub 兼容），
+  代理不可用时按 fallback_to_github 自动回退 GitHub 直连，旧版更新能力完整保留。
+- 代理把 assets[].browser_download_url 重写为本站 /api/gscd-release/download，
+  该端点自身即可作为可复用直链：代理内部负责解析 GitHub 302 签名直链并透传 Range，
+  因此本文件的 8 连接分段下载引擎、断点续传、sha256 校验均无需改动即可继续工作。
+- 环境变量 GSCD_UPDATE_BASE_URL 可临时覆盖基址，GSCD_UPDATE_DISABLE_PROXY=1 可临时关闭代理。
+
 安全约束：
 - 部署脚本只覆盖更新包内存在的顶层项，绝不整目录镜像（robocopy /MIR），
   避免误删安装目录内的 save_proj 用户数据（项目记录/Cookie 凭据）。
@@ -40,6 +52,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 from collections import deque
@@ -54,9 +67,18 @@ from . import version
 from .engine import engine
 
 # GitHub 仓库与最新 Release API（公开仓库匿名访问；GitHub 要求携带 User-Agent）
+# 保留为「直连兜底」：代理不可用且配置允许回退时仍走这条原有链路
 GITHUB_REPO = "AiVisualStoryNote/GameSaveCloudDisk"
 LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 _API_HEADERS = {"User-Agent": "GameSaveCloudDisk-Updater", "Accept": "application/vnd.github+json"}
+
+# v1.29.0 更新代理：全部来自 passion/app/update_config.json（经 config.py 读取），
+# 站点域名 / 接口路径不在代码中写死，便于后续维护
+PROXY_ENABLED = config.UPDATE_PROXY_ENABLED
+PROXY_LATEST_API = config.UPDATE_LATEST_API
+PROXY_DOWNLOAD_API = config.UPDATE_DOWNLOAD_API
+PROXY_TIMEOUT = config.UPDATE_TIMEOUT
+FALLBACK_TO_GITHUB = config.UPDATE_FALLBACK_TO_GITHUB
 # 下载二进制必须用 octet-stream；vnd.github+json 是 REST API 的 JSON 媒体类型
 _DL_HEADERS = {"User-Agent": "GameSaveCloudDisk-Updater", "Accept": "application/octet-stream"}
 
@@ -123,9 +145,54 @@ def _newer(a: str, b: str) -> bool:
         return False
 
 
-def check_latest() -> dict:
-    """查询 GitHub 最新 Release 并与本地版本比较（5 分钟缓存）。
+def _query_release() -> tuple[dict, str]:
+    """查询最新 Release 原始 JSON，返回 (payload, source)。
 
+    v1.29.0：优先请求 simple_saas 更新代理（www.winvpet.top），代理失败且
+    fallback_to_github=true 时自动回退 GitHub 直连，保证旧版更新能力不丢失。
+    代理返回结构与 GitHub releases/latest 兼容，故后续解析逻辑无需区分来源。
+    """
+    errors: list[str] = []
+    if PROXY_ENABLED:
+        try:
+            req = urllib.request.Request(PROXY_LATEST_API, headers=_API_HEADERS)
+            with urllib.request.urlopen(req, timeout=PROXY_TIMEOUT) as resp:
+                return json.loads(resp.read().decode("utf-8")), "proxy"
+        except Exception as e:
+            errors.append(f"代理 {e.__class__.__name__}")
+    if FALLBACK_TO_GITHUB or not PROXY_ENABLED:
+        try:
+            req = urllib.request.Request(LATEST_API, headers=_API_HEADERS)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8")), "github"
+        except Exception as e:
+            errors.append(f"GitHub {e.__class__.__name__}")
+    raise UpdateError("、".join(errors) if errors else "更新服务不可用")
+
+
+def _proxy_download_url(version_label: str, name: str) -> str:
+    """把 GitHub 原始下载地址重写为本站代理下载端点（tag 需带 v 前缀）。"""
+    tag = version_label if version_label.lower().startswith("v") else f"v{version_label}"
+    q = urllib.parse.urlencode({"tag": tag, "file": name})
+    return f"{PROXY_DOWNLOAD_API}?{q}"
+
+
+def _is_proxy_download_url(url: str) -> bool:
+    """判断下载地址是否指向已配置的代理端点（用于跳过无意义的 302 解析）。"""
+    if not PROXY_ENABLED or not url:
+        return False
+    try:
+        u = urllib.parse.urlparse(url)
+        base = urllib.parse.urlparse(PROXY_DOWNLOAD_API)
+        return u.scheme == base.scheme and u.netloc == base.netloc and u.path == base.path
+    except ValueError:
+        return False
+
+
+def check_latest() -> dict:
+    """查询最新 Release 并与本地版本比较（5 分钟缓存）。
+
+    v1.29.0：优先经 www.winvpet.top 更新代理查询，失败按配置回退 GitHub 直连。
     网络失败不抛错：返回 offline=True，前端静默处理不打扰用户。
     """
     current = version.current()["version"]
@@ -136,10 +203,8 @@ def check_latest() -> dict:
         data["has_update"] = _newer(data["latest_version"], current)
         return data
     try:
-        req = urllib.request.Request(LATEST_API, headers=_API_HEADERS)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
+        payload, source = _query_release()
+    except UpdateError as e:
         return {
             "has_update": False,
             "offline": True,
@@ -149,16 +214,21 @@ def check_latest() -> dict:
             "published_at": "",
             "asset": None,
             "can_auto_update": config.PACKAGED,
-            "message": f"无法连接 GitHub（{e.__class__.__name__}），请检查网络后重试",
+            "message": f"无法连接更新服务器（{e}），请检查网络后重试",
         }
     latest = str(payload.get("tag_name") or "").strip().lstrip("vV")
     asset = None
     for a in payload.get("assets") or []:
         if str(a.get("name") or "").lower().endswith(".zip"):
+            download_url = str(a.get("browser_download_url") or "")
+            # 直连兜底时若代理仍启用，把下载地址重写为代理端点：
+            # 即使版本查询被迫走 GitHub 直连，下载流量依旧经国内可访问的站点中转。
+            if source == "github" and PROXY_ENABLED and download_url.startswith("https://github.com/"):
+                download_url = _proxy_download_url(latest, str(a.get("name") or ""))
             asset = {
                 "name": a.get("name"),
                 "size": int(a.get("size") or 0),
-                "download_url": a.get("browser_download_url"),
+                "download_url": download_url,
                 "id": a.get("id"),                 # asset API / 直链备用
                 "digest": a.get("digest") or "",   # "sha256:..."，下载完整性校验
             }
@@ -172,6 +242,7 @@ def check_latest() -> dict:
         "published_at": payload.get("published_at") or "",
         "asset": asset,
         "can_auto_update": config.PACKAGED,
+        "update_source": source,                  # v1.29.0：proxy / github，便于排障（前端可忽略）
     }
     _cache.update(ts=now, data=result)
     return dict(result)
@@ -196,7 +267,7 @@ def start_download() -> dict:
     _require_packaged()
     info = check_latest()
     if info.get("offline"):
-        raise UpdateError(info.get("message") or "无法连接 GitHub，请检查网络")
+        raise UpdateError(info.get("message") or "无法连接更新服务器，请检查网络")
     if not info.get("has_update"):
         raise UpdateError(f"当前已是最新版本 v{info.get('current_version')}，无需更新")
     asset = info.get("asset")
@@ -210,7 +281,7 @@ def start_download() -> dict:
             "percent": 0,
             "downloaded": 0,
             "total": asset["size"],
-            "message": f"正在连接 GitHub 下载 v{info['latest_version']} 更新包…",
+            "message": f"正在连接{'更新服务器' if PROXY_ENABLED else 'GitHub'}下载 v{info['latest_version']} 更新包…",
             "error": "",
             "latest_version": info["latest_version"],
             "speed": 0,
@@ -238,10 +309,17 @@ def _make_session(pool: int) -> requests.Session:
 
 
 def _resolve_direct(asset: dict, session: requests.Session) -> str:
-    """解析一次 302 签名直链（有效期约 1 小时），供所有分段复用。"""
+    """解析一次 302 签名直链（有效期约 1 小时），供所有分段复用。
+
+    v1.29.0 例外：代理端点本身即为可复用直链，直接返回（Range 由代理透传）。
+    """
     browser = asset["download_url"]
     if MIRROR:
         return f"{MIRROR}/{browser}"
+    # v1.29.0：代理端点自身即为可复用直链（代理内部解析 302 签名直链并透传 Range），
+    # 无需再对代理地址做一次无意义的 302 解析请求，直接交给分段下载引擎使用。
+    if _is_proxy_download_url(browser):
+        return browser
     try:
         r = session.get(
             browser, headers=_DL_HEADERS, allow_redirects=False,

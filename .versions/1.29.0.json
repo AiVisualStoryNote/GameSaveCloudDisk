@@ -1,0 +1,47 @@
+{
+  "version": "1.29.0",
+  "date": "2026-12-06",
+  "title": "接入 winvpet.top 更新代理，国内可顺畅下载 GitHub Release 更新包",
+  "summary": "自动更新的版本检查与更新包下载改为默认经 https://www.winvpet.top/ 上部署的 simple_saas 代理接口中转，解决国内直连 api.github.com / github.com release 下载链路不通的问题。站点域名与接口路径不再硬编码，统一由新增配置文件 passion/app/update_config.json 配置、config.py 读取；版本检查优先请求代理 /api/gscd-release/latest（返回结构与 GitHub releases/latest 兼容），代理下发的 browser_download_url 已重写为代理下载端点，直连回退时客户端也会把原始 GitHub 地址重写为同一端点，保证下载流量始终走中转。代理端点自身作为可复用直链（跳过无意义的 302 解析），代理内部透传 Range，使 v1.24.0 的 8 连接 × 4MB 分段下载、Content-Range 偏移校验、断点账本与 sha256 完整性校验全部原样工作；代理不改变 ZIP 字节，完整性校验依旧有效。代理不可用且 fallback_to_github=true 时自动回退 GitHub 直连，两条链路都不通才返回 offline=true（前端静默跳过），旧版更新能力完整保留。配套在 simple_saas 仓库新增 /api/gscd-release/latest 与 /api/gscd-release/download 两个纯新增代理接口及说明文档（见该仓库 Docs/GameSaveCloudDisk_Release代理接口说明_v1.0.0.md）。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "新增 passion/app/update_config.json 配置文件：enabled / base_url(https://www.winvpet.top) / latest_path / download_path / timeout_seconds / fallback_to_github；config.py 的 _load_update_config() 读取并暴露 UPDATE_* 常量，支持 GSCD_UPDATE_BASE_URL 覆盖基址与 GSCD_UPDATE_DISABLE_PROXY=1 临时关闭，读取失败回退内置默认值保证服务可启动"
+    },
+    {
+      "type": "feature",
+      "desc": "core/update.py 版本检查改为 _query_release() 双链路：优先请求更新代理 /api/gscd-release/latest（返回结构与 GitHub 兼容，原解析逻辑零改动），失败按配置自动回退 api.github.com/releases/latest；响应新增 update_source(proxy/github) 便于排障，offline 语义与前端行为保持不变"
+    },
+    {
+      "type": "feature",
+      "desc": "core/update.py 下载地址统一走代理：代理下发的 browser_download_url 直接使用；版本检查走 GitHub 直连回退时由 _proxy_download_url() 把原始 https://github.com/... 重写为 /api/gscd-release/download?tag=...&file=...；_is_proxy_download_url() 识别代理端点后 _resolve_direct() 直接返回该地址，跳过 302 解析，代理内部透传 Range 使 8 连接分段下载、断点续传与 digest 校验照常工作"
+    },
+    {
+      "type": "docs",
+      "desc": "docs/04-API接口说明文档.md 新增 §7.6（配置文件字段表、代理接口清单、链路变化、回退策略、环境变量、维护约定），§7 标题/索引/7.1/7.2 同步更新；docs/使用说明.md 第 11 章新增「国内更新代理（v1.29.0）」小节并同步目录与两种更新方式文案"
+    },
+    {
+      "type": "docs",
+      "desc": "README.md 顶部版本徽章与「当前版本」行同步至 v1.29.0（发布日期 2026-12-06），功能特性新增「国内更新代理（v1.29.0）」条目；simple_saas 仓库同步新增 Docs/GameSaveCloudDisk_Release代理接口说明_v1.0.0.md 与 README 代理接口章节"
+    },
+    {
+      "type": "chore",
+      "desc": "passion/web/index.html 静态资源版本参数更新为 app.js?v=1.29.0；api/update.py 接口注释同步为代理链路说明；配置文件随 pack_release.py 的 COPY_TOP(passion) 自动带入发布包"
+    },
+    {
+      "type": "chore",
+      "desc": "以项目便携 Python 完成 py_compile 语法检查与更新代理链路自测：配置读取、代理优先查询、代理不可用时回退 GitHub 直连、两种来源下 download_url 均指向代理端点、代理地址识别，全部通过"
+    }
+  ],
+  "files": [
+    "passion/app/update_config.json",
+    "passion/app/config.py",
+    "passion/app/core/update.py",
+    "passion/app/api/update.py",
+    "passion/web/index.html",
+    ".versions/1.29.0.json",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md"
+  ]
+}
