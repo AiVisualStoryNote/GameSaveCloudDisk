@@ -37,9 +37,20 @@ def main() -> int:
         _alert("未找到 python 运行时（python\\python.exe）。\n\n压缩包可能不完整，请重新下载并解压。")
         return 1
 
-    # 新控制台运行启动脚本：服务横幅、日志与"关闭窗口即停止服务"的提示都在此窗口
+    # 新控制台运行启动脚本：服务横幅、日志与"关闭窗口即停止服务"的提示都在此窗口。
+    # 显式使用 ComSpec 全路径并正确引号包裹 bat 路径：旧写法 Popen(["cmd", "/c", bat])
+    # 依赖 PATH 解析命令解释器，且安装路径含空格/中文时可能被 cmd 拆词误解析。
+    # /d 跳过 AutoRun，/s 配合外层双引号确保整个路径作为一条命令传入。
+    comspec = os.environ.get("ComSpec") or os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe"
+    )
+    if not os.path.exists(comspec):
+        comspec = "cmd.exe"
     subprocess_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-    subprocess.Popen(["cmd", "/c", bat], cwd=base, creationflags=subprocess_flags)
+    # 整串命令行 + 双层引号：cmd /c 后即使路径含空格/中文也会被当作一条命令，
+    # 避免 list2cmdline 对引号二次转义导致 cmd 拆词失败。
+    cmdline = '"{}" /d /c ""{}""'.format(comspec, bat)
+    subprocess.Popen(cmdline, cwd=base, creationflags=subprocess_flags)
     return 0
 
 

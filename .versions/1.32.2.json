@@ -1,0 +1,31 @@
+{
+  "version": "1.32.2",
+  "date": "2026-12-06",
+  "title": "修复启动脚本编码导致 EXE 启动异常 / 恢复终端与服务页面",
+  "summary": "修复 v1.32.1 引入的启动故障：用户双击「启动游戏存档云备份.exe」后，Windows 弹出「选择应用程序」对话框；选完应用虽出现终端，服务却没启动、管理页面也打不开。EXE 二进制本身经核验完全正常（D 盘源工程 / E 盘用户环境 / v1.32.1 发布包内均为 8264520 字节、MZ 头，且 .exe 与 .bat 的 Windows 文件关联均正常），根因在「一键启动.bat」的文件格式：该脚本在仓库中长期是 UTF-8 无 BOM + 裸 LF 换行（实测 CRLF=0、裸 LF=73），cmd.exe 在 CP936 代码页下按 GBK 解码 UTF-8 中文时字节会错位，可能「吞掉」紧随其后的 ASCII 引号与括号。v1.32.1 新增的多行 `if errorlevel 1 (...)` 块里既有中文又有 `^(...^)` 转义括号，正好触发解析崩溃——PowerShell 原生执行复现出 `'j銆?\"\"' 不是内部或外部命令`，并出现 `open_page.py` 被 Node.js/Electron 当作脚本执行的 `SyntaxError: Invalid or unexpected token`（Node.js v24.22.1）。也就是说命令被拆坏后，某一行变成裸的 `passion\\open_page.py` 路径，Windows 转而用 `.py` 文件关联去打开它，于是弹「选择应用程序」、选完出现终端、服务却始终没起。本版把启动脚本改为 Windows cmd 原生格式：GBK(cp936) 编码 + CRLF 换行、删除会破坏后续 GBK 中文解析的 `chcp 65001`、用 `goto` 标签替代易出错的多行括号块、所有 `.py` 调用一律显式前置 `\"%PY%\"`（不再依赖任何文件关联），并把容易踩坑的转义括号文案改成无括号措辞。同时加固 launcher/launcher.py：改用 ComSpec 全路径 + 整串双层引号命令行，避免安装路径含空格/中文时 cmd 拆词（EXE 二进制保持已验证的 8264520 字节不变，不重新打包以规避未验证新二进制的风险）。验证：GBK+CRLF 自检副本在 PowerShell 原生执行下中文显示正常、无乱码、无「不是内部或外部命令」、无 Node 报错，完整走到服务启动点；E 盘 `runtime_guard.py` 返回 OK、`open_page.py --probe` 返回 3（端口空闲）；**端到端直接启动用户报错环境的 EXE，服务成功拉起并返回 HTTP 200**（EXE_END_TO_END = PASS）。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "一键启动.bat 重写为 GBK(cp936) 编码 + CRLF 换行（67 个 CRLF、0 个裸 LF、无 BOM），删除 chcp 65001，用 goto 标签替代多行 if (...) 括号块，所有 .py 调用显式前置 \"%PY%\" 并去掉含转义括号的中文提示——彻底消除 cmd 按 GBK 解码 UTF-8 中文造成的字节错位与命令拆词，恢复「EXE → 终端 → 服务 → 自动打开页面」链路"
+    },
+    {
+      "type": "fix",
+      "desc": "launcher/launcher.py 加固：改用 ComSpec 全路径 + 整串双层引号命令行（cmd /d /c \"\"<bat>\"\"），避免依赖 PATH 解析命令解释器及安装路径含空格/中文时被 cmd 拆词；EXE 二进制保持不变（已验证可用，不重新打包以规避新二进制风险）"
+    },
+    {
+      "type": "docs",
+      "desc": "README.md 顶部版本徽章与「当前版本」行同步 v1.32.2 并新增修复说明；docs/使用说明.md 常见问题表新增「双击 EXE 弹选择应用 / 终端乱码 / 页面打不开」条目，自动更新章节补充启动脚本格式说明"
+    },
+    {
+      "type": "chore",
+      "desc": "版本与验证：.versions/1.32.2.json；EXE 三处完整性核验（8264520 字节 / MZ 头）、Windows .exe 与 .bat 关联核验、PowerShell 原生执行自检副本 PASS、guard OK、probe=3、端到端启动 EXE 后 /api/app/identify HTTP 200、py_compile 通过；发布包内 bat 确认为 GBK+CRLF"
+    }
+  ],
+  "files": [
+    "一键启动.bat",
+    "launcher/launcher.py",
+    ".versions/1.32.2.json",
+    "README.md",
+    "docs/使用说明.md"
+  ]
+}
