@@ -18,9 +18,21 @@ def http_err(e: Exception):
 
 @router.post("/export")
 def export(body: dict):
-    """导出全部项目数据（ZIP）到指定目录。body: {dir: 目标目录绝对路径}"""
+    """启动后台导出任务。body: {dir: 目标目录绝对路径, mode: data|full}"""
     try:
-        return data_transfer.export_zip(body.get("dir", ""))
+        job_id = data_transfer.start_export(
+            str(body.get("dir") or ""), str(body.get("mode") or data_transfer.MODE_FULL)
+        )
+        return {"job_id": job_id}
+    except Exception as e:
+        http_err(e)
+
+
+@router.get("/export/status")
+def export_status(job_id: str):
+    """导出任务进度与日志（前端轮询，完成后返回文件路径与统计）。"""
+    try:
+        return data_transfer.export_status(job_id)
     except Exception as e:
         http_err(e)
 

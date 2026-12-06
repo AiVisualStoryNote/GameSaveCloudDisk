@@ -657,6 +657,65 @@
       </template>
     </el-dialog>
 
+    <!-- ============ 导出模式选择（v1.30.0） ============ -->
+    <el-dialog v-model="dlgExportMode.visible" title="选择导出模式" width="640px" align-center>
+      <div class="export-mode-list">
+        <div class="export-mode-card" :class="{ active: dlgExportMode.mode === 'data' }" @click="dlgExportMode.mode = 'data'">
+          <div class="emc-head">
+            <span class="emc-radio"></span>
+            <span class="emc-title">仅数据导出</span>
+            <el-tag size="small" type="success" effect="plain">文件小 · 速度快</el-tag>
+          </div>
+          <div class="emc-desc">
+            排除备份历史与所有实际文件，只导出全部项目目录，以及各项目的本地目录、网盘目录、网盘 Cookie、下载地址记录、下载平台凭证、标签与文件状态。
+            导出的文件后缀为 <b>__仅数据</b>。适合换机迁移配置、备份设置与凭证。
+          </div>
+        </div>
+        <div class="export-mode-card" :class="{ active: dlgExportMode.mode === 'full' }" @click="dlgExportMode.mode = 'full'">
+          <div class="emc-head">
+            <span class="emc-radio"></span>
+            <span class="emc-title">完整导出</span>
+            <el-tag size="small" type="warning" effect="plain">全量备份 · 体积大</el-tag>
+          </div>
+          <div class="emc-desc">
+            导出所有数据与相关文件，包括备份历史快照、封面缓存及项目目录下的其它文件。
+            导出的文件后缀为 <b>__完整版</b>。适合整机数据归档迁移。
+          </div>
+        </div>
+      </div>
+      <div class="export-mode-note">导出包含明文 Cookie 与平台凭证，请妥善保管导出文件，避免泄露。两种模式均可用本程序的「导入」功能直接恢复。</div>
+      <template #footer>
+        <el-button @click="dlgExportMode.visible = false">取消</el-button>
+        <el-button type="primary" @click="exportModeConfirm">下一步：选择保存目录</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 导出进度 / 日志（v1.30.0） ============ -->
+    <el-dialog v-model="dlgExportProgress.visible" :title="dlgExportProgress.status === 'running' ? '正在导出…' : (dlgExportProgress.status === 'success' ? '导出完成' : '导出失败')"
+               width="660px" align-center :close-on-click-modal="false" :show-close="false">
+      <div class="export-progress-wrap">
+        <el-progress :percentage="dlgExportProgress.progress" :stroke-width="14" :status="dlgExportProgress.status === 'failed' ? 'exception' : (dlgExportProgress.status === 'success' ? 'success' : '')" />
+        <div class="export-progress-meta">
+          <span>{{ dlgExportProgress.status === 'running' ? '打包中，请勿关闭程序…' : (dlgExportProgress.status === 'success' ? '已生成导出包' : '导出未完成') }}</span>
+          <b>{{ dlgExportProgress.progress }}%</b>
+        </div>
+        <div class="export-log-box" ref="exportLogBox">
+          <div v-for="(line, i) in dlgExportProgress.logs" :key="i" class="export-log-line">{{ line }}</div>
+          <div v-if="!dlgExportProgress.logs.length" class="export-log-empty">正在准备导出任务…</div>
+        </div>
+        <div v-if="dlgExportProgress.error" class="export-error">{{ dlgExportProgress.error }}</div>
+        <div v-if="dlgExportProgress.file" class="export-result-file">
+          <span>文件：</span><b>{{ dlgExportProgress.file_name }}</b>
+          <span class="export-result-path">{{ dlgExportProgress.file }}</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button v-if="dlgExportProgress.file" @click="exportOpenDir">打开所在目录</el-button>
+        <div class="flex-sp"></div>
+        <el-button type="primary" :disabled="dlgExportProgress.status === 'running'" @click="exportClose">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <!-- ============ 网盘目录浏览器对话框 ============ -->
     <el-dialog v-model="dlgCloud.visible" :title="'浏览 ' + (dlgCloud.cloud ? cloudNames[dlgCloud.cloud] : '') + ' · 选择备份目标文件夹'" width="820px" top="6vh">
       <div class="dlg-toolbar">
@@ -1400,15 +1459,17 @@
           </div>
         </div>
 
-        <!-- 来源 + 目录：双下拉，来源使用与目录不同的强调样式 -->
+        <!-- 来源 + 目录：目录改为多级目录选择框，支持任意层级子目录 -->
         <div class="player-source-bar">
           <div class="psb-field psb-dir">
             <label class="psb-label"><el-icon><Folder /></el-icon>目录</label>
-            <select class="psb-select psb-select-dir" :value="dlgPlayer.sourceDir"
-                    :disabled="dlgPlayer.dirLoading || !dlgPlayer.sourceDirs.length"
-                    @change="playerSwitchDir($event)">
-              <option v-for="d in dlgPlayer.sourceDirs" :key="d.id" :value="d.id">{{ d.label }}</option>
-            </select>
+            <button type="button" class="psb-dir-picker"
+                    :title="playerSourceDesc()"
+                    :disabled="dlgPlayer.dirLoading"
+                    @click="playerOpenDirPicker">
+              <span class="psb-dir-text">{{ dlgPlayer.sourceDirLabel || (dlgPlayer.sourceDir ? dlgPlayer.sourceDir.split('/').pop() : '根目录（同步目录）') }}</span>
+              <el-icon><ArrowDown /></el-icon>
+            </button>
           </div>
           <div class="psb-field psb-source">
             <label class="psb-label"><el-icon><Cloudy /></el-icon>来源</label>
@@ -1499,6 +1560,52 @@
           </div>
         </div>
       </div>
+
+      <!-- 多级目录选择框：本地 / 百度 / 夸克 / 迅雷共用，自绘遮罩确保层级高于播放器 -->
+      <div class="pdp-mask" v-if="dlgDirPicker.visible" @click.self="dlgDirPicker.visible = false">
+        <div class="pdp-modal">
+          <div class="pdp-head">
+            <span class="pdp-title"><el-icon><FolderOpened /></el-icon>&nbsp;选择播放目录 · {{ dlgDirPicker.source === 'local' ? '本地同步目录' : cloudNames[dlgDirPicker.source] }}</span>
+            <button type="button" class="pdp-close" @click="dlgDirPicker.visible = false">✕</button>
+          </div>
+          <div class="pdp-crumb">
+            <button type="button" class="pdp-crumb-item" :class="{ active: !dlgDirPicker.selected }" @click="playerDirPick(null)">根目录</button>
+            <template v-for="(t, i) in dlgDirPicker.selectedTrail" :key="t.id + '_' + i">
+              <span class="pdp-sep">/</span>
+              <button type="button" class="pdp-crumb-item" :class="{ active: i === dlgDirPicker.selectedTrail.length - 1 }" @click="playerDirPickTrail(i)">{{ t.label }}</button>
+            </template>
+          </div>
+          <div class="pdp-selected">选中的目录：<b>{{ dlgDirPicker.selectedLabel }}</b><span class="pdp-selected-hint">（单击选中 · 双击展开子目录 · 选中后加载该目录视频）</span></div>
+          <div class="pdp-tree" v-loading="dlgDirPicker.loading" element-loading-text="正在读取目录…">
+            <div v-if="dlgDirPicker.error" class="pdp-error">
+              <el-icon><WarningFilled /></el-icon>&nbsp;{{ dlgDirPicker.error }}
+              <button type="button" class="pdp-retry" @click="playerDirRefresh">重试</button>
+            </div>
+            <template v-else>
+              <div class="pdp-node pdp-root" :class="{ selected: !dlgDirPicker.selected }" @click="playerDirPick(null)">
+                <span class="pdp-toggle-sp"></span><el-icon><FolderOpened /></el-icon>
+                <span class="pdp-node-label">根目录（{{ dlgDirPicker.source === 'local' ? '同步目录' : '备份目标目录' }}）</span>
+              </div>
+              <div v-for="n in playerDirVisible()" :key="n.id" class="pdp-node"
+                   :class="{ selected: dlgDirPicker.selected === n.id }"
+                   :style="{ paddingLeft: (10 + n.depth * 18) + 'px' }">
+                <button v-if="n.has_children" type="button" class="pdp-toggle" @click.stop="playerDirToggle(n)">{{ n.expanded ? '−' : '+' }}</button>
+                <span v-else class="pdp-toggle-sp"></span>
+                <el-icon><Folder /></el-icon>
+                <span class="pdp-node-label" @click="playerDirPick(n)" @dblclick.stop="playerDirToggle(n)">{{ n.label }}</span>
+                <span class="pdp-node-hint">{{ n.loaded ? n.children.length + ' 个子目录' : '可展开' }}</span>
+              </div>
+              <div v-if="!playerDirVisible().length" class="pdp-empty">该目录下没有子目录，可直接选择当前目录</div>
+            </template>
+          </div>
+          <div class="pdp-foot">
+            <button type="button" class="pdp-btn" @click="playerDirRefresh"><el-icon><Refresh /></el-icon>&nbsp;刷新目录</button>
+            <div class="flex-sp"></div>
+            <button type="button" class="pdp-btn" @click="dlgDirPicker.visible = false">取消</button>
+            <button type="button" class="pdp-btn primary" @click="playerDirConfirm">选择此目录并加载视频</button>
+          </div>
+        </div>
+      </div>
     </div>
   </el-container>
   </script>
@@ -1507,6 +1614,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.29.0"></script>
+  <script src="/app.js?v=1.30.0"></script>
 </body>
 </html>

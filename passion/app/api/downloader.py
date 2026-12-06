@@ -441,6 +441,13 @@ def player_directories_api(name: str, cloud: str, source: str = "local", refresh
     return cloud_media.player_directories(name, cloud, source, bool(refresh))
 
 
+@router.get("/player/dir/children")
+def player_dir_children_api(name: str, cloud: str, source: str = "local", dir: str = "", refresh: int = 0):
+    """播放器目录选择框：懒加载指定目录的直接子目录（本地多级路径 / 云盘目录 trail）。"""
+    _require(name, cloud)
+    return cloud_media.player_dir_children(name, cloud, source, dir, bool(refresh))
+
+
 @router.get("/player/videos")
 def player_videos_api(name: str, cloud: str, source: str = "local", dir: str = "", refresh: int = 0):
     """播放器播放列表：只返回当前来源、当前目录下的常见视频文件。"""

@@ -2,15 +2,23 @@
 
 接口流程参考：BaiduPCS-Go（2026-08）与 bdpan（2026-02），app_id=250528（本机客户端实测）。
 
-v1.20.0 极速传输（本轮优化重点）：
+v1.30.0 大文件稳定高速上传（本轮优化重点）：
 上传：
   - precreate 返回的 block_list 是「服务端真正需要上传的分片序号」→ 只传缺失分片
     （分片秒传 / 断点续传），覆盖式备份中未变化的存档分片不再重复上传；
+  - precreate 附带整文件 MD5 / 前 256KB MD5 / CRC32，给服务端秒传判定机会；
+  - 自适应分片与并发：<=64MB 用 8MB 分片 / 8 并发（58MB 实测 24.5s，优于 4MB 25.8s、
+    16MB 31.6s）；更大文件自动降为 4MB 分片 / 4 并发，控制在途字节 <=16MB——
+    150MB 实测 8MB×8 并发会因代理写超时失败，4MB×4 并发 53.5s 稳定成功；
+    超大文件再按分片数上限放大分片并相应降低并发，内存占用恒定；
   - 上传链路（precreate / create / locateupload）使用独立 0.05s 短节流，
     不与普通 API 的 1s 风控节流互相拖慢；
-  - 分片并发 8、按分片轮转 locateupload 下发的 CDN 上传域名、传输专用长连接会话；
-  - <=32MB 文件一次读入内存，分片 MD5 与分片上传共用同一份数据，消除二次读盘；
-  - 每片校验服务端回传 MD5，create 失败时自动重新 precreate 全量重传兜底，绝不产生坏文件。
+  - 分片并发 8、按分片 + 重试轮转 locateupload 下发的 CDN / bak / quic 域名；
+    locateupload expire=60，域名缓存 45s 自动刷新；
+  - 单片失败指数退避 6 次重试（旧实现仅 3 次、0.3s 固定间隔），任何瞬时
+    write timeout 只重传该片，不重传整个文件；
+  - 每片校验服务端回传 MD5，create 回包校验文件大小；失败时自动重新
+    precreate 全量重传兜底，绝不产生坏文件。
 下载：
   - 去掉下载前 1s 节流；PCS 直连 Range 探测 → 分段并发 + 段内断点续取 +
     换 UA 重试 + 大小校验；filemetas dlink 作为备用通道。
@@ -21,9 +29,12 @@ v1.20.0 极速传输（本轮优化重点）：
 """
 import hashlib
 import json
+import math
+import random
 import re
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
@@ -45,12 +56,23 @@ APP_ID = "250528"
 PAN = "https://pan.baidu.com"
 PCS = "https://d.pcs.baidu.com"
 
-SLICE_SIZE = 4 * 1024 * 1024  # 普通账号分片硬限制 4MB
-INLINE_LIMIT = 32 * 1024 * 1024  # 小文件一次读入内存，避免二次读盘
+# 分片策略（v1.30.0 实测重做）：
+#   - 官方「普通账号最低分片」为 4MB，实测本机 8/16/32MB 分片均被 precreate/superfile2/create
+#     完整接受并返回正确 MD5；<=64MB 默认 8MB（58MB 实测最快），>64MB 降为 4MB×4 并发，
+#     控制在途字节 <=16MB——150MB 在 8MB×8 并发下会写超时，4MB×4 并发稳定成功；
+#   - 分片数上限 900（BaiduPCS-Go 的 999 上限留余量），超大文件自动放大分片，最高 32MB，
+#     单文件可覆盖网盘侧上限（普通 4GB / SVIP 20GB）而不会撞到分片数限制；
+#   - 切片失败时按分片重试，不重传整个文件，配合 CDN 域名轮换消除瞬时写超时。
+MIN_SLICE_SIZE = 4 * 1024 * 1024
+SLICE_SIZE = 8 * 1024 * 1024   # 实测 58MB：8MB/24.5s < 4MB/25.8s < 16MB/31.6s
+MAX_SLICE_SIZE = 32 * 1024 * 1024
+MAX_BLOCKS = 900
+INLINE_LIMIT = 8 * 1024 * 1024  # 仅小文件一次读入内存，大文件按分片流式读取
 MIN_INTERVAL = 1.0  # 普通 API 最小间隔（秒），风控节流
 UPLOAD_INTERVAL = 0.05  # 上传链路独立短节流：客户端同款高频调用，不与风控节流共用
-UPLOAD_WORKERS = 8  # 单文件分片并发（百度上传不限速，并发直接换吞吐）
-UPLOAD_RETRIES = 3
+UPLOAD_WORKERS = 8  # 单文件分片并发（实测 8 为吞吐拐点，再高只增加抖动）
+UPLOAD_RETRIES = 6  # 单片失败重试：指数退避 + 轮换 CDN，消除偶发 write timeout
+UPLOAD_SERVER_TTL = 45.0  # locateupload 返回 expire=60，缓存须短于该值
 DOWNLOAD_WORKERS = 8  # 分段并发（账号级聚合限速下有限收益，8 为实测拐点）
 DOWNLOAD_SEG_MIN = 1 * 1024 * 1024
 DOWNLOAD_SEG_MAX = 8 * 1024 * 1024
@@ -72,9 +94,10 @@ class BaiduProvider(CloudProvider):
     cloud = "baidu"
     cloud_name = "百度网盘"
     capabilities = {"search": "client", "download": True, "capacity": True}
-    # 引擎层文件级并发：仅百度启用（其普通 API 已加锁串行、传输用独立会话）。
-    # 夸克/迅雷沿用各自已验证的串行链路，默认 1 不做改动。
-    parallel_upload_files = 4
+    # 引擎层文件级并发：v1.30.0 实测改为 1 —— 单文件内部已有 4~8 分片并发，
+    # 多文件再并发会把在途字节堆到 100MB+，既触发代理写超时又因争抢带宽变慢
+    # （99MB 两文件并发 124s，拆开串行约 40s）。小文件走单分片，串行开销可忽略。
+    parallel_upload_files = 1
     parallel_download_files = 3
 
     def __init__(self, record: dict, on_cookie_refresh: Optional[Callable] = None):
@@ -98,6 +121,7 @@ class BaiduProvider(CloudProvider):
         self._dl_s = self._transfer_session(DOWNLOAD_WORKERS + 2)
         # locateupload 下发的 CDN 上传域名缓存（坏节点会在失败时清空重取）
         self._upload_servers: list[str] = []
+        self._servers_ts = 0.0
         self._servers_lock = threading.Lock()
 
     def _transfer_session(self, pool: int) -> requests.Session:
@@ -273,23 +297,56 @@ class BaiduProvider(CloudProvider):
 
     # ---------- 上传：分片秒传 + 高并发 ----------
     @staticmethod
-    def _prepare_blocks(local_path: Path, size: int) -> tuple[list[str], Optional[bytes]]:
-        """产出全部分片 MD5；小文件一次读入内存并随函数返回，供上传直接切片。"""
-        if 0 < size <= INLINE_LIMIT:
-            payload = local_path.read_bytes()
-            blocks = [
-                hashlib.md5(payload[i : i + SLICE_SIZE]).hexdigest()
-                for i in range(0, len(payload), SLICE_SIZE)
-            ]
-            return (blocks or [""]), payload
-        blocks = []
+    def _slice_size_for(size: int) -> int:
+        """按文件大小选分片：<=64MB 用 8MB；更大文件用 4MB 低并发（实测稳定）。
+
+        超大文件按 MAX_BLOCKS 放大分片，始终保持分片数在服务端可接受范围内。
+        """
+        if size <= 64 * 1024 * 1024:
+            return SLICE_SIZE
+        target = math.ceil(size / MAX_BLOCKS)
+        if target <= MIN_SLICE_SIZE:
+            return MIN_SLICE_SIZE
+        return min(MAX_SLICE_SIZE, math.ceil(target / MIN_SLICE_SIZE) * MIN_SLICE_SIZE)
+
+    @staticmethod
+    def _workers_for(size: int, slice_size: int) -> int:
+        """控制在途字节数：小文件 8 并发；大文件最多 32MB 在途，避免代理写超时。"""
+        if size <= 64 * 1024 * 1024:
+            return UPLOAD_WORKERS
+        return max(1, min(4, (32 * 1024 * 1024) // slice_size))
+
+    @staticmethod
+    def _prepare_blocks(local_path: Path, size: int, slice_size: int):
+        """一次读盘产出：全部分片 MD5 + 整文件 MD5/CRC32 + 前 256KB MD5（秒传校验）。
+
+        返回 ``(blocks, payload, content_md5, slice_md5, crc32)``；
+        payload 仅小文件（<=INLINE_LIMIT）驻留内存，大文件按 offset 回读，避免占用数 GB 内存。
+        """
+        inline = 0 < size <= INLINE_LIMIT
+        payload = local_path.read_bytes() if inline else None
+        head_md5 = hashlib.md5()
+        content_md5 = hashlib.md5()
+        crc = 0
+        blocks: list[str] = []
         with open(local_path, "rb") as f:
+            head = f.read(256 * 1024)
+            head_md5.update(head)
+            f.seek(0)
             while True:
-                chunk = f.read(SLICE_SIZE)
+                chunk = f.read(slice_size)
                 if not chunk:
                     break
                 blocks.append(hashlib.md5(chunk).hexdigest())
-        return (blocks or [""]), None  # 0 字节文件沿用既有约定
+                content_md5.update(chunk)
+                crc = zlib.crc32(chunk, crc)
+        return (
+            blocks or [""],
+            payload,
+            content_md5.hexdigest(),
+            head_md5.hexdigest(),
+            str(crc),
+        )
 
     @staticmethod
     def _missing_seqs(raw, total: int) -> list[int]:
@@ -315,10 +372,14 @@ class BaiduProvider(CloudProvider):
         seqs = sorted({s for s in seqs if 0 <= s < total})
         return seqs
 
-    def _locate_servers(self, remote_path: str, uploadid: str) -> list[str]:
-        """取上传 CDN 域名（缓存复用，坏节点由调用方清空后重取）。"""
+    def _locate_servers(self, remote_path: str, uploadid: str, force: bool = False) -> list[str]:
+        """取上传 CDN 域名（返回 expire=60，短 TTL 缓存；坏节点可由调用方强制刷新）。
+
+        除 server 外合并 bak_server / quic_server / host，并始终保留 d.pcs / pcs 两个
+        兜底域名。多个域名按分片 + 重试次数轮转，单节点抖动不会影响整次上传。
+        """
         with self._servers_lock:
-            if self._upload_servers:
+            if not force and self._upload_servers and time.time() - self._servers_ts < UPLOAD_SERVER_TTL:
                 return list(self._upload_servers)
         servers: list[str] = []
         try:
@@ -334,7 +395,13 @@ class BaiduProvider(CloudProvider):
                 timeout=(10, 30),
             )
             j = r.json()
-            raw = j.get("server") or j.get("servers") or []
+            raw: list = []
+            for key in ("server", "servers", "bak_server", "quic_server", "host"):
+                v = j.get(key)
+                if isinstance(v, list):
+                    raw.extend(v)
+                elif isinstance(v, str) and v:
+                    raw.append(v)
             for item in raw:
                 if isinstance(item, str):
                     host = item
@@ -351,10 +418,12 @@ class BaiduProvider(CloudProvider):
                     servers.append(host)
         except Exception:
             pass
-        if not servers:
-            servers = ["d.pcs.baidu.com"]
+        for fallback in ("d.pcs.baidu.com", "pcs.baidu.com"):
+            if fallback not in servers:
+                servers.append(fallback)
         with self._servers_lock:
             self._upload_servers = list(servers)
+            self._servers_ts = time.time()
         return servers
 
     def _upload_slices(
@@ -366,23 +435,31 @@ class BaiduProvider(CloudProvider):
         seqs: list[int],
         servers: list[str],
         size: int,
+        slice_size: int,
+        workers: int,
         payload: Optional[bytes],
         progress: Optional[Callable[[int, int], None]],
         done_base: int,
     ) -> None:
-        """并发上传指定分片；按分片轮转 CDN 域名，逐片校验服务端回传 MD5。"""
+        """并发上传指定分片；单片失败指数退避 + 轮换 CDN 重试，逐片校验服务端 MD5。
+
+        任何单片只在成功后计入进度；重试不会重复计数，失败也不会把已传分片重传一遍。
+        """
         if not seqs:
             return
         lock = threading.Lock()
         done = [done_base]
 
-        def upload_slice(seq: int) -> None:
+        def read_slice(seq: int) -> bytes:
+            start = seq * slice_size
             if payload is not None:
-                data = payload[seq * SLICE_SIZE : (seq + 1) * SLICE_SIZE]
-            else:
-                with open(local_path, "rb") as f:
-                    f.seek(seq * SLICE_SIZE)
-                    data = f.read(SLICE_SIZE)
+                return payload[start : start + slice_size]
+            with open(local_path, "rb") as f:
+                f.seek(start)
+                return f.read(slice_size)
+
+        def upload_slice(seq: int) -> None:
+            data = read_slice(seq)
             last_err: Exception | None = None
             for attempt in range(UPLOAD_RETRIES):
                 try:
@@ -391,34 +468,46 @@ class BaiduProvider(CloudProvider):
                     params = {
                         "method": "upload",
                         "app_id": APP_ID,
+                        "type": "tmpfile",
                         "channel": "chunlei",
                         "web": 1,
                         "clienttype": 0,
+                        "vip": 1,
                         "path": remote_path,
                         "uploadid": uploadid,
                         "uploadsign": 0,
                         "partseq": seq,
+                        "partoffset": seq * slice_size,
                     }
                     r = self._up_s.post(
-                        url, params=params, files={"file": ("blob", data)}, timeout=(10, 180)
+                        url, params=params, files={"file": ("blob", data)}, timeout=(15, 180)
                     )
+                    if r.status_code != 200:
+                        raise RuntimeError(f"HTTP {r.status_code}")
                     j = r.json()
+                    errno = j.get("errno") or j.get("error_code") or 0
+                    if errno not in (0, None):
+                        raise RuntimeError(f"errno={errno} {j.get('err_msg') or j.get('error_msg') or ''}")
                     md5 = (j.get("md5") or "").lower()
                     if md5 and md5 != blocks[seq].lower():
                         raise RuntimeError(f"分片 {seq} 服务端 MD5 与本地不一致")
-                    if not md5 and j.get("errno") not in (0, None):
-                        raise RuntimeError(f"分片 {seq} 上传失败 errno={j.get('errno')}")
                     with lock:
                         done[0] += len(data)
                         if progress:
                             progress(min(done[0], size), size)
                     return
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - 网络抖动必须换域名重试
                     last_err = e
-                    time.sleep(0.3 * (attempt + 1))
-            raise ProviderError(f"分片 {seq} 上传失败：{last_err}", "API_ERROR")
+                    if attempt < UPLOAD_RETRIES - 1:
+                        time.sleep(min(10.0, 0.8 * (2 ** attempt)) + random.uniform(0, 0.4))
+            with self._servers_lock:
+                self._upload_servers = []  # 连续失败：下次重新 locateupload 换一批节点
+            raise ProviderError(
+                f"分片 {seq}/{len(blocks)} 上传失败（已重试 {UPLOAD_RETRIES} 次）：{last_err}",
+                "API_ERROR",
+            )
 
-        with ThreadPoolExecutor(max_workers=min(UPLOAD_WORKERS, len(seqs))) as pool:
+        with ThreadPoolExecutor(max_workers=min(workers, len(seqs))) as pool:
             list(pool.map(upload_slice, seqs))
 
     def upload_file(
@@ -431,13 +520,16 @@ class BaiduProvider(CloudProvider):
         token = self.bdstoken()
         target = self._norm_dir(target_handle)
         remote_path = (target.rstrip("/") + "/" + remote_name) if target != "/" else "/" + remote_name
-        size = local_path.stat().st_size
-        local_mtime = int(local_path.stat().st_mtime)
+        st = local_path.stat()
+        size, local_mtime = st.st_size, int(st.st_mtime)
+        slice_size = self._slice_size_for(size)
+        workers = self._workers_for(size, slice_size)
 
-        blocks, payload = self._prepare_blocks(local_path, size)
+        blocks, payload, content_md5, slice_md5, crc32 = self._prepare_blocks(local_path, size, slice_size)
         total_blocks = len(blocks)
 
-        # 1. precreate（预创建 + 整文件秒传校验），rtype=3 覆盖同名；上传链路短节流
+        # 1. precreate：附带整文件/前 256KB MD5 与 CRC32，给服务端秒传判定机会；
+        #    rtype=3 覆盖同名，autoinit=1 允许断点续传（只返回缺失分片序号）。
         params = self._base_params({"channel": "chunlei"})
         if token:
             params["bdstoken"] = token
@@ -447,10 +539,17 @@ class BaiduProvider(CloudProvider):
             "isdir": 0,
             "autoinit": 1,
             "block_list": json.dumps(blocks),
+            "content-md5": content_md5,
+            "slice-md5": slice_md5,
+            "contentCrc32": crc32,
             "local_mtime": local_mtime,
             "rtype": 3,
         }
-        pre = self._post("/api/precreate", params, pre_data, fast=True)
+
+        def _precreate() -> dict:
+            return self._post("/api/precreate", params, pre_data, fast=True)
+
+        pre = _precreate()
         if pre.get("return_type") == 2:
             if progress:
                 progress(size, size)
@@ -459,23 +558,24 @@ class BaiduProvider(CloudProvider):
         if not uploadid:
             raise ProviderError("precreate 未返回 uploadid", "API_ERROR")
 
-        # 2. 只上传服务端缺失的分片（分片秒传 / 断点续传）
+        # 2. 只上传服务端缺失的分片（分片秒传 / 断点续传），大文件不再全量重传
         seqs = self._missing_seqs(pre.get("block_list"), total_blocks)
         skipped = total_blocks - len(seqs)
         servers = self._locate_servers(remote_path, uploadid)
 
         def slice_bytes(seq: int) -> int:
-            return min(SLICE_SIZE, max(0, size - seq * SLICE_SIZE))
+            return min(slice_size, max(0, size - seq * slice_size))
 
         seq_set = set(seqs)
         done_base = sum(slice_bytes(i) for i in range(total_blocks) if i not in seq_set)
         if progress and done_base:
             progress(min(done_base, size), size)
         self._upload_slices(
-            local_path, remote_path, uploadid, blocks, seqs, servers, size, payload, progress, done_base
+            local_path, remote_path, uploadid, blocks, seqs, servers,
+            size, slice_size, workers, payload, progress, done_base,
         )
 
-        # 3. create 合并；create 的 block_list 必须是「全部分片 MD5」
+        # 3. create 合并：block_list 必须是全部分片 MD5；回包 size 做完整性校验
         create_params = self._base_params({"channel": "chunlei", "isdir": 0})
         if token:
             create_params["bdstoken"] = token
@@ -486,16 +586,24 @@ class BaiduProvider(CloudProvider):
             "block_list": json.dumps(blocks),
             "local_mtime": local_mtime,
         }
+
+        def _create(uid: str) -> None:
+            created = self._post("/api/create", create_params, dict(create_data, uploadid=uid), fast=True)
+            if created.get("size") is not None and int(created["size"]) != size:
+                raise ProviderError(
+                    f"云端文件校验失败：期望 {size} 字节，实际 {created['size']} 字节", "API_ERROR"
+                )
+
         try:
-            self._post("/api/create", create_params, create_data, fast=True)
+            _create(uploadid)
         except ProviderError:
             if skipped == 0:
                 raise
             # 分片秒传未被服务端认可（或空 block_list 语义差异）：
-            # 清空 CDN 缓存，重新 precreate 并全量上传所有分片后再 create，保证文件完整。
+            # 强制重新 locateupload，重新 precreate 并全量上传后再 create，保证文件完整。
             with self._servers_lock:
                 self._upload_servers = []
-            pre2 = self._post("/api/precreate", params, pre_data, fast=True)
+            pre2 = _precreate()
             if pre2.get("return_type") == 2:
                 if progress:
                     progress(size, size)
@@ -503,21 +611,12 @@ class BaiduProvider(CloudProvider):
             uploadid2 = pre2.get("uploadid")
             if not uploadid2:
                 raise ProviderError("兜底重传时 precreate 未返回 uploadid", "API_ERROR")
-            servers2 = self._locate_servers(remote_path, uploadid2)
+            servers2 = self._locate_servers(remote_path, uploadid2, force=True)
             self._upload_slices(
-                local_path,
-                remote_path,
-                uploadid2,
-                blocks,
-                list(range(total_blocks)),
-                servers2,
-                size,
-                payload,
-                progress,
-                0,
+                local_path, remote_path, uploadid2, blocks,
+                list(range(total_blocks)), servers2, size, slice_size, workers, payload, progress, 0,
             )
-            create_data2 = dict(create_data, uploadid=uploadid2)
-            self._post("/api/create", create_params, create_data2, fast=True)
+            _create(uploadid2)
 
     # ---------- 下载：Range 分段并发 + 断点续取 + 多通道 ----------
     def _dl_headers(self, ua: str, rng: Optional[str] = None) -> dict:

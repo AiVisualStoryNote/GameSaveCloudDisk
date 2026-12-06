@@ -577,23 +577,36 @@ History 条目（实测结构）：
 
 ---
 
-## 6. 全量数据导入导出（v1.8 新增，v1.10.2 增强）
+## 6. 全量数据导入导出（v1.8 新增，v1.10.2 增强，v1.30.0 双模式改造）
 
-导出包为 ZIP：`manifest.json`（应用标识/导出时间/项目清单）+ `registry.json` + `credentials.json`（Cookie 记录与默认选用，明文）+ `projects/<项目名>/project.json` + `file_states.json`（如有）+ `备份历史/` 快照文件。
+导出包为 ZIP：`manifest.json`（应用标识/导出时间/项目清单/模式）+ `registry.json` + `credentials.json`（Cookie 记录与默认选用，明文）+ `downloader_tags.json`（标签库，如有）+ `projects/<项目名>/project.json` + `file_states.json`（如有）+ `下载器/<网盘>/*.json` + `备份历史/` 快照文件（仅完整版）。
 
-**Cookie（v1.10.2 起）**：导出包含全部 Cookie 记录（alias/raw/fields）与各网盘默认选用指针；导入为**合并语义**——同名覆盖、异名追加、现有 Cookie 一律不删除；包内 current 指针在别名存在时恢复选用，为空则不动现有。导入方按本机密钥重新加密落盘。
+**两种导出模式（v1.30.0）**：
 
-### 6.1 `POST /api/data/export` — 导出全部项目
+| 模式 | `mode` | 内容 | 文件名后缀 |
+|----|----|----|----|
+| 仅数据 | `data` | 排除备份历史与所有实际文件；含项目目录、本地/网盘目录设置、网盘 Cookie、下载地址记录、下载平台凭证、标签库、文件状态 | `__仅数据` |
+| 完整版 | `full` | 全部项目数据与相关文件（备份历史快照、封面缓存、其它附属文件） | `__完整版` |
 
-请求：`{"dir": "D:\\导出目录"}`（必须为存在的文件夹）
+**Cookie（v1.10.2 起）**：导出包含全部 Cookie 记录（alias/raw/fields）与各网盘默认选用指针；导入为**合并语义**——同名覆盖、异名追加、现有 Cookie 一律不删除；包内 current 指针在别名存在时恢复选用，为空则不动现有。导入方按本机密钥重新加密落盘。标签库按 id 覆盖 + 绑定合并。
 
-响应：`{"file": "D:\\导出目录\\GameSaveCloudDisk_导出_YYYYMMDD_HHMMSS.zip", "file_name": "...", "projects": 3, "snapshot_files": 44, "bytes": 123456}`
+### 6.1 `POST /api/data/export` — 启动后台导出任务
+
+请求：`{"dir": "D:\\导出目录", "mode": "data|full"}`（`dir` 必须为存在的文件夹；`mode` 省略按 `full`）
+
+响应：`{"job_id": "export_..."}`。任务在后台线程执行，前端轮询 6.1b 获取进度与日志，避免大包导出时界面卡死。
+
+### 6.1b `GET /api/data/export/status?job_id=...` — 导出进度与日志（v1.30.0 新增）
+
+响应：`{"job_id": "...", "status": "running|success|failed", "progress": 0-100, "logs": ["[12:00:01] 正在打包…"], "file": "...", "file_name": "GameSaveCloudDisk_导出_...__完整版.zip", "projects": 3, "snapshot_files": 44, "bytes": 123456, "error": ""}`
+
+运行中仅返回进度与日志尾部（最多 300 行）；成功时附带导出文件路径与统计；失败时 `status=failed` 且 `error` 为可读原因。
 
 ### 6.2 `POST /api/data/import/preview` — 上传导出包并预览
 
 请求体：**原始 ZIP 字节流**（`Content-Type: application/octet-stream`，可选 `X-Filename` 头传递文件名）；后端校验清单与包结构、暂存并返回预览。
 
-响应：`{"token": "一次性导入凭证", "file_name": "...", "exported_at": "...", "projects": [{"name": "...", "snapshot_files": 2, "extra_files": 1}], "overwrite": ["与现有同名的项目"], "new": ["新增项目"], "credentials": {"baidu": {"total": 3, "overwrite": ["主号"], "new": ["备用"], "current": "主号"}, "quark": {...}}}`
+响应：`{"token": "一次性导入凭证", "file_name": "...", "exported_at": "...", "mode": "data|full", "mode_label": "仅数据|完整版", "snapshots_included": true|false, "tags": 5, "projects": [{"name": "...", "snapshot_files": 2, "extra_files": 1}], "overwrite": ["与现有同名的项目"], "new": ["新增项目"], "credentials": {"baidu": {"total": 3, "overwrite": ["主号"], "new": ["备用"], "current": "主号"}, "quark": {...}}}`。两种模式的包都可直接导入；预览中的 `snapshots_included` 告知是否含备份历史快照。
 
 非法包（非 ZIP / 缺清单 / 应用标识不符 / 无有效项目）返回 400。
 
@@ -603,7 +616,7 @@ History 条目（实测结构）：
 
 行为：**覆盖式合并**——同名项目整体覆盖（调度运行态复位为 stopped）、新项目追加；现有不冲突项目不受影响；解压逐条防 zip-slip。token 一次性，应用后即失效（重复使用返回 404）。
 
-响应：`{"imported": 1, "overwritten": 0, "added": 1, "cookies": {"added": 2, "overwritten": 1}}`
+响应：`{"imported": 1, "overwritten": 0, "added": 1, "mode": "data", "cookies": {"added": 2, "overwritten": 1}, "tags": {"added": 1, "overwritten": 0}}`。仅数据包不含快照时不会误删现有项目的备份历史；仅补入包内已有的目录与凭证数据。
 
 ---
 
@@ -625,6 +638,8 @@ History 条目（实测结构）：
 | 同步目录不存在红色警告并禁用网盘区 | 2.6 + 前端 checkSyncPath |
 | 严禁误删网盘已有文件 | 引擎层约束：仅删除备份目标目录内的同名项与 `.GameSaveCloudDisk`，不暴露任何网盘删除 API |
 | 应用自动更新（GitHub Release 检查/下载/静默部署，v1.29.0 起经 winvpet.top 代理） | 7.1-7.6 |
+| 播放器多级目录选择（本地 / 三家网盘任意层级） | 8.8b + 8.9 / 8.10 |
+| 仅数据 / 完整版双模式导出与进度日志，导入兼容两种包 | 6.1 / 6.1b / 6.2 / 6.3 |
 
 ---
 
@@ -813,7 +828,9 @@ History 条目（实测结构）：
 
 > §8.6 / §8.7 三个网盘页签（baidu / quark / xunlei）行为完全一致，共用同一套 `store.py` / `tags.py` 实现。
 
-### 8.8 `GET /player/directories` — 播放器「目录」下拉（v1.28.0 新增）
+### 8.8 `GET /player/directories` — 播放器根目录与一级目录（v1.28.0 新增，v1.30.0 起仅作兼容）
+
+前端 v1.30.0 起目录切换改用 8.8b 的懒加载目录树；本接口保留用于兼容旧前端与默认目录探测。
 
 `GET /api/projects/{name}/downloader/{cloud}/player/directories?source=local|baidu|quark|xunlei&refresh=0|1`
 
@@ -828,7 +845,21 @@ History 条目（实测结构）：
 - 云盘根目录 id 为项目 `clouds[source].target_dir`（百度为绝对路径，夸克/迅雷为 fid/id），label 取自 `target_dir_label`；其余为该备份目录下的子文件夹；
 - 凭据缺失 / 凭据失效 / 未设置备份目标目录 / 列目录接口异常，均返回可读 `error` 文本。
 
-### 8.9 `GET /player/videos` — 播放列表（v1.28.0 新增）
+### 8.8b `GET /player/dir/children` — 多级目录树懒加载（v1.30.0 新增）
+
+`GET /api/projects/{name}/downloader/{cloud}/player/dir/children?source=...&dir=...&refresh=0|1`
+
+返回**指定目录的直接子目录**（不含视频文件），支持任意层级：
+
+- 本地：`dir` 为相对同步目录的 posix 路径，空串为根目录；后端 `resolve()` 后强制校验仍在同步目录内（防 `..` 穿越），并排除 `.GameSaveCloudDisk`；
+- 云盘：`dir` 为用 `|` 连接的**目录 id 链路**（从备份目标目录的第一级子目录开始），空串为根目录；后端逐级 `list_dir` 校验每一级确实存在且为目录，任一环失效即返回错误，无法伪造 handle 越权访问；
+- 响应：`{"children": [{"id": "...", "label": "...", "name": "...", "mtime": 秒, "has_children": true|false}], "error": "", "path": "当前路径可读名"}`；失败为 HTTP 200 + `error` 文本。
+
+前端点击「目录」按钮打开目录选择框，逐级展开时调用本接口；选中任意层级后把该 `id` 传给 8.9 / 8.10 即可加载该目录的视频或播放。
+
+### 8.9 `GET /player/videos` — 播放列表（v1.28.0 新增，v1.30.0 支持多级目录）
+
+`dir` 语义与 8.8b 一致：本地为多级相对路径，云盘为 `|` 分隔的目录链路。其余不变。
 
 `GET /api/projects/{name}/downloader/{cloud}/player/videos?source=...&dir=...&refresh=0|1`
 

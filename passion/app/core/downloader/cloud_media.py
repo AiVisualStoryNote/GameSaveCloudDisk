@@ -159,14 +159,59 @@ def _fmt_time(ts) -> str:
         return ""
 
 
-def _safe_subdir(value: str) -> str:
-    """本地目录 id 只允许同步目录下的一级子目录名，防穿越。"""
+def _safe_local_rel(value: str) -> str:
+    """本地目录 id = 相对同步目录的 posix 路径（支持多级），严格防穿越。"""
     v = str(value or "").replace("\\", "/").strip("/")
     if not v:
         return ""
-    if v in (".", "..") or "/" in v or ".." in v.split("/"):
-        raise MediaError("非法的目录名称")
-    return v
+    parts = [x for x in v.split("/") if x]
+    if not parts or any(x in (".", "..") for x in parts):
+        raise MediaError("非法的目录路径")
+    return "/".join(parts)
+
+
+def _local_dir_path(project: str, dir_id: str):
+    """解析本地目录 id → (同步根, 相对路径, 绝对路径)，越界 / 不存在抛 MediaError。"""
+    root, err = _local_root(project)
+    if err:
+        raise MediaError(err)
+    rel = _safe_local_rel(dir_id)
+    root_r = root.resolve()
+    target = (root / rel).resolve() if rel else root_r
+    try:
+        target.relative_to(root_r)
+    except ValueError:
+        raise MediaError("非法的目录路径")
+    if not target.is_dir():
+        raise MediaError(f"目录不存在：{rel or '根目录'}")
+    return root, rel, target
+
+
+def _resolve_cloud_dir(project: str, source: str, dir_id: str, refresh: bool = False):
+    """解析云盘目录 trail → (provider, cfg, handle, trail)。
+
+    trail 用 ``|`` 连接从备份目标目录开始的各级目录 id（根 = 空串）。百度目录 id 本身
+    含 ``/`` 但不含 ``|``；夸克 / 迅雷为哈希，因此分隔符无歧义。逐级 list_dir 校验，
+    任何一级被删除 / 改名都立即报错，杜绝伪造 handle 访问备份目录之外的文件。
+    """
+    provider, cfg = _cloud_context(project, source, refresh)
+    root_handle = str(cfg["target_dir"])
+    parts = [x for x in str(dir_id or "").split("|") if x]
+    if not parts:
+        return provider, cfg, root_handle, ""
+    current = root_handle
+    walked: list[str] = []
+    for part in parts:
+        hit = next(
+            (n for n in _nodes(project, source, current, refresh)
+             if str(n.get("id") or "") == part and n.get("is_dir")),
+            None,
+        )
+        if hit is None:
+            raise MediaError(f"{CLOUD_NAMES.get(source, source)}该目录已不存在或已被移动，请重新选择目录", 404)
+        walked.append(str(hit["id"]))
+        current = str(hit["id"])
+    return provider, cfg, current, "|".join(walked)
 
 
 def _safe_filename(value: str) -> str:
@@ -226,17 +271,66 @@ def player_directories(project: str, cloud: str, source: str, refresh: bool = Fa
         return {"dirs": [], "error": f"{name}读取目录失败：{str(e)[:200]}"}
 
 
+def player_dir_children(project: str, cloud: str, source: str, dir_id: str,
+                        refresh: bool = False) -> dict:
+    """目录选择框懒加载：返回指定目录的直接子目录（仅目录，不含视频文件）。
+
+    本地 id = 相对同步目录的多级路径；云盘 id = ``上级 trail|当前目录 id``。
+    前端据此渲染多级目录树，任意层级选中后即可加载该目录的视频列表。
+    """
+    if source not in SOURCE_IDS:
+        return {"children": [], "error": f"未知来源：{source}"}
+    if refresh:
+        clear_source_cache(project, source)
+    try:
+        if source == "local":
+            _root, rel, target = _local_dir_path(project, dir_id)
+            children = []
+            for p in sorted(target.iterdir(), key=lambda x: x.name.lower()):
+                if not p.is_dir() or p.name == project_store.STAMP_DIR_NAME:
+                    continue
+                child_rel = f"{rel}/{p.name}" if rel else p.name
+                children.append({
+                    "id": child_rel, "label": p.name, "name": p.name,
+                    "mtime": p.stat().st_mtime, "has_children": any(
+                        x.is_dir() and x.name != project_store.STAMP_DIR_NAME for x in p.iterdir()
+                    ),
+                })
+            return {"children": children, "error": "", "path": rel or "根目录（同步目录）"}
+
+        provider, cfg, handle, trail = _resolve_cloud_dir(project, source, dir_id, refresh)
+        children = []
+        for n in _nodes(project, source, handle, refresh):
+            if not n.get("is_dir") or not n.get("id"):
+                continue
+            nm = str(n.get("name") or n["id"])
+            if nm == project_store.STAMP_DIR_NAME:  # 一致性时间戳目录不是媒体目录
+                continue
+            child_trail = f"{trail}|{n['id']}" if trail else str(n["id"])
+            children.append({
+                "id": child_trail, "label": nm, "name": nm,
+                "mtime": _normalize_epoch(n.get("mtime")), "has_children": True,
+            })
+        return {
+            "children": children, "error": "",
+            "path": str(cfg.get("target_dir_label") or "备份目标目录"),
+        }
+    except MediaError as e:
+        return {"children": [], "error": e.message}
+    except ProviderError as e:
+        return {"children": [], "error": _friendly_error(e, source)}
+    except Exception as e:  # noqa: BLE001
+        return {"children": [], "error": f"{CLOUD_NAMES.get(source, source)}读取目录失败：{str(e)[:200]}"}
+
+
 # ============ 播放列表（只列视频文件） ============
 
 
 def _local_videos(project: str, cloud: str, dir_id: str) -> dict:
-    root, err = _local_root(project)
-    if err:
-        return {"items": [], "error": err}
-    sub = _safe_subdir(dir_id)
-    target = root / sub if sub else root
-    if not target.is_dir():
-        return {"items": [], "error": f"目录不存在：{sub or '根目录'}"}
+    try:
+        _root, sub, target = _local_dir_path(project, dir_id)
+    except MediaError as e:
+        return {"items": [], "error": e.message}
 
     rec_map: dict[str, dict] = {}
     try:
@@ -284,13 +378,7 @@ def _local_videos(project: str, cloud: str, dir_id: str) -> dict:
 def _cloud_videos(project: str, cloud: str, source: str, dir_id: str, refresh: bool = False) -> dict:
     name = CLOUD_NAMES.get(source, source)
     try:
-        provider, cfg = _cloud_context(project, source, refresh)
-        root_handle = str(cfg["target_dir"])
-        handle = str(dir_id) if dir_id else root_handle
-        if handle != root_handle:
-            root_nodes = _nodes(project, source, root_handle, refresh)
-            if not any(str(n.get("id") or "") == handle and n.get("is_dir") for n in root_nodes):
-                return {"items": [], "error": f"{name}备份目录下找不到该子目录，可能已被删除。请点击「重试」刷新目录。"}
+        _provider, _cfg, handle, _trail = _resolve_cloud_dir(project, source, dir_id, refresh)
         nodes = _nodes(project, source, handle, refresh)
         items = []
         for n in nodes:
@@ -338,14 +426,8 @@ def player_videos(project: str, cloud: str, source: str, dir_id: str, refresh: b
 
 
 def _cloud_node(project: str, source: str, dir_id: str, file_id: str, filename: str):
-    """校验 file_id 确实属于请求目录，返回 (provider, node)。"""
-    provider, cfg = _cloud_context(project, source)
-    root_handle = str(cfg["target_dir"])
-    handle = str(dir_id) if dir_id else root_handle
-    if handle != root_handle:
-        root_nodes = _nodes(project, source, root_handle)
-        if not any(str(n.get("id") or "") == handle and n.get("is_dir") for n in root_nodes):
-            raise MediaError("云盘目录已不存在，请刷新目录后重试", 404)
+    """校验 file_id 确实属于请求目录（含多级 trail），返回 (provider, node)。"""
+    provider, _cfg, handle, _trail = _resolve_cloud_dir(project, source, dir_id)
     for n in _nodes(project, source, handle):
         if str(n.get("id") or "") == str(file_id) and not n.get("is_dir"):
             if str(n.get("name") or "") != str(filename):
@@ -547,7 +629,7 @@ def player_stream(project: str, cloud: str, source: str, dir_id: str, file_id: s
     if source not in SOURCE_IDS:
         raise MediaError(f"未知来源：{source}")
     if source == "local":
-        sub = _safe_subdir(dir_id)
+        sub = _safe_local_rel(dir_id)
         fn = _safe_filename(filename)
         rel = (sub + "/" if sub else "") + fn
         src = media.resolve_media_file(project, cloud, rel)

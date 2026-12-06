@@ -361,6 +361,10 @@ class BackupEngine:
                             job["progress"] = min(99, int(total_done[0] / job["total_bytes"] * 100))
                 return cb
 
+            # 单文件级重试：网络抖动 / 分片超时只影响该文件，不再让整次备份中止。
+            # 百度 Provider 内部已做分片级重试；这里再包一层文件级重试兜底。
+            file_retries = 3
+
             def upload_one(item):
                 idx, (fpath, rel_dirs) = item
                 if job.get("cancel"):
@@ -368,11 +372,30 @@ class BackupEngine:
                 if workers == 1:
                     job["current_file"] = str(fpath.relative_to(sync_path))
                 remote_dir = dir_cache["/".join(rel_dirs)]
-                try:
-                    provider.upload_file(fpath, remote_dir, fpath.name, make_progress(idx, fpath.stat().st_size))
-                    return ("ok", fpath, None)
-                except (PermissionError, OSError) as e:
-                    return ("failed", fpath, e)
+                last_err = None
+                for attempt in range(file_retries):
+                    if job.get("cancel"):
+                        return ("skipped", fpath, None)
+                    try:
+                        provider.upload_file(
+                            fpath, remote_dir, fpath.name,
+                            make_progress(idx, fpath.stat().st_size),
+                        )
+                        return ("ok", fpath, None)
+                    except (PermissionError, OSError) as e:
+                        last_err = e
+                        break  # 文件被占用 / 不可读：重试无意义
+                    except ProviderError as e:
+                        last_err = e
+                        if e.code in ("NEED_CREDENTIAL", "CREDENTIAL_EXPIRED") or attempt == file_retries - 1:
+                            break
+                        with state_lock:
+                            self.log(
+                                job,
+                                f"上传重试 {attempt + 1}/{file_retries - 1}：{fpath.name} — {e.message}",
+                            )
+                        time.sleep(1.5 * (attempt + 1))
+                return ("failed", fpath, last_err)
 
             items = list(enumerate(files))
             if workers > 1:
@@ -386,7 +409,7 @@ class BackupEngine:
                             done += 1
                         elif status == "failed":
                             failed += 1
-                            self.log(job, f"跳过（被占用或不可读）：{fpath} — {err}")
+                            self.log(job, f"上传失败（已重试 {file_retries} 次）：{fpath} — {err}")
                         job["done_files"] = done + failed
                     if job.get("cancel") and not cancelled[0]:
                         cancelled[0] = True

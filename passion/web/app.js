@@ -168,6 +168,11 @@ const AppRoot = {
       dlgCreate: { visible: false, name: '' },
       _toastJobs: {},               // 近期结束任务一次性提示去重（job_id -> true）
       dlgExplorer: { visible: false, mode: 'sync', path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false, pathEditing: false, pathInput: '' },
+      dlgExportMode: { visible: false, mode: 'full' },   // 导出模式选择（仅数据 / 完整版）
+      dlgExportProgress: {                              // 导出进度 + 日志
+        visible: false, jobId: '', status: '', progress: 0, logs: [],
+        file: '', file_name: '', error: '', _timer: null,
+      },
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '', selected: null, deleting: false },
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
@@ -240,6 +245,10 @@ const AppRoot = {
       },
       drawerSchemes: { visible: false, cloud: null, total: 0, groups: [] },
       dlgDlDir: { visible: false, loading: false, dirs: [], selected: null, syncPath: '', newName: '', creating: false },
+      dlgDirPicker: {                // 播放器多级目录选择框（本地 / 三家云盘通用）
+        visible: false, source: 'local', loading: false, error: '',
+        rootChildren: [], selected: '', selectedLabel: '', selectedTrail: [],
+      },
       dlgPlayer: {
         visible: false, cloud: null,
         list: [], current: null,
@@ -256,8 +265,10 @@ const AppRoot = {
         _timer: null, _dragIdx: -1, _overIdx: -1,
         /* 目录 / 来源切换（本地同步目录、三家云盘备份目录） */
         source: 'local',            // local | baidu | quark | xunlei
-        sourceDirs: [],             // [{id,label,name,root}]
-        sourceDir: '',              // 当前目录 id（本地为子目录名 / 云盘为 handle）
+        sourceDirs: [],             // 兼容旧接口：根目录 + 一级子目录
+        sourceDir: '',              // 当前目录 id（本地为相对路径 / 云盘为 trail）
+        sourceDirLabel: '',         // 当前目录可读名称
+        dirBySource: {},            // 记住每个来源上次选中的目录
         dirError: '', listError: '',
         dirLoading: false, listLoading: false,
         cloudTranscode: false,      // 云盘直链编码不兼容时的 ffmpeg 兜底
@@ -1290,6 +1301,8 @@ const AppRoot = {
       d.sourceDirs = []; d.dirError = ''; d.listError = '';
       d.dirLoading = false; d.listLoading = false; d.cloudTranscode = false;
       d.sourceDir = opts.dir !== undefined ? opts.dir : ((record && record.sub_dir) || '');
+      d.sourceDirLabel = '';
+      if (d.sourceDir) d.dirBySource[d.source] = d.sourceDir;
       d.pendingKey = record ? this.playerKeyOf(record) : '';
       d.current = null; d.list = [];
       this.playerBindKeys(true);
@@ -1317,10 +1330,14 @@ const AppRoot = {
           d.listError = j.error || '暂无可切换的目录';
           return;
         }
-        // 默认优先当前下载子目录（同名云盘子目录也自动匹配），否则根目录
-        const prefer = d.sourceDir || ((this.dl.settings[d.cloud] || {}).sub_dir || '');
+        // 默认优先上次选中的目录（可能是多级）/ 当前下载子目录（同名匹配），否则根目录
+        const remembered = d.dirBySource[d.source] || '';
+        const prefer = d.sourceDir || remembered || ((this.dl.settings[d.cloud] || {}).sub_dir || '');
         const hit = dirs.find((x) => x.id === prefer || x.name === prefer);
-        d.sourceDir = hit ? hit.id : (dirs[0].id || '');
+        d.sourceDir = hit ? hit.id : (remembered || dirs[0].id || '');
+        if (d.sourceDir) d.dirBySource[d.source] = d.sourceDir;
+        const hitLabel = dirs.find((x) => x.id === d.sourceDir);
+        if (hitLabel) d.sourceDirLabel = hitLabel.label;
         await this.playerLoadList(refresh);
       } catch (e) {
         d.sourceDirs = []; d.list = []; d.current = null;
@@ -1370,6 +1387,77 @@ const AppRoot = {
       d.dirError = ''; d.listError = ''; d.pendingKey = ''; d.cloudTranscode = false;
       await this.playerLoadSource(true);
     },
+
+    /* ---------- 多级目录选择框：本地 / 百度 / 夸克 / 迅雷通用 ---------- */
+    async playerOpenDirPicker() {
+      const d = this.dlgPlayer, p = this.dlgDirPicker;
+      p.visible = true; p.source = d.source; p.loading = false; p.error = '';
+      p.rootChildren = [];
+      p.selected = d.sourceDir || '';
+      p.selectedLabel = d.sourceDirLabel || (d.sourceDir ? d.sourceDir.split('/').pop() : '根目录');
+      p.selectedTrail = d.sourceDir ? [{ id: p.selected, label: p.selectedLabel }] : [];
+      try { await this.playerDirLoadChildren(null); }
+      catch (e) { p.error = e.message || '读取目录失败'; }
+    },
+    async playerDirLoadChildren(node) {
+      const p = this.dlgDirPicker;
+      p.loading = true; p.error = '';
+      try {
+        const j = await api('GET', this.playerApi(
+          `/player/dir/children?source=${encodeURIComponent(p.source)}&dir=${encodeURIComponent(node ? node.id : '')}`));
+        if (j.error) p.error = j.error;
+        const kids = (j.children || []).map((c) => ({
+          id: c.id, label: c.label, has_children: !!c.has_children,
+          depth: node ? node.depth + 1 : 0,
+          expanded: false, loaded: false, children: [],
+          trail: (node ? node.trail : []).concat([{ id: c.id, label: c.label }]),
+        }));
+        if (node) { node.children = kids; node.loaded = true; node.expanded = true; }
+        else p.rootChildren = kids;
+      } finally { p.loading = false; }
+    },
+    async playerDirToggle(node) {
+      if (node.expanded) { node.expanded = false; return; }
+      if (!node.loaded) await this.playerDirLoadChildren(node);
+      else node.expanded = true;
+    },
+    playerDirVisible() {
+      const out = [];
+      const walk = (arr) => {
+        for (const n of arr || []) {
+          out.push(n);
+          if (n.expanded && n.children) walk(n.children);
+        }
+      };
+      walk(this.dlgDirPicker.rootChildren);
+      return out;
+    },
+    playerDirPick(item) {
+      const p = this.dlgDirPicker;
+      p.selected = item ? item.id : '';
+      p.selectedLabel = item ? item.label : '根目录';
+      p.selectedTrail = item ? (item.trail || []).slice() : [];
+    },
+    playerDirPickTrail(idx) {
+      const p = this.dlgDirPicker;
+      if (idx < 0) return this.playerDirPick(null);
+      const t = p.selectedTrail[idx];
+      if (t) this.playerDirPick({ id: t.id, label: t.label, trail: p.selectedTrail.slice(0, idx + 1) });
+    },
+    async playerDirRefresh() {
+      this.dlgDirPicker.rootChildren = [];
+      await this.playerDirLoadChildren(null);
+    },
+    async playerDirConfirm() {
+      const d = this.dlgPlayer, p = this.dlgDirPicker;
+      this.playerStopVideo();
+      d.sourceDir = p.selected;
+      d.sourceDirLabel = p.selectedLabel;
+      d.dirBySource[d.source] = p.selected;
+      d.list = []; d.current = null; d.listError = ''; d.pendingKey = '';
+      p.visible = false;
+      await this.playerLoadList();
+    },
     async playerRefresh() {
       const d = this.dlgPlayer;
       if (!d.sourceDirs.length) return this.playerLoadSource(true);
@@ -1385,8 +1473,9 @@ const AppRoot = {
     playerSourceDesc() {
       const d = this.dlgPlayer;
       const dir = d.sourceDirs.find((x) => x.id === d.sourceDir);
+      const label = d.sourceDirLabel || (dir ? dir.label : (d.sourceDir ? d.sourceDir : '根目录'));
       const src = d.source === 'local' ? '本地' : (this.cloudNames[d.source] || d.source);
-      return `${src} · ${dir ? dir.label : '未选择目录'}`;
+      return `${src} · ${label}`;
     },
     playerEmptyText() {
       const d = this.dlgPlayer;
@@ -2291,8 +2380,13 @@ const AppRoot = {
       }
       this.expHome();
     },
-    /* 打开"选择导出目录"对话框：复用本地资源管理器，仅允许选文件夹 */
-    async openExport() {
+    /* 导出第一步：选择导出模式（仅数据 / 完整版） */
+    openExport() {
+      this.dlgExportMode.mode = 'full';
+      this.dlgExportMode.visible = true;
+    },
+    /* 导出第二步：复用本地资源管理器选择目标文件夹 */
+    async exportModeConfirm() {
       const d = this.dlgExplorer;
       d.mode = 'export';
       d.visible = true;
@@ -2457,20 +2551,22 @@ const AppRoot = {
         // 导出模式：选中项必须是文件夹，作为导出 ZIP 的目标目录
         if (!d.selected.is_dir) { ElMessage.warning('请选中一个文件夹作为导出目录'); return; }
         const dir = d.selected.path;
+        const mode = this.dlgExportMode.mode || 'full';
+        const label = mode === 'data' ? '仅数据' : '完整版';
+        const detail = mode === 'data'
+          ? '仅数据导出：不含备份历史与任何实际文件；包含项目目录、本地/网盘目录设置、网盘 Cookie、下载地址记录、下载平台凭证、标签与文件状态。'
+          : '完整导出：包含全部项目数据、备份历史快照以及所有相关文件。';
         try {
           await ElMessageBox.confirm(
-            `将把当前全部项目数据（项目配置 + 备份历史快照 + Cookie 记录）打包导出到：\n${dir}\n\n注意：导出包含明文 Cookie 凭据（含各网盘默认选用），请妥善保管导出文件，避免泄露。`,
-            '确认导出', { confirmButtonText: '开始导出', cancelButtonText: '取消', type: 'info' }
+            `${detail}\n\n导出到：${dir}\n\n导出包含明文 Cookie 凭据，请妥善保管导出文件，避免泄露。`,
+            `确认导出（${label}）`, { confirmButtonText: '开始导出', cancelButtonText: '取消', type: 'info' }
           );
         } catch (_) { return; }
         try {
           d.loading = true;
-          const j = await api('POST', '/api/data/export', { dir });
+          const j = await api('POST', '/api/data/export', { dir, mode });
           d.visible = false;
-          await ElMessageBox.alert(
-            `导出完成。\n\n文件：${j.file_name}\n位置：${j.file}\n项目数：${j.projects}`,
-            '导出成功', { confirmButtonText: '知道了', type: 'success' }
-          ).catch(() => {});
+          this.exportOpenProgress(j.job_id);
         } catch (e) { ElMessage.error(e.message); }
         finally { d.loading = false; }
         return;
@@ -2495,6 +2591,44 @@ const AppRoot = {
       } catch (e) { ElMessage.error(e.message); }
     },
 
+    /* ---------- 导出进度 / 日志 ---------- */
+    exportOpenProgress(jobId) {
+      const d = this.dlgExportProgress;
+      clearTimeout(d._timer);
+      d.visible = true; d.jobId = jobId; d.status = 'running';
+      d.progress = 0; d.logs = []; d.file = ''; d.file_name = ''; d.error = '';
+      this.exportPoll();
+    },
+    async exportPoll() {
+      const d = this.dlgExportProgress;
+      if (!d.jobId || !d.visible) return;
+      try {
+        const j = await api('GET', `/api/data/export/status?job_id=${encodeURIComponent(d.jobId)}`);
+        d.status = j.status || 'running';
+        d.progress = j.progress || 0;
+        d.logs = (j.logs || []).slice(-200);
+        d.file = j.file || ''; d.file_name = j.file_name || ''; d.error = j.error || '';
+      } catch (e) {
+        d.status = 'failed'; d.error = e.message || '读取导出进度失败';
+      }
+      this.$nextTick(() => {
+        const box = this.$refs.exportLogBox;
+        if (box) box.scrollTop = box.scrollHeight;
+      });
+      if (d.status === 'running' && d.visible) d._timer = setTimeout(() => this.exportPoll(), 600);
+    },
+    exportClose() {
+      clearTimeout(this.dlgExportProgress._timer);
+      this.dlgExportProgress.visible = false;
+    },
+    async exportOpenDir() {
+      const dir = this.dlgExportProgress.file;
+      if (!dir) return;
+      const idx = Math.max(dir.lastIndexOf('\\'), dir.lastIndexOf('/'));
+      try { await api('POST', '/api/local/open-dir', { path: idx > 0 ? dir.slice(0, idx) : dir }); }
+      catch (e) { ElMessage.error(e.message); }
+    },
+
     /* ---------- 全量数据导入 ---------- */
     importData() {
       const input = document.createElement('input');
@@ -2513,10 +2647,13 @@ const AppRoot = {
           const j = await r.json();
           if (!r.ok) throw new Error((j.detail && j.detail.message) || j.message || ('HTTP ' + r.status));
           const line = (arr) => arr.map((n) => '「' + n + '」').join('、');
-          let detail = `导出时间：${j.exported_at || '—'}\n共 ${j.projects.length} 个项目\n`;
+          let detail = `导出包类型：${j.mode_label || '完整版'}\n导出时间：${j.exported_at || '—'}\n共 ${j.projects.length} 个项目\n`;
           if (j.new.length) detail += `新增导入 ${j.new.length} 个：${line(j.new)}\n`;
           if (j.overwrite.length) detail += `覆盖现有 ${j.overwrite.length} 个（同名项目数据将被覆盖）：${line(j.overwrite)}\n`;
-          detail += '备份历史快照一并导入（同名文件覆盖）\n现有其他不冲突的项目不受影响、不会被移除\n';
+          detail += j.snapshots_included
+            ? '备份历史快照与相关文件一并导入（同名文件覆盖）\n'
+            : '本包为仅数据导出，不含备份历史与文件；项目设置与凭证照常导入\n';
+          detail += '现有其他不冲突的项目不受影响、不会被移除\n';
           const cloudNames2 = { baidu: '百度网盘', quark: '夸克网盘', xunlei: '迅雷云盘' };
           const cred = j.credentials || {};
           const credLines = Object.keys(cred)
@@ -2524,6 +2661,7 @@ const AppRoot = {
             .map((c) => `· ${cloudNames2[c] || c}：Cookie ${cred[c].total} 条（新增 ${(cred[c].new || []).length}、覆盖 ${(cred[c].overwrite || []).length}），默认选用恢复为「${cred[c].current || '无'}」`);
           if (credLines.length) detail += `Cookie 记录合并导入（同名覆盖、异名追加，现有 Cookie 不会被删除）\n${credLines.join('\n')}\n`;
           else detail += '导出包内无 Cookie 记录\n';
+          if (j.tags) detail += `标签库：${j.tags} 个标签（按 id 合并导入）\n`;
           try {
             await ElMessageBox.confirm(h('p', { style: 'white-space:pre-line;line-height:1.7;margin:0' }, detail), '确认导入', {
               confirmButtonText: '开始导入', cancelButtonText: '取消', type: 'warning',

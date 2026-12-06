@@ -14,21 +14,28 @@
 """
 import json
 import shutil
+import threading
 import time
+import traceback
 import zipfile
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .. import config
 from . import project_store
 from .credential_store import credential_store
 from .downloader import store as downloader_store
+from .downloader import tags as downloader_tags
 from .project_store import ProjectError
 
 APP_TAG = "GameSaveCloudDisk"
 STAGING_DIR_NAME = "import_staging"
 CREDENTIALS_FILE = "credentials.json"
 DOWNLOADER_DIR_NAME = "下载器"
+TAGS_FILE = "downloader_tags.json"
+MODE_DATA = "data"
+MODE_FULL = "full"
+MODE_LABELS = {MODE_DATA: "仅数据", MODE_FULL: "完整版"}
 
 
 class DataError(Exception):
@@ -45,73 +52,175 @@ def _snapshot_root(name: str) -> Path:
     return project_store.save_proj_dir() / name / project_store.SNAP_DIR_NAME
 
 
-def export_zip(dest_dir: str) -> dict:
-    """把全部在册项目数据打包导出到目标目录，返回导出文件与统计。"""
+def export_zip(dest_dir: str, mode: str = MODE_FULL,
+               on_progress: Optional[Callable[[int, str], None]] = None) -> dict:
+    """导出项目数据到目标目录。
+
+    ``data``（仅数据）：排除备份历史与所有实际文件，只含项目配置、本地/网盘目录设置、
+    网盘 Cookie、下载地址记录、下载平台凭证、标签与文件状态；
+    ``full``（完整版）：在上述基础上额外包含备份历史快照、封面缓存等全部文件。
+    """
     d = Path(dest_dir)
     if not d.is_dir():
         raise DataError(f"导出目录不存在或不是文件夹：{dest_dir}", status=404)
+    mode = MODE_DATA if mode == MODE_DATA else MODE_FULL
     names = [n for n in project_store.ensure_registry() if project_store.exists(n)]
     if not names:
         raise DataError("当前没有任何可导出的项目")
 
-    fname = f"{APP_TAG}_导出_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+    def report(pct: int, msg: str) -> None:
+        if on_progress:
+            on_progress(max(0, min(100, pct)), msg)
+
+    # 先收集待打包条目，便于给出真实进度与日志（大文件也不再"卡住无反馈"）
+    items: list[tuple[str, Optional[Path], Optional[str]]] = []
+    seen: set[str] = set()
+
+    def add(arc: str, src: Optional[Path] = None, payload: Optional[str] = None) -> None:
+        if arc in seen:
+            return
+        seen.add(arc)
+        items.append((arc, src, payload))
+
+    manifest = {
+        "app": APP_TAG,
+        "kind": "data-export" if mode == MODE_DATA else "full-export",
+        "mode": mode,
+        "mode_label": MODE_LABELS[mode],
+        "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "projects": names,
+        "credentials_included": True,
+        "snapshots_included": mode == MODE_FULL,
+        "note": (
+            "仅数据导出：不含备份历史快照与任何实际文件，仅包含项目设置、Cookie、下载地址记录与下载凭证；"
+            "请妥善保管导出文件，避免泄露"
+            if mode == MODE_DATA else
+            "完整导出：包含全部项目数据、备份历史快照与文件；请妥善保管导出文件，避免泄露"
+        ),
+    }
+    add("manifest.json", payload=json.dumps(manifest, ensure_ascii=False, indent=2))
+    add("registry.json", payload=json.dumps({"projects": names}, ensure_ascii=False, indent=2))
+    add(CREDENTIALS_FILE, payload=json.dumps(credential_store.export_payload(), ensure_ascii=False, indent=2))
+    tags_path = config.DATA_DIR / TAGS_FILE
+    if tags_path.is_file():
+        add(TAGS_FILE, src=tags_path)
+
+    for name in names:
+        base = project_store.save_proj_dir() / name
+        if mode == MODE_FULL:
+            # 完整版：整棵项目目录逐文件纳入（备份历史、封面缓存、其它附属文件一律不漏）
+            for p in sorted(base.rglob("*")):
+                if p.is_file():
+                    add(f"projects/{name}/{p.relative_to(base).as_posix()}", src=p)
+        else:
+            add(f"projects/{name}/project.json", src=base / "project.json")
+            states = base / "file_states.json"
+            if states.is_file():
+                add(f"projects/{name}/file_states.json", src=states)
+        # 两种模式都要有：下载器设置 / URL 历史 / 下载记录 / 平台凭证（明文，导入时重新加密）
+        for cloud in config.CLOUD_IDS:
+            cdir = base / DOWNLOADER_DIR_NAME / cloud
+            if not cdir.is_dir():
+                continue
+            try:
+                payload = downloader_store.export_payload(name, cloud)
+                add(
+                    f"projects/{name}/{DOWNLOADER_DIR_NAME}/{cloud}/cookies.json",
+                    payload=json.dumps(payload.get("cookies", {}), ensure_ascii=False, indent=2),
+                )
+            except Exception:
+                pass  # 凭证导出失败不阻断整体导出
+            for fn in ("settings.json", "url_history.json", "records.json"):
+                f = cdir / fn
+                if f.is_file():
+                    add(f"projects/{name}/{DOWNLOADER_DIR_NAME}/{cloud}/{fn}", src=f)
+
+    snap_files = sum(1 for arc, _s, _p in items if f"/{project_store.SNAP_DIR_NAME}/" in arc)
+    suffix = "__仅数据" if mode == MODE_DATA else "__完整版"
+    fname = f"{APP_TAG}_导出_{time.strftime('%Y%m%d_%H%M%S')}{suffix}.zip"
     out = d / fname
-    snap_files = 0
+    total = max(1, len(items))
+    report(0, f"准备导出 {len(names)} 个项目、{len(items)} 个条目…")
     try:
-        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-            manifest = {
-                "app": APP_TAG,
-                "kind": "full-export",
-                "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "projects": names,
-                "credentials_included": True,
-                "note": "导出包含明文 Cookie 凭据（credentials.json），请妥善保管导出文件，避免泄露",
-            }
-            z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-            reg = project_store._load_registry()
-            z.writestr("registry.json", json.dumps(
-                {"projects": names}, ensure_ascii=False, indent=2))
-            # Cookie 记录（含各网盘默认选用指针）：明文写入，导入方合并时按本机密钥重新加密落盘
-            z.writestr(CREDENTIALS_FILE, json.dumps(credential_store.export_payload(), ensure_ascii=False, indent=2))
-            for name in names:
-                base = project_store.save_proj_dir() / name
-                z.write(base / "project.json", f"projects/{name}/project.json")
-                states = base / "file_states.json"
-                if states.exists():
-                    z.write(states, f"projects/{name}/file_states.json")
-                root = base / project_store.SNAP_DIR_NAME
-                if root.is_dir():
-                    for p in sorted(root.rglob("*")):
-                        if p.is_file():
-                            z.write(p, f"projects/{name}/{project_store.SNAP_DIR_NAME}/{p.relative_to(root).as_posix()}")
-                            snap_files += 1
-                # 下载器数据（按网盘页签独立）：设置/URL历史/下载记录直接打包，
-                # 凭据密文解密为明文 cookies.json（导入方按本机密钥重新加密落盘）
-                for cloud in config.CLOUD_IDS:
-                    cdir = base / DOWNLOADER_DIR_NAME / cloud
-                    if not cdir.is_dir():
-                        continue
-                    try:
-                        payload = downloader_store.export_payload(name, cloud)
-                        z.writestr(
-                            f"projects/{name}/{DOWNLOADER_DIR_NAME}/{cloud}/cookies.json",
-                            json.dumps(payload.get("cookies", {}), ensure_ascii=False, indent=2),
-                        )
-                    except Exception:
-                        pass  # 凭据导出失败不阻断整体导出
-                    for fname in ("settings.json", "url_history.json", "records.json"):
-                        f = cdir / fname
-                        if f.is_file():
-                            z.write(f, f"projects/{name}/{DOWNLOADER_DIR_NAME}/{cloud}/{fname}")
+        with zipfile.ZipFile(
+            out, "w", compression=zipfile.ZIP_DEFLATED,
+            compresslevel=6 if mode == MODE_DATA else 3,
+        ) as z:
+            for idx, (arc, src, payload) in enumerate(items, 1):
+                if payload is not None:
+                    z.writestr(arc, payload)
+                elif src is not None and src.is_file():
+                    z.write(src, arc)
+                if idx % 5 == 0 or idx == total:
+                    report(int(idx / total * 96), f"正在打包（{idx}/{total}）：{arc}")
     except OSError as e:
         raise DataError(f"导出失败（目录不可写或磁盘异常）：{e}", status=500)
+    report(100, "导出完成")
     return {
         "file": str(out),
         "file_name": fname,
+        "mode": mode,
+        "mode_label": MODE_LABELS[mode],
         "projects": len(names),
         "snapshot_files": snap_files,
         "bytes": out.stat().st_size,
     }
+
+
+# ============ 异步导出任务（进度 / 日志轮询） ============
+
+_export_jobs: dict[str, dict] = {}
+_export_jobs_lock = threading.Lock()
+
+
+def start_export(dest_dir: str, mode: str) -> str:
+    """启动后台导出任务，返回 job_id；前端轮询 export_status 获取进度与日志。"""
+    with _export_jobs_lock:
+        job_id = f"export_{int(time.time())}_{len(_export_jobs) + 1}"
+        job = {
+            "job_id": job_id, "status": "running", "progress": 0,
+            "logs": [], "mode": MODE_DATA if mode == MODE_DATA else MODE_FULL,
+            "file": "", "file_name": "", "projects": 0,
+            "snapshot_files": 0, "bytes": 0, "error": "",
+        }
+        _export_jobs[job_id] = job
+
+    def on_progress(pct: int, msg: str) -> None:
+        with _export_jobs_lock:
+            job["progress"] = pct
+            job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            del job["logs"][:-300]
+
+    def worker() -> None:
+        try:
+            result = export_zip(dest_dir, job["mode"], on_progress)
+            with _export_jobs_lock:
+                job.update(result)
+                job["status"] = "success"
+                job["progress"] = 100
+                job["logs"].append(
+                    f"[{time.strftime('%H:%M:%S')}] 已生成 {result['file_name']}"
+                    f"（{result['bytes']} 字节，{result['projects']} 个项目）"
+                )
+        except Exception as e:  # noqa: BLE001 - 任务线程必须落终态
+            with _export_jobs_lock:
+                job["status"] = "failed"
+                job["error"] = getattr(e, "message", str(e))
+                job["logs"].append(f"[{time.strftime('%H:%M:%S')}] 导出失败：{job['error']}")
+                job["logs"].append(traceback.format_exc()[-400:])
+
+    threading.Thread(target=worker, daemon=True, name="gscd-export").start()
+    return job_id
+
+
+def export_status(job_id: str) -> dict:
+    with _export_jobs_lock:
+        job = _export_jobs.get((job_id or "").strip())
+        if not job:
+            raise DataError("导出任务不存在或已结束", status=404)
+        out = dict(job)
+        out["logs"] = list(job["logs"])
+        return out
 
 
 # ============ 导入：两段式（预览 → 确认应用） ============
@@ -146,8 +255,9 @@ def _read_zip_meta(z: zipfile.ZipFile) -> dict:
         reg = json.loads(z.read("registry.json").decode("utf-8"))
     except Exception:
         raise DataError("导出包内的清单文件损坏，无法读取")
-    if manifest.get("app") != APP_TAG or manifest.get("kind") != "full-export":
+    if manifest.get("app") != APP_TAG or manifest.get("kind") not in ("data-export", "full-export"):
         raise DataError("导出包应用标识不匹配，请使用本程序导出的数据包")
+    export_mode = MODE_DATA if manifest.get("kind") == "data-export" else MODE_FULL
     reg_names = reg.get("projects")
     if not isinstance(reg_names, list):
         raise DataError("导出包项目注册表损坏")
@@ -170,7 +280,18 @@ def _read_zip_meta(z: zipfile.ZipFile) -> dict:
                 credentials = raw_cred
         except Exception:
             credentials = {}  # Cookie 区块损坏不影响项目导入
-    return {"manifest": manifest, "reg_names": reg_names, "project_names": project_names, "credentials": credentials}
+    tags_payload = {}
+    if TAGS_FILE in names:
+        try:
+            raw_tags = json.loads(z.read(TAGS_FILE).decode("utf-8"))
+            if isinstance(raw_tags, dict):
+                tags_payload = raw_tags
+        except Exception:
+            tags_payload = {}
+    return {
+        "manifest": manifest, "reg_names": reg_names, "project_names": project_names,
+        "credentials": credentials, "export_mode": export_mode, "tags": tags_payload,
+    }
 
 
 def _proj_prefix(name: str) -> str:
@@ -224,15 +345,51 @@ def stage_import(data: bytes, filename: str) -> dict:
             "new": [c["alias"] for c in cookies if c.get("alias") not in names_now],
             "current": item.get("current"),
         }
+    tag_count = len((meta.get("tags") or {}).get("tags") or [])
     return {
         "token": token,
         "file_name": filename,
         "exported_at": meta["manifest"].get("exported_at"),
+        "mode": meta.get("export_mode", MODE_FULL),
+        "mode_label": MODE_LABELS.get(meta.get("export_mode", MODE_FULL), "完整版"),
+        "snapshots_included": bool(meta["manifest"].get("snapshots_included", True)),
         "projects": projects,
         "overwrite": conflicts,
         "new": fresh,
         "credentials": cred_preview,
+        "tags": tag_count,
     }
+
+
+def _merge_tags(payload: dict) -> dict:
+    """标签库合并导入（按 id 覆盖 + 标签绑定合并），两种导出模式均支持。"""
+    if not isinstance(payload, dict) or not payload:
+        return {"added": 0, "overwritten": 0}
+    added = overwritten = 0
+    try:
+        with downloader_tags._LOCK:
+            db = downloader_tags._load()
+            by_id = {str(t.get("id") or ""): t for t in db.get("tags") or [] if isinstance(t, dict)}
+            names = {str(t.get("name") or "").casefold() for t in db.get("tags") or [] if isinstance(t, dict)}
+            for t in payload.get("tags") or []:
+                if not isinstance(t, dict) or not t.get("id") or not t.get("name"):
+                    continue
+                tid, tname = str(t["id"]), str(t["name"])
+                if tid in by_id:
+                    by_id[tid].update(t)
+                    overwritten += 1
+                elif tname.casefold() not in names:
+                    db.setdefault("tags", []).append(dict(t))
+                    names.add(tname.casefold())
+                    added += 1
+            assignments = db.setdefault("assignments", {})
+            for k, v in (payload.get("assignments") or {}).items():
+                if isinstance(k, str):
+                    assignments[k] = v
+            downloader_tags._save(db)
+    except Exception:
+        return {"added": added, "overwritten": overwritten}
+    return {"added": added, "overwritten": overwritten}
 
 
 def apply_import(token: str) -> dict:
@@ -297,13 +454,17 @@ def apply_import(token: str) -> dict:
             project_store._save_registry(reg)
             # 4) Cookie 合并导入：同名覆盖、异名追加、现有记录不删除；默认选用指针恢复
             cred_result = credential_store.merge_payload(meta.get("credentials") or {})
+            # 5) 标签库（含记录绑定）合并导入
+            tags_result = _merge_tags(meta.get("tags") or {})
     finally:
         staged.unlink(missing_ok=True)
     return {
         "imported": imported,
         "overwritten": overwritten,
         "added": imported - overwritten,
+        "mode": meta.get("export_mode", MODE_FULL),
         "cookies": cred_result,
+        "tags": tags_result,
     }
 
 

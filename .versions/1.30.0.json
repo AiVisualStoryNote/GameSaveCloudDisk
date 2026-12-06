@@ -1,0 +1,63 @@
+{
+  "version": "1.30.0",
+  "date": "2026-12-06",
+  "title": "百度大文件稳定高速上传 / 播放器多级目录树 / 导出导入双模式",
+  "summary": "本轮围绕三处真实使用痛点做重点升级。1) 百度网盘上传：研究 BaiduPCS-Go、百度开放平台文档与社区逆向资料后，确认 precreate 的 block_list 语义、content-md5/slice-md5/CRC32 秒传参数、superfile2 的 partoffset/vip 参数与 CDN 域名 expire=60 限制；据此重写上传链路——自适应分片与并发（<=64MB 用 8MB×8 并发，更大文件降为 4MB×4 并发以控制在途字节）、locateupload 的 server/bak_server/quic_server 全量域名轮转与 45 秒 TTL、单片指数退避 6 次重试、create 回包大小校验、分片秒传/断点续传与文件级重试兜底。实测 58MB 文件 24.5 秒上传成功，150MB 文件在旧策略（8MB×8 并发）下反复 write timeout、新策略（4MB×4 并发）53.5 秒稳定成功，且完整跑通 test 项目真实备份。2) 播放器目录下的拉框升级为多级目录树选择框：本地与三家云盘都能逐级展开、任意层级选中后加载该目录视频；云盘采用 | 分隔的目录 id 链路逐级校验，杜绝越权访问。3) 导出/导入改为「仅数据」「完整版」双模式，文件名分别带 __仅数据 / __完整版，导出过程展示进度条与实时日志，导入端完整兼容两种包并额外合并标签库。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "百度上传重写 passion/app/providers/baidu.py：precreate 附带 content-md5 / slice-md5（前 256KB）/ contentCrc32；superfile2 补齐 type=tmpfile / partoffset / vip 参数；locateupload 合并 server、bak_server、quic_server、host 并加 45 秒短 TTL；单片 6 次指数退避 + 随机抖动 + 轮换 CDN，失败仅重传该片；create 回包校验远端文件大小，不一致即触发全量兜底重传"
+    },
+    {
+      "type": "feature",
+      "desc": "百度上传自适应分片与并发：<=64MB 用 8MB 分片 / 8 并发；更大文件用 4MB 分片 / 4 并发（控制在途 <=16MB，消除代理写超时）；超大文件按 900 分片上限放大分片（最高 32MB）并相应降低并发，可覆盖网盘侧 4GB~20GB 上限；大文件按 offset 流式读取，内存占用恒定"
+    },
+    {
+      "type": "fix",
+      "desc": "core/engine.py 备份上传改为文件级失败隔离与重试：ProviderError 不再让整次备份中止，单文件最多重试 3 次（凭据失效除外），失败仅记入该文件并继续其余文件，最终按成功/失败数给出 partial 结果"
+    },
+    {
+      "type": "fix",
+      "desc": "百度文件级并发由 4 改为 1：单文件内部已有 4~8 分片并发，多文件再并发会把在途字节堆到 100MB+；实测 99MB 两文件并发耗时 124s，拆开串行约 40s，改后更稳更快"
+    },
+    {
+      "type": "feature",
+      "desc": "播放器目录选择框：新增 GET /api/projects/{name}/downloader/{cloud}/player/dir/children，懒加载本地同步目录与三家网盘备份目标目录下的多级子目录；本地 id 为相对路径并做 resolve 越界校验，云盘 id 为 | 连接的目录链路并逐级 list_dir 校验；_cloud_videos / _cloud_node / player_stream 同步支持多级目录"
+    },
+    {
+      "type": "feature",
+      "desc": "前端播放器把「目录」下拉框替换为多级目录树选择框（本地 / 百度 / 夸克 / 迅雷通用）：可逐级展开、面包屑回退、单击选中、双击展开，选中后自动加载该目录视频并记住每个来源上次选择的目录"
+    },
+    {
+      "type": "feature",
+      "desc": "导出/导入双模式：POST /api/data/export 接收 mode=data|full 并返回 job_id，GET /api/data/export/status 返回进度百分比与实时日志；仅数据导出排除备份历史与所有实际文件，保留项目目录、本地/网盘目录设置、网盘 Cookie、下载地址记录、下载平台凭证、标签与文件状态；完整导出包含全部数据与文件；文件名分别带 __仅数据 / __完整版"
+    },
+    {
+      "type": "feature",
+      "desc": "导入端兼容 data-export 与 full-export 两种清单：预览展示包类型与是否含快照，应用时合并标签库（按 id 覆盖 + 绑定合并），原有项目配置、下载器设置/历史/记录、Cookie 合并规则保持不变，两种包均完整无遗漏"
+    },
+    {
+      "type": "docs",
+      "desc": "README.md、docs/04-API接口说明文档.md、docs/使用说明.md 同步 v1.30.0：新增上传策略说明、播放器目录树说明、导出导入双模式与进度日志说明、新增 API 小节"
+    },
+    {
+      "type": "chore",
+      "desc": "以项目便携 Python 完成 py_compile、前端 node --check 与 Vue 模板标签平衡校验；真实百度账号完成 4MB/8MB/16MB/32MB 分片探测、58MB 与 150MB 上传对比、秒传参数验证、test 项目备份闭环、两种导出包与导入预览/应用实测"
+    }
+  ],
+  "files": [
+    "passion/app/providers/baidu.py",
+    "passion/app/core/engine.py",
+    "passion/app/core/downloader/cloud_media.py",
+    "passion/app/api/downloader.py",
+    "passion/app/core/data_transfer.py",
+    "passion/app/api/data.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    ".versions/1.30.0.json",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md"
+  ]
+}
