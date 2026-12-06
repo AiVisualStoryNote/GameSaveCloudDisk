@@ -244,9 +244,17 @@ const AppRoot = {
       dlgDlCookieEditor: { visible: false, cloud: null, platform: 'bilibili', editing: null, name: '', cookie_text: '', saving: false },
       drawerDlHistory: {
         visible: false, cloud: null, tab: 'url',
-        history: [], records: [], urlSelection: [], uploading: false,
+        history: [], records: [], favorites: [], urlSelection: [], uploading: false,
         recChecked: {},        // 已下载记录勾选状态：key -> bool，默认全部勾选
         recordsBusy: false,    // 删除 / 清理请求进行中
+        tableHeight: 520,      // 列表可视高度（打开抽屉时按窗口高度计算）
+        /* 下载历史：链接模糊搜索 / 时间范围 / 时间排序 / 分页 */
+        histQuery: { keyword: '', start: '', end: '', sort: 'asc', page: 1, pageSize: 50 },
+        /* 收藏夹（全局）：别名 + URL 双模糊搜索 / 时间范围 / 时间排序 / 分页 */
+        favQuery: { alias: '', url: '', start: '', end: '', sort: 'asc', page: 1, pageSize: 50 },
+        /* 加入收藏 / 修改别名 / 移除收藏 共用一个对话框（mode 区分） */
+        favDialog: { visible: false, mode: 'add', row: null, alias: '', busy: false, error: '' },
+        DL_PAGE_SIZES: [50, 100, 200, 300, 400, 500],
       },
       drawerSchemes: { visible: false, cloud: null, total: 0, groups: [] },
       dlgDlDir: { visible: false, loading: false, dirs: [], selected: null, syncPath: '', newName: '', creating: false, deleting: false },
@@ -1177,29 +1185,42 @@ const AppRoot = {
 
     /* ---------- 任务历史（URL 历史 + 已下载记录） ---------- */
     async openDlHistory(cloud) {
-      this.drawerDlHistory.cloud = cloud;
-      this.drawerDlHistory.tab = 'url';
-      this.drawerDlHistory.urlSelection = [];
-      this.drawerDlHistory.recChecked = {};
-      this.drawerDlHistory.recordsBusy = false;
-      this.drawerDlHistory.visible = true;
+      const d = this.drawerDlHistory;
+      d.cloud = cloud;
+      d.tab = 'url';
+      d.urlSelection = [];
+      d.recChecked = {};
+      d.recordsBusy = false;
+      // 列表最高高度贴齐抽屉可视区，超出由表格内部垂直滚动
+      d.tableHeight = Math.max(260, (window.innerHeight || 900) - 300);
+      d.histQuery.page = 1;
+      d.favQuery.page = 1;
+      d.favDialog.visible = false;
+      d.visible = true;
       try {
-        const [h, r] = await Promise.all([
+        const [h, r, f] = await Promise.all([
           api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/history`),
           api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/records`),
+          api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/favorites`),
         ]);
-        this.drawerDlHistory.history = h.history || [];
-        this.drawerDlHistory.records = (r.records || []);
+        d.history = h.history || [];
+        d.records = (r.records || []);
+        d.favorites = f.favorites || [];
         this.dlRecCheckAll(true);   // 已下载记录默认全选
       } catch (e) { ElMessage.error(e.message); }
     },
-    dlHistUse(row) {
-      this.dl.urlDraft = { ...this.dl.urlDraft, [this.drawerDlHistory.cloud]: row.url };
-      const detected = this.detectDlPlatform(row.url);
-      if (detected) this.dl.platformSel = { ...this.dl.platformSel, [this.drawerDlHistory.cloud]: 'auto' };
+    /* 「选用」把链接回填到「当前页面选中的网盘页签」的下载器输入框（v1.34.0） */
+    dlUseUrl(url) {
+      const cloud = this.activeCloud || this.drawerDlHistory.cloud;
+      this.dl.urlDraft = { ...this.dl.urlDraft, [cloud]: url };
+      const detected = this.detectDlPlatform(url);
+      if (detected) this.dl.platformSel = { ...this.dl.platformSel, [cloud]: 'auto' };
       this.drawerDlHistory.visible = false;
-      ElMessage.success('已把链接回填到下载器输入框');
+      const label = (this.cloudNames && this.cloudNames[cloud]) || '';
+      ElMessage.success(`已把链接回填到${label}下载器输入框`);
     },
+    dlHistUse(row) { this.dlUseUrl(row.url); },
+    favUse(row) { this.dlUseUrl(row.url); },
     async dlHistDeleteSelected() {
       const sel = this.drawerDlHistory.urlSelection || [];
       if (!sel.length) return;
@@ -1212,7 +1233,156 @@ const AppRoot = {
         const h = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.drawerDlHistory.cloud}/history`);
         this.drawerDlHistory.history = h.history || [];
         this.drawerDlHistory.urlSelection = [];
+        this.drawerDlHistory.histQuery.page = 1;
       } catch (e) { ElMessage.error(e.message); }
+    },
+
+    /* ---------- v1.34.0：下载历史 / 收藏夹的搜索、时间范围、排序、分页 ---------- */
+    dlHistFiltered() {
+      const q = this.drawerDlHistory.histQuery;
+      const kw = (q.keyword || '').trim().toLowerCase();
+      const list = (this.drawerDlHistory.history || []).filter((r) => {
+        if (kw && !String(r.url || '').toLowerCase().includes(kw)) return false;
+        const day = String(r.created_at || '').slice(0, 10);
+        if (q.start && day < q.start) return false;
+        if (q.end && day > q.end) return false;
+        return true;
+      });
+      list.sort((a, b) => {
+        const x = String(a.created_at || ''), y = String(b.created_at || '');
+        return q.sort === 'desc' ? y.localeCompare(x) : x.localeCompare(y);
+      });
+      return list;
+    },
+    dlHistPage() {
+      const q = this.drawerDlHistory.histQuery;
+      const list = this.dlHistFiltered();
+      const maxPage = Math.max(1, Math.ceil(list.length / q.pageSize));
+      const page = Math.min(q.page || 1, maxPage);
+      return list.slice((page - 1) * q.pageSize, page * q.pageSize);
+    },
+    dlHistSizeChange(v) {
+      this.drawerDlHistory.histQuery.pageSize = Number(v) || 50;
+      this.drawerDlHistory.histQuery.page = 1;
+    },
+    dlHistResetQuery() {
+      const d = this.drawerDlHistory;
+      d.histQuery.keyword = ''; d.histQuery.start = ''; d.histQuery.end = '';
+      d.histQuery.sort = 'asc'; d.histQuery.page = 1;
+    },
+    dlFavFiltered() {
+      const q = this.drawerDlHistory.favQuery;
+      const a = (q.alias || '').trim().toLowerCase();
+      const u = (q.url || '').trim().toLowerCase();
+      const list = (this.drawerDlHistory.favorites || []).filter((r) => {
+        if (a && !String(r.alias || '').toLowerCase().includes(a)) return false;
+        if (u && !String(r.url || '').toLowerCase().includes(u)) return false;
+        const day = String(r.created_at || '').slice(0, 10);
+        if (q.start && day < q.start) return false;
+        if (q.end && day > q.end) return false;
+        return true;
+      });
+      list.sort((x, y) => {
+        const sx = String(x.created_at || ''), sy = String(y.created_at || '');
+        return q.sort === 'desc' ? sy.localeCompare(sx) : sx.localeCompare(sy);
+      });
+      return list;
+    },
+    dlFavPage() {
+      const q = this.drawerDlHistory.favQuery;
+      const list = this.dlFavFiltered();
+      const maxPage = Math.max(1, Math.ceil(list.length / q.pageSize));
+      const page = Math.min(q.page || 1, maxPage);
+      return list.slice((page - 1) * q.pageSize, page * q.pageSize);
+    },
+    dlFavSizeChange(v) {
+      this.drawerDlHistory.favQuery.pageSize = Number(v) || 50;
+      this.drawerDlHistory.favQuery.page = 1;
+    },
+    dlFavResetQuery() {
+      const d = this.drawerDlHistory;
+      d.favQuery.alias = ''; d.favQuery.url = '';
+      d.favQuery.start = ''; d.favQuery.end = '';
+      d.favQuery.sort = 'asc'; d.favQuery.page = 1;
+    },
+
+    /* ---------- v1.34.0：加入收藏 / 修改别名 / 移除收藏（共用一个对话框） ---------- */
+    favDialogOpen(mode, row) {
+      const g = this.drawerDlHistory.favDialog;
+      g.mode = mode; g.row = row; g.busy = false; g.error = '';
+      g.alias = mode === 'rename' ? (row.alias || '') : '';
+      g.visible = true;
+    },
+    favDialogClose() {
+      const g = this.drawerDlHistory.favDialog;
+      if (g.busy) return;
+      g.visible = false; g.row = null; g.error = '';
+    },
+    favDialogTitle() {
+      const m = this.drawerDlHistory.favDialog.mode;
+      return m === 'add' ? '加入收藏夹' : m === 'rename' ? '修改别名' : '移除收藏';
+    },
+    favDialogDesc() {
+      const m = this.drawerDlHistory.favDialog.mode;
+      if (m === 'add') return '是否把这条下载历史加入到收藏夹？加入后它会从下载历史中移除，并转移到全局收藏夹里。';
+      if (m === 'rename') return '修改这条收藏的别名（不能为空，且不可与已有别名重复）。';
+      return '是否要移除这条记录？这条下载历史移除后会被还原到原来的项目、原来的网盘下载历史列表中。';
+    },
+    favDialogConfirmText() {
+      const m = this.drawerDlHistory.favDialog.mode;
+      return m === 'add' ? '加入收藏' : m === 'rename' ? '保存别名' : '确认移除';
+    },
+    async favDialogConfirm() {
+      const d = this.drawerDlHistory;
+      const g = d.favDialog;
+      if (g.busy || !g.row) return;
+      const mode = g.mode;
+      const alias = (g.alias || '').trim();
+      if (mode !== 'remove' && !alias) { g.error = '别名不能为空'; return; }
+      g.busy = true;
+      g.error = '';
+      let okMsg = '';
+      try {
+        const base = `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}`;
+        if (mode === 'add') {
+          const j = await api('POST', `${base}/favorites`, { history_id: g.row.id, alias });
+          d.history = j.history || [];       // 后端已从下载历史删除该条
+          d.histQuery.page = 1;
+          d.urlSelection = [];
+          await this.favReload();
+          okMsg = `已加入收藏夹：${alias}`;
+        } else if (mode === 'rename') {
+          const j = await api('PUT', `${base}/favorites/${encodeURIComponent(g.row.id)}/alias`, { alias });
+          const hit = d.favorites.find((f) => f.id === g.row.id);
+          if (hit) hit.alias = j.favorite.alias;
+          okMsg = '别名已更新';
+        } else {
+          const j = await api('DELETE', `${base}/favorites/${encodeURIComponent(g.row.id)}`);
+          await this.favReload();
+          await this.favReloadHistory();
+          okMsg = j.message || '已移除收藏';
+        }
+        // 先关闭高层级遮罩再弹全局提示，避免遮罩盖住 Element Plus 消息
+        g.visible = false; g.row = null;
+        if (okMsg) ElMessage.success(okMsg);
+      } catch (e) {
+        // 错误内联展示：遮罩层级高于全局 toast，用 ElMessage 会看不见
+        g.error = (e && e.message) || '操作失败，请重试';
+      } finally { g.busy = false; }
+    },
+    async favReload() {
+      const d = this.drawerDlHistory;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/favorites`);
+        d.favorites = j.favorites || [];
+      } catch (e) { /* 刷新失败静默，保留现有列表 */ }
+    },
+    async favReloadHistory() {
+      const d = this.drawerDlHistory;
+      try {
+        const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/history`);
+        d.history = j.history || [];
+      } catch (e) { /* 刷新失败静默 */ }
     },
     async dlRecordsUpload() {
       this.drawerDlHistory.uploading = true;

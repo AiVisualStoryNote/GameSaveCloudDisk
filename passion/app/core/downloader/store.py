@@ -530,6 +530,28 @@ def delete_history(project: str, cloud: str, ids: list) -> int:
         return removed
 
 
+def restore_history(project: str, cloud: str, rec: dict) -> bool:
+    """收藏夹「移除」时把记录还原到原项目 / 原网盘的下载历史（v1.34.0）。
+
+    按原记录 id 去重，避免重复还原同一条；返回是否真的插入了新记录。
+    """
+    if not isinstance(rec, dict) or not rec.get("url"):
+        return False
+    with _lock(project, cloud):
+        records = list_history(project, cloud)
+        rid = str(rec.get("id") or "")
+        if rid and any(str(r.get("id") or "") == rid for r in records):
+            return False
+        item = {
+            "id": rid or ("uh_" + uuid.uuid4().hex[:12]),
+            "url": str(rec["url"]),
+            "created_at": str(rec.get("created_at") or time.strftime("%Y-%m-%d %H:%M:%S")),
+        }
+        records.insert(0, item)
+        _write_json(_history_file(project, cloud), records[:URL_HISTORY_CAP])
+        return True
+
+
 # ============ 下载记录（文件元数据 + 封面） ============
 
 

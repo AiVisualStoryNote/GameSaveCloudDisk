@@ -8,7 +8,7 @@ from .. import config
 from ..core import project_store
 from ..core.downloader import cloud_media
 from ..core.downloader import store as dl_store
-from ..core.downloader import list_sources, schemes, tags, vod_series
+from ..core.downloader import favorites, list_sources, schemes, tags, vod_series
 from ..core.downloader.engine import downloader as dl_engine
 from ..core.downloader.engine import ffmpeg_path
 from ..core.downloader.list_sources import ListSourceError
@@ -722,3 +722,82 @@ def delete_tag(name: str, cloud: str, tag_id: str):
         return tags.delete_tag(tag_id)
     except tags.TagError as e:
         raise HTTPException(status_code=400, detail={"code": "TAG_ERROR", "message": str(e)})
+
+
+# ============ 收藏夹（v1.34.0：全局数据；下载历史 → 收藏 → 还原） ============
+
+
+@router.get("/favorites")
+def get_favorites(name: str, cloud: str):
+    """全局收藏夹清单：所有项目 × 所有网盘共用同一份数据。"""
+    _require(name, cloud)
+    return {"favorites": favorites.list_favorites()}
+
+
+@router.post("/favorites")
+def post_favorite(name: str, cloud: str, body: dict):
+    """把当前项目 / 网盘的一条下载历史加入收藏夹，并**从下载历史删除**。
+
+    收藏记录会带上来源 project / cloud / source_id / created_at，
+    移除收藏时可精确还原到原来的那一个下载历史列表。
+    """
+    _require(name, cloud)
+    hid = str(body.get("history_id") or "").strip()
+    if not hid:
+        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "缺少要收藏的下载历史"})
+    rec = next(
+        (r for r in dl_store.list_history(name, cloud)
+         if str(r.get("id") or "") == hid),
+        None,
+    )
+    if not rec:
+        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "该下载历史不存在或已被删除，请刷新后重试"})
+    try:
+        fav = favorites.add_favorite(
+            str(body.get("alias") or ""), rec.get("url"), rec.get("created_at"),
+            name, cloud, rec.get("id"),
+        )
+    except favorites.FavoriteError as e:
+        raise HTTPException(status_code=400, detail={"code": "FAVORITE_ERROR", "message": str(e)})
+    dl_store.delete_history(name, cloud, [hid])
+    return {"favorite": fav, "history": dl_store.list_history(name, cloud)}
+
+
+@router.put("/favorites/{fav_id}/alias")
+def put_favorite_alias(name: str, cloud: str, fav_id: str, body: dict):
+    """修改收藏别名：不能为空，且全局唯一不可重复。"""
+    _require(name, cloud)
+    try:
+        return {"favorite": favorites.rename_favorite(fav_id, str(body.get("alias") or ""))}
+    except favorites.FavoriteError as e:
+        raise HTTPException(status_code=400, detail={"code": "FAVORITE_ERROR", "message": str(e)})
+
+
+@router.delete("/favorites/{fav_id}")
+def delete_favorite(name: str, cloud: str, fav_id: str):
+    """移除收藏：从全局收藏夹删除，并还原到原项目 / 原网盘的下载历史。"""
+    _require(name, cloud)
+    try:
+        fav = favorites.remove_favorite(fav_id)
+    except favorites.FavoriteError as e:
+        raise HTTPException(status_code=400, detail={"code": "FAVORITE_ERROR", "message": str(e)})
+    project = str(fav.get("project") or "")
+    src_cloud = str(fav.get("cloud") or "")
+    cloud_label = {"baidu": "百度网盘", "quark": "夸克网盘", "xunlei": "迅雷云盘"}.get(
+        src_cloud, src_cloud or "原网盘"
+    )
+    restored = False
+    try:
+        project_store.project_path(project)
+    except ProjectError:
+        message = f"原项目「{project}」已不存在，无法还原到下载历史，该收藏已直接移除"
+    else:
+        restored = dl_store.restore_history(project, src_cloud, {
+            "id": fav.get("source_id") or "",
+            "url": fav.get("url"),
+            "created_at": fav.get("created_at"),
+        })
+        message = (f"已还原到原项目「{project}」/ {cloud_label} 的下载历史"
+                   if restored else "该记录已在下载历史中，无需重复还原")
+    return {"ok": True, "restored": restored, "message": message,
+            "project": project, "cloud": src_cloud}

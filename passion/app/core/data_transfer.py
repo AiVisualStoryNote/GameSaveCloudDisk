@@ -24,6 +24,7 @@ from typing import Callable, Optional
 from .. import config
 from . import project_store
 from .credential_store import credential_store
+from .downloader import favorites as downloader_favorites
 from .downloader import store as downloader_store
 from .downloader import tags as downloader_tags
 from .project_store import ProjectError
@@ -33,6 +34,7 @@ STAGING_DIR_NAME = "import_staging"
 CREDENTIALS_FILE = "credentials.json"
 DOWNLOADER_DIR_NAME = "下载器"
 TAGS_FILE = "downloader_tags.json"
+FAVORITES_FILE = "downloader_favorites.json"
 MODE_DATA = "data"
 MODE_FULL = "full"
 MODE_LABELS = {MODE_DATA: "仅数据", MODE_FULL: "完整版"}
@@ -104,6 +106,9 @@ def export_zip(dest_dir: str, mode: str = MODE_FULL,
     tags_path = config.DATA_DIR / TAGS_FILE
     if tags_path.is_file():
         add(TAGS_FILE, src=tags_path)
+    fav_path = downloader_favorites.favorite_file()
+    if fav_path.is_file():
+        add(FAVORITES_FILE, src=fav_path)
 
     for name in names:
         base = project_store.save_proj_dir() / name
@@ -290,9 +295,18 @@ def _read_zip_meta(z: zipfile.ZipFile) -> dict:
                 tags_payload = raw_tags
         except Exception:
             tags_payload = {}
+    favorites_payload = {}
+    if FAVORITES_FILE in names:
+        try:
+            raw_fav = json.loads(z.read(FAVORITES_FILE).decode("utf-8"))
+            if isinstance(raw_fav, dict):
+                favorites_payload = raw_fav
+        except Exception:
+            favorites_payload = {}
     return {
         "manifest": manifest, "reg_names": reg_names, "project_names": project_names,
         "credentials": credentials, "export_mode": export_mode, "tags": tags_payload,
+        "favorites": favorites_payload,
     }
 
 
@@ -348,6 +362,7 @@ def stage_import(data: bytes, filename: str) -> dict:
             "current": item.get("current"),
         }
     tag_count = len((meta.get("tags") or {}).get("tags") or [])
+    fav_count = len((meta.get("favorites") or {}).get("favorites") or [])
     return {
         "token": token,
         "file_name": filename,
@@ -360,7 +375,16 @@ def stage_import(data: bytes, filename: str) -> dict:
         "new": fresh,
         "credentials": cred_preview,
         "tags": tag_count,
+        "favorites": fav_count,
     }
+
+
+def _merge_favorites(payload: dict) -> dict:
+    """全局收藏夹合并导入（按 id 覆盖；别名冲突或数据损坏的条目跳过）。"""
+    try:
+        return downloader_favorites.import_merge(payload)
+    except Exception:
+        return {"added": 0, "overwritten": 0}
 
 
 def _merge_tags(payload: dict) -> dict:
@@ -482,9 +506,10 @@ def apply_import(token: str,
             report(89, "保存项目注册表、合并网盘 Cookie 与平台凭证…")
             project_store._save_registry(reg)
             cred_result = credential_store.merge_payload(meta.get("credentials") or {})
-            # 4) 标签库（含记录绑定）合并导入
-            report(95, "合并标签库与播放列表绑定…")
+            # 4) 标签库（含记录绑定）与全局收藏夹合并导入
+            report(95, "合并标签库、播放列表绑定与全局收藏夹…")
             tags_result = _merge_tags(meta.get("tags") or {})
+            favorites_result = _merge_favorites(meta.get("favorites") or {})
             report(99, "导入已写入完成，正在收尾…")
     finally:
         staged.unlink(missing_ok=True)
@@ -495,6 +520,7 @@ def apply_import(token: str,
         "mode": meta.get("export_mode", MODE_FULL),
         "cookies": cred_result,
         "tags": tags_result,
+        "favorites": favorites_result,
     }
 
 

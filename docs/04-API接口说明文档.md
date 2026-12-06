@@ -944,3 +944,44 @@ History 条目（实测结构）：
 
 > 本接口只删**本地**目录，不删除网盘上的任何文件；与「删除已下载记录」（8.6，仅删记录元数据、保留本地视频）是两个完全不同的操作。配套 `GET /directories` 列目录、`POST /directories` 新建目录。
 
+### 8.12 收藏夹接口（api/downloader.py，v1.34.0 新增）
+
+收藏夹数据文件为 `save_proj/data/downloader_favorites.json`，**全局唯一**，所有项目 × 所有网盘共用一份；URL 中的 `{name}` / `{cloud}` 仅用于校验项目与网盘合法，收藏记录自身携带 `project` / `cloud` / `source_id` 标记来源。存储层 `core/downloader/favorites.py` 使用 `RLock` + tmp/replace 原子写入。
+
+#### 8.12.1 `GET /favorites` — 收藏夹清单
+
+`GET /api/projects/{name}/downloader/{cloud}/favorites`
+
+响应 `{"favorites": [...]}`，按加入时间正序返回全量收藏；搜索、时间范围、时间排序与分页均由前端完成。单条结构：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 收藏唯一 id（`fv_` 前缀） |
+| `alias` | 别名，全局唯一（大小写不敏感）、非空、最长 40 字 |
+| `url` | 下载地址 |
+| `created_at` | 原下载历史的创建时间（用于排序与时间范围筛选） |
+| `favorited_at` | 加入收藏夹的时间 |
+| `project` / `cloud` | 来源项目名 / 来源网盘 id（`baidu` / `quark` / `xunlei`） |
+| `source_id` | 原下载历史记录 id，移除时用它精确还原 |
+
+#### 8.12.2 `POST /favorites` — 加入收藏（从下载历史转移）
+
+请求体：`{"history_id": "uh_xxx", "alias": "别名"}`。后端先校验 `history_id` 属于当前项目 / 网盘的下载历史，再校验别名（非空、≤40、全局唯一），写入全局收藏夹后**从下载历史删除该条**，实现「转移」而非「复制」。
+
+响应：`{"favorite": {...}, "history": [...]}`（`history` 为删除后的下载历史，前端可直接替换本地列表）。
+
+#### 8.12.3 `PUT /favorites/{fav_id}/alias` — 修改别名
+
+请求体 `{"alias": "新别名"}`；排除自身做全局唯一校验。响应 `{"favorite": {...}}`。
+
+#### 8.12.4 `DELETE /favorites/{fav_id}` — 移除并还原
+
+从全局收藏夹删除，并按记录里的 `project` / `cloud` / `source_id` 把 URL、原 id、原时间还原到**原来的那一个下载历史列表**（`store.restore_history()` 按 id 去重，重复还原返回 `false`）。若原项目已不存在（`project_store.project_path()` 抛 `ProjectError`），则不再还原并在 `message` 中如实说明。
+
+响应：`{"ok": true, "restored": true|false, "message": "中文说明", "project": "...", "cloud": "..."}`；成功还原时 `message` 包含原项目名与中文网盘名，例如 `已还原到原项目「日漫JoJo」/ 百度网盘 的下载历史`。
+
+#### 8.12.5 错误与导入导出
+
+- 别名重复 / 空别名 / 收藏不存在 / 下载历史不存在：统一 HTTP 400 + `{"detail": {"code": "FAVORITE_ERROR" 或 "BAD_REQUEST", "message": "中文原因"}}`；
+- 全量导出包（仅数据版与完整版）新增 `downloader_favorites.json`；`POST /api/data/import/preview` 预览响应新增 `favorites` 字段表示收藏条数；应用导入时按 `id` 覆盖合并，别名冲突或结构损坏的条目跳过，统计写入导入结果 `favorites: {"added": n, "overwritten": n}`。
+

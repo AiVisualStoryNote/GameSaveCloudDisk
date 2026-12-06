@@ -1,0 +1,69 @@
+{
+  "version": "1.34.0",
+  "date": "2026-12-06",
+  "title": "任务历史抽屉新增全局收藏夹 / 下载历史与收藏夹分页筛选排序",
+  "summary": "百度、夸克、迅雷三家网盘下载器的任务历史抽屉新增「收藏夹」页签，数据全局唯一、所有项目与所有网盘共用；下载历史操作列加宽并拆分为「选用 / 收藏」两个不同颜色的链接，点击收藏时该条下载历史整条转移到全局收藏夹，移除时精确还原到原项目、原网盘、原下载历史；别名可点击修改、不能为空且全局唯一；两个列表均支持模糊搜索、时间范围筛选、正序/倒序时间排序与每页 50/100/200/300/400/500 分页，默认每页 50 且最早记录排第一位；收藏/别名输入框按暗色主题专门美化，全局收藏夹数据同时纳入全量数据导出与导入合并。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "新增全局收藏夹存储层 core/downloader/favorites.py：数据文件 save_proj/data/downloader_favorites.json 全局唯一，所有项目 × 所有网盘共用一份，与项目级 url_history.json 完全解耦；RLock + tmp/replace 原子写入；提供 list_favorites / add_favorite / remove_favorite / rename_favorite / import_merge"
+    },
+    {
+      "type": "feature",
+      "desc": "任务历史抽屉新增「收藏夹」页签（百度 / 夸克 / 迅雷三家统一）：列表字段为别名、URL 地址、时间、操作；别名文字可点击直接修改；URL 单行省略、悬浮显示完整地址"
+    },
+    {
+      "type": "feature",
+      "desc": "下载历史（URL）页签操作列由原「选用地址」简化为「选用」并加宽到 160px，同时新增「收藏」链接：两个操作水平排列、字体颜色区分（选用=主色蓝、收藏=警示橙、移除=危险红），去掉原单一按钮样式"
+    },
+    {
+      "type": "feature",
+      "desc": "点击「收藏」弹出暗色主题对话框：询问是否加入收藏夹、展示该条 URL、提供美化后的别名输入框（深色底 + 高对比文字 + 主色聚焦边框，无白底无低对比字）；确认「加入收藏」后后端把该条下载历史从原列表删除并写入全局收藏夹，实现「转移」而非「复制」"
+    },
+    {
+      "type": "feature",
+      "desc": "收藏记录保存来源 project / cloud / source_id / created_at / url / alias；点击收藏夹「移除」先弹二次确认对话框，确认后从收藏夹删除并精确还原到原来项目、原来网盘、原来那一个下载历史列表（保留原 id、URL 与时间），原项目已删除时如实提示无法还原"
+    },
+    {
+      "type": "feature",
+      "desc": "「选用」统一改为回填到「当前页面选中的网盘页签」的下载器 URL 输入框（activeCloud），而非固定写入打开抽屉时的网盘；百度页签填百度、夸克页签填夸克、迅雷页签填迅雷，并自动重置该页签解析方案为 auto"
+    },
+    {
+      "type": "feature",
+      "desc": "别名管理：点击别名弹出修改对话框并带出当前别名；不能为空、最长 40 字、全局唯一且大小写不敏感；修改时排除自身，重复或空值由后端返回中文错误并在对话框内联展示"
+    },
+    {
+      "type": "feature",
+      "desc": "下载历史与收藏夹均支持分页：常用分页器可选每页 50 / 100 / 200 / 300 / 400 / 500，默认 50；列表最高高度贴齐抽屉可视区（按窗口高度计算），超出由表格内部垂直滚动，抽屉 body 另有兜底滚动"
+    },
+    {
+      "type": "feature",
+      "desc": "下载历史支持 URL 模糊搜索、时间范围筛选、时间正序/倒序切换；收藏夹支持别名 + URL 双模糊搜索、时间范围筛选、时间正序/倒序切换；两者默认排序均为最早记录排第一位，并提供「重置」按钮"
+    },
+    {
+      "type": "feature",
+      "desc": "全量数据导出包新增 downloader_favorites.json（仅数据版与完整版均包含），导入预览显示收藏条数，应用导入时按 id 覆盖合并、别名冲突或损坏条目跳过；全局收藏夹数据可随迁移换机"
+    },
+    {
+      "type": "refactor",
+      "desc": "收藏/别名/移除共用一个自绘对话框，用 Vue Teleport 挂到 body 并配高层级 fixed 遮罩，避免 #app 自带 z-index:1 堆叠上下文导致被抽屉或播放器遮挡；成功提示先关遮罩再弹全局 toast，错误改为对话框内联展示，避免高层级遮罩盖住 Element Plus 消息"
+    },
+    {
+      "type": "docs",
+      "desc": "同步 README 顶部版本徽章/当前版本行与功能条目、docs/04-API接口说明文档.md 新增 8.12 收藏夹接口与导出包字段、docs/使用说明.md 新增第 12 章「任务历史收藏夹」使用说明"
+    }
+  ],
+  "files": [
+    "passion/app/core/downloader/favorites.py",
+    "passion/app/core/downloader/store.py",
+    "passion/app/api/downloader.py",
+    "passion/app/core/data_transfer.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md",
+    "README.md",
+    ".versions/1.34.0.json"
+  ]
+}
