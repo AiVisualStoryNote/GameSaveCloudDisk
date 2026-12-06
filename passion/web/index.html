@@ -718,8 +718,38 @@
       </template>
     </el-dialog>
 
+    <!-- ============ 导入进度对话框（v1.32.0：大包导入期间进度条 + 实时日志） ============ -->
+    <el-dialog v-model="dlgImportProgress.visible" :title="dlgImportProgress.status === 'running' ? '正在导入…' : (dlgImportProgress.status === 'success' ? '导入完成' : '导入失败')"
+               width="660px" align-center :close-on-click-modal="false" :show-close="false">
+      <div class="export-progress-wrap">
+        <el-progress :percentage="dlgImportProgress.progress" :stroke-width="14" :status="dlgImportProgress.status === 'failed' ? 'exception' : (dlgImportProgress.status === 'success' ? 'success' : '')" />
+        <div class="export-progress-meta">
+          <span>{{ dlgImportProgress.status === 'running' ? '正在写入项目数据，请勿关闭程序…' : (dlgImportProgress.status === 'success' ? '导入已全部完成' : '导入未完成') }}</span>
+          <b>{{ dlgImportProgress.progress }}%</b>
+        </div>
+        <div class="export-log-box" ref="importLogBox">
+          <div v-for="(line, i) in dlgImportProgress.logs" :key="i" class="export-log-line">{{ line }}</div>
+          <div v-if="!dlgImportProgress.logs.length" class="export-log-empty">正在准备导入任务…</div>
+        </div>
+        <div v-if="dlgImportProgress.error" class="export-error">{{ dlgImportProgress.error }}</div>
+        <div v-if="dlgImportProgress.result" class="export-result-file">
+          <span>结果：</span><b>新增 {{ dlgImportProgress.result.added || 0 }} 个、覆盖 {{ dlgImportProgress.result.overwritten || 0 }} 个项目</b>
+          <span class="export-result-path" v-if="dlgImportProgress.result.cookies">Cookie 新增 {{ dlgImportProgress.result.cookies.added || 0 }} 条、覆盖 {{ dlgImportProgress.result.cookies.overwritten || 0 }} 条</span>
+        </div>
+      </div>
+      <template #footer>
+        <div class="export-footer">
+          <div class="flex-sp"></div>
+          <el-button type="primary" :disabled="dlgImportProgress.status === 'running'" @click="importClose">关闭</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
     <!-- ============ 网盘目录浏览器对话框 ============ -->
     <el-dialog v-model="dlgCloud.visible" :title="'浏览 ' + (dlgCloud.cloud ? cloudNames[dlgCloud.cloud] : '') + ' · 选择备份目标文件夹'" width="820px" top="6vh">
+      <!-- 打开即 loading：遮罩覆盖工具栏 + 面包屑 + 表格整个主体，
+           直到目录数据加载完成后才解除，避免"先显示无 loading、过一会儿才 loading"的跳变 -->
+      <div v-loading="dlgCloud.loading" element-loading-text="正在读取网盘目录，请稍候…" element-loading-background="rgba(0, 0, 0, 0.45)">
       <div class="dlg-toolbar">
         <el-button size="small" :disabled="dlgCloud.stack.length <= 1" @click="cloudUp"><el-icon><Back /></el-icon></el-button>
         <el-button size="small" @click="cloudLoad"><el-icon><Refresh /></el-icon></el-button>
@@ -741,7 +771,7 @@
           <span class="crumb-seg" :class="{ current: i === dlgCloud.stack.length - 1 }" @click="dlgCloud.stack.length = i + 1; cloudLoad()">{{ seg.name }}</span>
         </template>
       </div>
-      <el-table :data="dlgCloud.nodes" size="small" v-loading="dlgCloud.loading" height="380" empty-text="此文件夹为空" class="dlg-cloud-table"
+      <el-table :data="dlgCloud.nodes" size="small" height="380" empty-text="此文件夹为空" class="dlg-cloud-table"
                 highlight-current-row @current-change="dlgCloud.selected = $event"
                 @row-dblclick="row => cloudOpen(row)">
         <el-table-column label="名称" min-width="280">
@@ -762,12 +792,13 @@
           <template #default="{ row }">{{ fmtTime(row.mtime) }}</template>
         </el-table-column>
       </el-table>
+      </div>
       <template #footer>
         <span class="dlg-footer-hint" style="float:left;line-height:32px">
-          {{ dlgCloud.selected && dlgCloud.selected.is_dir ? '已选中文件夹：' + dlgCloud.selected.name : '未选中文件夹（单击选中文件夹行 → 点「确定」；双击进入浏览）' }}
+          {{ dlgCloud.loading ? '正在读取网盘目录…' : (dlgCloud.selected && dlgCloud.selected.is_dir ? '已选中文件夹：' + dlgCloud.selected.name : '未选中文件夹（单击选中文件夹行 → 点「确定」；双击进入浏览）') }}
         </span>
         <el-button @click="dlgCloud.visible = false">取消</el-button>
-        <el-button type="primary" :disabled="!dlgCloud.selected || !dlgCloud.selected.is_dir" @click="cloudChoose">确定</el-button>
+        <el-button type="primary" :disabled="dlgCloud.loading || !dlgCloud.selected || !dlgCloud.selected.is_dir" @click="cloudChoose">确定</el-button>
       </template>
     </el-dialog>
 
@@ -1623,6 +1654,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.31.0"></script>
+  <script src="/app.js?v=1.32.0"></script>
 </body>
 </html>

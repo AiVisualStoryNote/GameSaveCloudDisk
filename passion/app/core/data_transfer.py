@@ -171,6 +171,8 @@ def export_zip(dest_dir: str, mode: str = MODE_FULL,
 
 _export_jobs: dict[str, dict] = {}
 _export_jobs_lock = threading.Lock()
+_import_jobs: dict[str, dict] = {}
+_import_jobs_lock = threading.Lock()
 
 
 def start_export(dest_dir: str, mode: str) -> str:
@@ -392,8 +394,17 @@ def _merge_tags(payload: dict) -> dict:
     return {"added": added, "overwritten": overwritten}
 
 
-def apply_import(token: str) -> dict:
-    """按 token 应用暂存的导出包：覆盖式合并导入到 save_proj。"""
+def apply_import(token: str,
+                 on_progress: Optional[Callable[[int, str], None]] = None) -> dict:
+    """按 token 应用暂存的导出包：覆盖式合并导入到 save_proj。
+
+    ``on_progress(pct, msg)`` 供后台任务上报进度与日志（大包不再长时间无反馈）；
+    不传时行为与旧版完全一致，``POST /data/import/apply`` 仍可直接同步调用。
+    """
+    def report(pct: int, msg: str) -> None:
+        if on_progress:
+            on_progress(max(0, min(100, pct)), msg)
+
     token = (token or "").strip()
     if not token or "/" in token or "\\" in token or ".." in token:
         raise DataError("导入凭证不合法")
@@ -401,17 +412,28 @@ def apply_import(token: str) -> dict:
     if not staged.exists():
         raise DataError("导入会话已过期，请重新选择导出包", status=404)
     try:
+        size_mb = staged.stat().st_size / (1024 * 1024)
+        report(2, f"开始导入导出包（{size_mb:.1f} MB），正在读取清单…")
         with zipfile.ZipFile(staged) as z:
+            infos = z.infolist()
             meta = _read_zip_meta(z)
+            names = meta["project_names"]
+            report(8, f"清单读取完成：共 {len(names)} 个项目、{len(infos)} 个条目")
             sp_root = project_store.save_proj_dir()
             reg = project_store.ensure_registry()
             imported = overwritten = 0
-            for n in meta["project_names"]:
+            total = max(1, len(names))
+            dl_prefix = f"{DOWNLOADER_DIR_NAME}/"
+            for pi, n in enumerate(names):
+                base = 8 + int(80 * pi / total)
+                span = max(1, int(80 * (pi + 1) / total) - int(80 * pi / total))
+                report(base, f"[{pi + 1}/{len(names)}] 导入项目「{n}」…")
                 prefix = _proj_prefix(n)
                 # 1) 项目配置：读出 project.json → 调度运行态复位为停止 → 原子写回
                 try:
                     pdata = json.loads(z.read(f"{prefix}project.json").decode("utf-8"))
                 except Exception:
+                    report(base + span, f"[{pi + 1}/{len(names)}] 项目「{n}」配置损坏，已跳过")
                     continue  # 单项目损坏跳过，不影响其余
                 for cfg in (pdata.get("clouds") or {}).values():
                     if isinstance(cfg, dict):
@@ -422,14 +444,15 @@ def apply_import(token: str) -> dict:
                 (pdir / "project.json").write_text(
                     json.dumps(pdata, ensure_ascii=False, indent=2), encoding="utf-8")
                 # 2) 其余文件（file_states.json、备份历史快照、下载器数据）逐条解压覆盖
-                for info in z.infolist():
-                    if info.is_dir() or not info.filename.startswith(prefix):
-                        continue
+                #    先收集条目，便于按文件数细分进度，大包也能持续看到日志。
+                entries = [
+                    info for info in infos
+                    if not info.is_dir() and info.filename.startswith(prefix)
+                    and info.filename[len(prefix):] not in ("project.json", "")
+                ]
+                for k, info in enumerate(entries):
                     rel = info.filename[len(prefix):]
-                    if rel in ("project.json", ""):
-                        continue
                     # 下载器凭证明文 JSON：按本机密钥重新加密落盘（合并导入），不落明文
-                    dl_prefix = f"{DOWNLOADER_DIR_NAME}/"
                     if rel.startswith(dl_prefix) and rel.endswith("cookies.json"):
                         parts = rel[len(dl_prefix):].split("/")
                         if len(parts) == 2 and parts[0] in config.CLOUD_IDS:
@@ -438,24 +461,31 @@ def apply_import(token: str) -> dict:
                                 downloader_store.import_payload(n, parts[0], {"cookies": db})
                             except Exception:
                                 pass  # 下载器数据损坏不阻断项目导入
-                        continue
-                    target = _safe_target(pdir, rel)
-                    if target is None:
-                        continue  # 越界条目跳过
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with z.open(info) as src, open(target, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
+                    else:
+                        target = _safe_target(pdir, rel)
+                        if target is None:
+                            continue  # 越界条目跳过
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with z.open(info) as src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                    if len(entries) >= 20 and (k + 1) % 20 == 0:
+                        report(base + int(span * (k + 1) / len(entries)),
+                               f"  「{n}」已处理 {k + 1}/{len(entries)} 个文件…")
                 imported += 1
                 if n in reg:
                     overwritten += 1
                 else:
                     reg.append(n)
+                report(base + span,
+                       f"[{pi + 1}/{len(names)}] 项目「{n}」完成（{len(entries)} 个文件）")
             # 3) 注册表合并保存（现有不冲突项目保持原样）
+            report(89, "保存项目注册表、合并网盘 Cookie 与平台凭证…")
             project_store._save_registry(reg)
-            # 4) Cookie 合并导入：同名覆盖、异名追加、现有记录不删除；默认选用指针恢复
             cred_result = credential_store.merge_payload(meta.get("credentials") or {})
-            # 5) 标签库（含记录绑定）合并导入
+            # 4) 标签库（含记录绑定）合并导入
+            report(95, "合并标签库与播放列表绑定…")
             tags_result = _merge_tags(meta.get("tags") or {})
+            report(99, "导入已写入完成，正在收尾…")
     finally:
         staged.unlink(missing_ok=True)
     return {
@@ -466,6 +496,66 @@ def apply_import(token: str) -> dict:
         "cookies": cred_result,
         "tags": tags_result,
     }
+
+
+def start_import(token: str) -> str:
+    """启动后台导入任务，返回 job_id；前端轮询 import_status 获取进度与日志。
+
+    与导出任务对称：确认导入后立刻返回，前端打开进度对话框轮询，避免大包
+    在同步请求期间界面长时间无任何反馈。
+    """
+    token = (token or "").strip()
+    if not token or "/" in token or "\\" in token or ".." in token:
+        raise DataError("导入凭证不合法")
+    staged = _staging_dir() / f"{token}.zip"
+    if not staged.exists():
+        raise DataError("导入会话已过期，请重新选择导出包", status=404)
+    with _import_jobs_lock:
+        job_id = f"import_{int(time.time())}_{len(_import_jobs) + 1}"
+        job = {
+            "job_id": job_id, "status": "running", "progress": 0,
+            "logs": [], "error": "", "result": {},
+            "file_name": staged.name, "mode": "",
+        }
+        _import_jobs[job_id] = job
+
+    def on_progress(pct: int, msg: str) -> None:
+        with _import_jobs_lock:
+            job["progress"] = pct
+            job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            del job["logs"][:-300]
+
+    def worker() -> None:
+        try:
+            result = apply_import(token, on_progress)
+            with _import_jobs_lock:
+                job["result"] = result
+                job["mode"] = result.get("mode", "")
+                job["status"] = "success"
+                job["progress"] = 100
+                job["logs"].append(
+                    f"[{time.strftime('%H:%M:%S')}] 导入完成：新增 {result['added']} 个、"
+                    f"覆盖 {result['overwritten']} 个项目"
+                )
+        except Exception as e:  # noqa: BLE001 - 任务线程必须落终态
+            with _import_jobs_lock:
+                job["status"] = "failed"
+                job["error"] = getattr(e, "message", str(e))
+                job["logs"].append(f"[{time.strftime('%H:%M:%S')}] 导入失败：{job['error']}")
+                job["logs"].append(traceback.format_exc()[-400:])
+
+    threading.Thread(target=worker, daemon=True, name="gscd-import").start()
+    return job_id
+
+
+def import_status(job_id: str) -> dict:
+    with _import_jobs_lock:
+        job = _import_jobs.get((job_id or "").strip())
+        if not job:
+            raise DataError("导入任务不存在或已结束", status=404)
+        out = dict(job)
+        out["logs"] = list(job["logs"])
+        return out
 
 
 def cleanup_staging(max_age_hours: float = 24) -> None:

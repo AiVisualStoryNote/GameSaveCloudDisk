@@ -1,0 +1,46 @@
+{
+  "version": "1.32.0",
+  "date": "2026-12-06",
+  "title": "导入全程 loading 与进度日志 / 备份目标对话框打开即 loading",
+  "summary": "本轮聚焦大体积导出包导入时的「界面无反馈」与网盘目录对话框的 loading 时序问题。1) 导入体验：旧实现选文件后用一次同步 fetch 上传并分析 ZIP（完整版实测 1.3GB、预览耗时 3.18 秒），期间界面完全无反应；确认导入后又是一次同步 fetch 写入，同样无任何反馈。新版在选到文件的瞬间即弹出 Element Plus 全屏 loading（覆盖读取本地文件、上传、服务端解压分析全过程并锁定界面），分析完成后才弹出确认框；点「开始导入」后同步打开进度对话框（首帧即显示进度条与准备日志），后端新增 POST /api/data/import/start 把 apply_import 放入后台线程并返回 job_id，GET /api/data/import/status 供前端 600ms 轮询进度百分比与实时日志。apply_import 增加 on_progress 回调，按「读取清单 → 逐项目配置与文件解压（每 20 个文件细分上报）→ 注册表/Cookie 合并 → 标签库合并」分阶段上报，日志上限 300 条；旧同步接口 POST /api/data/import/apply 保留兼容。实测完整版 1.3GB 包启动导入仅 0.043 秒非阻塞、进度 8→12→40→…→72→100 渐进、20 条实时日志、终态 success，导入后 5 个项目清单完整。2) 备份目标目录对话框：旧实现先 visible=true（此时 loading 仍为 false、还可能残留上次列表），再 await loadCaps / resolve 自动定位，最后 cloudLoad 才置 loading=true，出现「先显示无 loading、过一会儿才 loading」的跳变。新版在 visible=true 之前同步置 loading=true、清空 nodes/selected，并把 loadCaps、自动定位、首屏列目录全部纳入 loading 覆盖，用 finally 兜底解除；模板把 v-loading 从表格提升到包裹工具栏/面包屑/表格的整个主体，footer「确定」按钮同步禁用，footer 提示改为「正在读取网盘目录…」。3) 真实网盘端到端实测：用户导入有效凭证后，百度/夸克/迅雷账号接口与根目录列表均 200；百度与夸克真实视频经 /player/stream 返回 206 video/mp4 + Content-Range + 标准 MP4 ftyp 头（多级目录 trail 逐级校验通过）；迅雷文件详情确认含 1 条 medias 播放链接，隔离测试目录上传的小 MP4 直链同样返回 206 与 MP4 字节；三家均在自建 __GSCD_SMOKE_* 目录内完成 mkdir/上传/直链/delete_same_names 清空/delete_dir 删除闭环，测试目录全部清理无残留。观察到夸克/迅雷存在约 0.5 秒的写-索引分离延迟（上传后立刻列目录看不到文件，等待后可见），该延迟不影响覆盖备份（清空发生在上传之前且针对的是早已可见的旧数据），实测等待索引后清空结果为空。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "core/data_transfer.py：apply_import 增加 on_progress(pct,msg) 分阶段进度与日志回调，按读取清单/逐项目配置与文件解压（每 20 文件细分）/注册表与 Cookie 合并/标签库合并上报；新增 _import_jobs 与 start_import(token)、import_status(job_id)，把导入放入后台线程，与导出任务对称"
+    },
+    {
+      "type": "feature",
+      "desc": "api/data.py：新增 POST /api/data/import/start（立即返回 job_id）与 GET /api/data/import/status（进度、实时日志、终态统计）；保留 POST /api/data/import/apply 同步语义供兼容调用"
+    },
+    {
+      "type": "feature",
+      "desc": "web/app.js：importData 选到文件即 ElLoading.service 全屏遮罩（覆盖 arrayBuffer 读取、上传、服务端分析），分析完成才弹确认框；确认后同步置 dlgImportProgress.visible 打开进度对话框，再启动后台任务；新增 importOpenProgress/importPoll/importClose 轮询进度、自动滚动日志、成功后刷新项目列表"
+    },
+    {
+      "type": "feature",
+      "desc": "web/index.html：新增「正在导入…/导入完成/导入失败」进度对话框（进度条 + 实时日志框 + 错误区 + 结果统计 + 关闭按钮），复用导出进度的 export-progress-wrap/export-log-box 等样式"
+    },
+    {
+      "type": "fix",
+      "desc": "备份目标目录对话框 loading 时序：openCloudBrowser 在 visible=true 之前同步置 loading=true 并清空 nodes/selected，loadCaps/自动定位 resolve/首屏 cloudLoad 全程处于 loading 覆盖，finally 兜底解除；模板把 v-loading 提升为覆盖工具栏+面包屑+表格的整个主体，footer 确定按钮禁用、提示文案改为「正在读取网盘目录…」"
+    },
+    {
+      "type": "docs",
+      "desc": "README.md 顶部版本徽章与「当前版本」行同步 v1.32.0；docs/04-API接口说明文档.md 新增导入后台任务接口与进度说明；docs/使用说明.md 补充导入体验与备份目标对话框 loading 说明"
+    },
+    {
+      "type": "chore",
+      "desc": "版本与验证：.versions/1.32.0.json；后端 py_compile、前端 node --check、Vue 运行时模板编译（改动片段）、服务重启健康检查；导入链路冒烟 15/15、完整版 1.3GB 大包 7/7；真实三家网盘账号/目录/播放流（百度 206 video/mp4、夸克 206 video/mp4 多级 trail、迅雷 medias 播放链接）与隔离写入闭环全部通过"
+    }
+  ],
+  "files": [
+    "passion/app/api/data.py",
+    "passion/app/core/data_transfer.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    ".versions/1.32.0.json",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md"
+  ]
+}

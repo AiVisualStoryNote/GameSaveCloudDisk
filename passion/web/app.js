@@ -39,6 +39,7 @@ function ElNotification(options) {
 }
 
 const { ElMessageBox } = ElementPlus;
+const ElLoading = ElementPlus.ElLoading;   // 选择导出包 / 分析阶段的全屏遮罩，避免大文件期间界面无反馈
 
 /* ================= 工具 ================= */
 function fmtBytes(n) {
@@ -172,6 +173,10 @@ const AppRoot = {
       dlgExportProgress: {                              // 导出进度 + 日志
         visible: false, jobId: '', status: '', progress: 0, logs: [],
         file: '', file_name: '', error: '', _timer: null,
+      },
+      dlgImportProgress: {                              // 导入进度 + 实时日志（v1.32.0）
+        visible: false, jobId: '', status: '', progress: 0, logs: [],
+        error: '', result: null, _timer: null,
       },
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '', selected: null, deleting: false },
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
@@ -2677,48 +2682,106 @@ const AppRoot = {
       input.onchange = async () => {
         const file = input.files && input.files[0];
         if (!file) return;
+        // ① 选到文件立即全屏 loading：覆盖「读取本地文件 + 上传 + 服务端解压分析」全过程。
+        //    大包分析可能耗时数秒到数十秒，期间锁定界面，避免用户以为卡死而重复操作。
+        const loading = ElLoading.service({
+          lock: true, fullscreen: true,
+          text: `正在读取并分析导出包「${file.name}」，请稍候…`,
+          background: 'rgba(0, 0, 0, 0.55)',
+        });
+        let j;
         try {
-          // 预览：上传原始字节流（零依赖，免 multipart）
+          const buf = await file.arrayBuffer();
           const r = await fetch('/api/data/import/preview', {
             method: 'POST',
             headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name) },
-            body: await file.arrayBuffer(),
+            body: buf,
           });
-          const j = await r.json();
+          j = await r.json();
           if (!r.ok) throw new Error((j.detail && j.detail.message) || j.message || ('HTTP ' + r.status));
-          const line = (arr) => arr.map((n) => '「' + n + '」').join('、');
-          let detail = `导出包类型：${j.mode_label || '完整版'}\n导出时间：${j.exported_at || '—'}\n共 ${j.projects.length} 个项目\n`;
-          if (j.new.length) detail += `新增导入 ${j.new.length} 个：${line(j.new)}\n`;
-          if (j.overwrite.length) detail += `覆盖现有 ${j.overwrite.length} 个（同名项目数据将被覆盖）：${line(j.overwrite)}\n`;
-          detail += j.snapshots_included
-            ? '备份历史快照与相关文件一并导入（同名文件覆盖）\n'
-            : '本包为仅数据导出，不含备份历史与文件；项目设置与凭证照常导入\n';
-          detail += '现有其他不冲突的项目不受影响、不会被移除\n';
-          const cloudNames2 = { baidu: '百度网盘', quark: '夸克网盘', xunlei: '迅雷云盘' };
-          const cred = j.credentials || {};
-          const credLines = Object.keys(cred)
-            .filter((c) => cred[c] && cred[c].total)
-            .map((c) => `· ${cloudNames2[c] || c}：Cookie ${cred[c].total} 条（新增 ${(cred[c].new || []).length}、覆盖 ${(cred[c].overwrite || []).length}），默认选用恢复为「${cred[c].current || '无'}」`);
-          if (credLines.length) detail += `Cookie 记录合并导入（同名覆盖、异名追加，现有 Cookie 不会被删除）\n${credLines.join('\n')}\n`;
-          else detail += '导出包内无 Cookie 记录\n';
-          if (j.tags) detail += `标签库：${j.tags} 个标签（按 id 合并导入）\n`;
-          try {
-            await ElMessageBox.confirm(h('p', { style: 'white-space:pre-line;line-height:1.7;margin:0' }, detail), '确认导入', {
-              confirmButtonText: '开始导入', cancelButtonText: '取消', type: 'warning',
-            });
-          } catch (_) { return; }
-          const r2 = await fetch('/api/data/import/apply', {
+        } catch (e) { ElMessage.error(e.message); return; }
+        finally { loading.close(); }
+
+        const line = (arr) => arr.map((n) => '「' + n + '」').join('、');
+        let detail = `导出包类型：${j.mode_label || '完整版'}\n导出时间：${j.exported_at || '—'}\n共 ${j.projects.length} 个项目\n`;
+        if (j.new.length) detail += `新增导入 ${j.new.length} 个：${line(j.new)}\n`;
+        if (j.overwrite.length) detail += `覆盖现有 ${j.overwrite.length} 个（同名项目数据将被覆盖）：${line(j.overwrite)}\n`;
+        detail += j.snapshots_included
+          ? '备份历史快照与相关文件一并导入（同名文件覆盖）\n'
+          : '本包为仅数据导出，不含备份历史与文件；项目设置与凭证照常导入\n';
+        detail += '现有其他不冲突的项目不受影响、不会被移除\n';
+        const cloudNames2 = { baidu: '百度网盘', quark: '夸克网盘', xunlei: '迅雷云盘' };
+        const cred = j.credentials || {};
+        const credLines = Object.keys(cred)
+          .filter((c) => cred[c] && cred[c].total)
+          .map((c) => `· ${cloudNames2[c] || c}：Cookie ${cred[c].total} 条（新增 ${(cred[c].new || []).length}、覆盖 ${(cred[c].overwrite || []).length}），默认选用恢复为「${cred[c].current || '无'}」`);
+        if (credLines.length) detail += `Cookie 记录合并导入（同名覆盖、异名追加，现有 Cookie 不会被删除）\n${credLines.join('\n')}\n`;
+        else detail += '导出包内无 Cookie 记录\n';
+        if (j.tags) detail += `标签库：${j.tags} 个标签（按 id 合并导入）\n`;
+        try {
+          await ElMessageBox.confirm(h('p', { style: 'white-space:pre-line;line-height:1.7;margin:0' }, detail), '确认导入', {
+            confirmButtonText: '开始导入', cancelButtonText: '取消', type: 'warning',
+          });
+        } catch (_) { return; }
+
+        // ② 点下「开始导入」同步打开进度对话框（不等网络请求），随后启动后台任务并轮询，
+        //    大包写入期间进度条 + 实时日志持续可见，不再出现空白等待。
+        const d = this.dlgImportProgress;
+        clearTimeout(d._timer);
+        d.visible = true; d.jobId = ''; d.status = 'running';
+        d.progress = 0; d.logs = []; d.error = ''; d.result = null;
+        try {
+          const r2 = await fetch('/api/data/import/start', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ token: j.token }),
           });
           const j2 = await r2.json();
           if (!r2.ok) throw new Error((j2.detail && j2.detail.message) || j2.message || ('HTTP ' + r2.status));
-          const ck = j2.cookies ? `；Cookie 新增 ${j2.cookies.added} 条、覆盖 ${j2.cookies.overwritten} 条` : '';
-          ElMessage.success(`导入完成：新增 ${j2.added} 个、覆盖 ${j2.overwritten} 个项目${ck}`);
-          this.loadProjects();
-        } catch (e) { ElMessage.error(e.message); }
+          d.logs.push('[' + new Date().toLocaleTimeString('zh-CN', { hour12: false }) + '] 导入任务已启动，正在准备…');
+          this.importOpenProgress(j2.job_id);
+        } catch (e) {
+          d.status = 'failed'; d.error = e.message;
+          d.logs.push('导入任务启动失败：' + e.message);
+        }
       };
       input.click();
+    },
+    importOpenProgress(jobId) {
+      const d = this.dlgImportProgress;
+      d.jobId = jobId;
+      d.status = 'running';
+      this.importPoll();
+    },
+    async importPoll() {
+      const d = this.dlgImportProgress;
+      if (!d.jobId || !d.visible) return;
+      try {
+        const j = await api('GET', `/api/data/import/status?job_id=${encodeURIComponent(d.jobId)}`);
+        d.status = j.status || 'running';
+        d.progress = j.progress || 0;
+        d.logs = (j.logs || []).slice(-200);
+        d.error = j.error || '';
+        d.result = j.result || null;
+        if (d.status === 'success') {
+          const r = d.result || {};
+          const ck = r.cookies ? `；Cookie 新增 ${r.cookies.added || 0} 条、覆盖 ${r.cookies.overwritten || 0} 条` : '';
+          ElMessage.success(`导入完成：新增 ${r.added || 0} 个、覆盖 ${r.overwritten || 0} 个项目${ck}`);
+          this.loadProjects();
+        } else if (d.status === 'failed') {
+          ElMessage.error('导入失败：' + (d.error || '请查看日志'));
+        }
+      } catch (e) {
+        d.status = 'failed'; d.error = e.message || '读取导入进度失败';
+      }
+      this.$nextTick(() => {
+        const box = this.$refs.importLogBox;
+        if (box) box.scrollTop = box.scrollHeight;
+      });
+      if (d.status === 'running' && d.visible) d._timer = setTimeout(() => this.importPoll(), 600);
+    },
+    importClose() {
+      clearTimeout(this.dlgImportProgress._timer);
+      this.dlgImportProgress.visible = false;
     },
 
     /* ---------- 网盘目录浏览器 ---------- */
@@ -2730,26 +2793,34 @@ const AppRoot = {
       } catch (e) { this.caps[cloud] = { search: 'none' }; }
     },
     async openCloudBrowser(cloud) {
-      await this.loadCaps(cloud);
       const d = this.dlgCloud;
       d.cloud = cloud;
       d.stack = [{ id: '', name: '网盘根目录' }];
       d.keyword = '';
       d.selected = null;
+      d.nodes = [];        // 清空上次列表，避免打开瞬间闪出旧目录内容
+      d.loading = true;    // ★ 打开前先置位：对话框渲染的第一帧就是 loading
       d.visible = true;
-      // 自动定位：已选备份目标时按显示路径逐级解析并直接定位过去；未选/解析失败显示根目录
-      const cfg = this.projectDetail && this.projectDetail.clouds[cloud];
-      const label = cfg && cfg.target_dir_label;
-      if (label && cfg.target_dir) {
-        try {
-          const j = await api('GET', `/api/cloud/${cloud}/resolve?path=${encodeURIComponent(label)}`);
-          if (j.chain && j.chain.length) {
-            d.stack = [{ id: '', name: '网盘根目录' }, ...j.chain];
-            if (!j.found) ElMessage.info('原备份目标目录在网盘中已不存在，已定位到最近一级存在的目录');
-          }
-        } catch (e) { /* 解析失败：留在根目录，不影响浏览 */ }
+      try {
+        // loadCaps / 自动定位 / 首屏列目录全部处于 loading 覆盖之下，
+        // 不再出现"先显示无 loading、过一会儿才切 loading"的跳变。
+        await this.loadCaps(cloud);
+        // 自动定位：已选备份目标时按显示路径逐级解析并直接定位过去；未选/解析失败显示根目录
+        const cfg = this.projectDetail && this.projectDetail.clouds[cloud];
+        const label = cfg && cfg.target_dir_label;
+        if (label && cfg.target_dir) {
+          try {
+            const j = await api('GET', `/api/cloud/${cloud}/resolve?path=${encodeURIComponent(label)}`);
+            if (j.chain && j.chain.length) {
+              d.stack = [{ id: '', name: '网盘根目录' }, ...j.chain];
+              if (!j.found) ElMessage.info('原备份目标目录在网盘中已不存在，已定位到最近一级存在的目录');
+            }
+          } catch (e) { /* 解析失败：留在根目录，不影响浏览 */ }
+        }
+        await this.cloudLoad();  // 内部 finally 在目录数据就绪后解除 loading
+      } finally {
+        d.loading = false;       // 兜底：任何异常都解除遮罩，绝不卡死
       }
-      this.cloudLoad();
     },
     async cloudLoad() {
       const d = this.dlgCloud;
@@ -3211,7 +3282,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.31.0 加载：备份内容直传目标目录 / 网盘视频云盘来源播放与兼容转码 / 迅雷长期凭证 / 下载子目录删除');
+console.log('[GSCD] app.js v1.32.0 加载：导入全程 loading 与进度日志 / 备份目标对话框打开即 loading');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
