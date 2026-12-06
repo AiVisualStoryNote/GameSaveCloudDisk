@@ -725,6 +725,14 @@ def _write_updater_bat(new_pkg_dir: Path, wait_pid: int) -> Path:
         )
     for f_ in files:
         lines.append(f'copy /Y "%NEW%\\GameSaveCloudDisk\\{f_.name}" "%INST%\\{f_.name}" >nul')
+    # v1.32.1：覆盖完成后立即做一次运行时自愈。此时旧服务进程已退出、文件已解锁，
+    # guard 会把用户环境里被 pip 升级 / 旧版残留造成的多版本混装恢复为随包干净快照，
+    # 避免「升级完仍然报错」。guard 为纯标准库、零第三方依赖，失败也不阻断后续启动
+    # （一键启动.bat 在启动服务前还会再跑一次，双保险）。
+    lines.append(
+        f'"{install_root}\\python\\python.exe" '
+        f'"{install_root}\\passion\\runtime_guard.py"'
+    )
     lines += [
         "",
         # 直接以新控制台运行一键启动.bat：等价"双击启动器 exe"的最终效果（exe 仅是转发到该 bat），

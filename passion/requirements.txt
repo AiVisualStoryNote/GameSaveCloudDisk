@@ -1,6 +1,17 @@
-fastapi>=0.115
-uvicorn[standard]>=0.30
-requests>=2.31
-cryptography>=42
-yt-dlp[default]>=2025.10.22
-curl_cffi>=0.7
+# 便携运行时已内置以下精确版本，禁止用 >= 让 pip 联网升级。
+# v1.32.1 起全部锁定：旧版 `>=` 会把 requests / charset_normalizer / pydantic 等
+# 整套依赖树升到最新版，与随包运行时残留的旧版 .pyd 混装，导致服务无法启动。
+# 本文件仅供手动重建开发环境时参考；发布包的启动链路不会再执行 pip install。
+# 运行时修复逻辑见 passion/runtime_guard.py（随包干净快照 runtime_baseline.zip）。
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+requests==2.32.5
+cryptography==46.0.3
+yt-dlp[default]==2026.11.23
+curl_cffi==0.17.0
+# 以下为关键传递依赖，一并锁定，避免 pip 解析时换版造成编译扩展不匹配
+charset_normalizer==3.4.4
+urllib3==2.6.3
+pydantic==2.12.5
+certifi==2026.11.20
+idna==3.20

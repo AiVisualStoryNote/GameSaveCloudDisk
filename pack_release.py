@@ -83,6 +83,28 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _write_runtime_baseline(pkg: Path) -> int:
+    """把当前「干净」的便携运行时打包成自愈基线，随发布包分发（v1.32.1）。
+
+    用户环境一旦被 pip 升级 / 覆盖解压造成同包多版本混装，
+    passion/runtime_guard.py 会用这份快照把 python/Lib/site-packages 整目录恢复，
+    全程离线、不依赖 pip。只排除 __pycache__ / *.pyc（运行时会自动重建）。
+    """
+    src = ROOT / "python" / "Lib" / "site-packages"
+    out = pkg / "passion" / "runtime_baseline.zip"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for f in sorted(src.rglob("*")):
+            if not f.is_file():
+                continue
+            if "__pycache__" in f.parts or f.suffix == ".pyc":
+                continue
+            zf.write(f, f.relative_to(src).as_posix())
+            n += 1
+    return n
+
+
 def main() -> int:
     dry = "--dry-run" in sys.argv
     sys.path.insert(0, str(ROOT / "passion"))
@@ -138,13 +160,19 @@ def main() -> int:
         "2. 双击「启动游戏存档云备份.exe」，会弹出一个黑色终端窗口，几秒后浏览器自动打开管理页面。\r\n"
         "3. 首次使用：点击左上角「新建项目」创建项目 → 选择本地游戏存档目录 → 到对应网盘页签粘贴 Cookie 登录 → 选择备份目标目录 → 点击「立即备份」。\r\n"
         "4. 关闭黑色终端窗口 = 停止服务与定时备份。\r\n"
-        "5. 你的所有数据（项目、Cookie）都保存在本程序目录下的 save_proj 文件夹内，整包拷贝即可迁移备份。\r\n\r\n"
+        "5. 你的所有数据（项目、Cookie）都保存在本程序目录下的 save_proj 文件夹内，整包拷贝即可迁移备份。\r\n"
+        "6. 若之前启动时报「charset_normalizer.md has no attribute 'CharInfo'」之类错误，\r\n"
+        "   本版本会在双击启动时自动修复运行环境；请不要把新版直接覆盖解压到旧目录。\r\n\r\n"
         "若双击 exe 提示找不到启动脚本，说明压缩包未解压或不完整，请重新完整解压。\r\n",
         encoding="utf-8-sig",
     )
 
     # 发布模式标记：服务运行日志静默（仅保留 error），开发目录运行时不带此文件 → 正常输出日志
     (pkg / ".packaged").write_text("packaged\n", encoding="utf-8")
+
+    # v1.32.1：随包携带干净运行时快照，供启动自愈恢复被混装的 site-packages
+    n_base = _write_runtime_baseline(pkg)
+    print(f"运行时自愈基线: passion/runtime_baseline.zip（{n_base} 文件）")
 
     # 压缩
     OUT_DIR.mkdir(exist_ok=True)

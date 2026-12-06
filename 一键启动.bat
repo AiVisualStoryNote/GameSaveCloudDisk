@@ -18,14 +18,26 @@ if not exist "%APP%" (
     exit /b 1
 )
 
-rem 依赖自检：yt-dlp 缺失时自动补装（下载器功能依赖；失败仅提示不阻断备份功能启动）
+rem 运行时自愈（v1.32.1）：必须在启动服务「之前」执行。
+rem 旧版在此处 pip install -r requirements.txt，会把整套依赖升级成多版本混装，
+rem 导致 import requests 失败、服务起不来、连 Web 页面里的「升级」都点不了。
+rem 现在改为纯标准库自检 + 从随包干净快照恢复，不联网、不依赖 pip、不碰 save_proj。
+"%PY%" "%~dp0passion\runtime_guard.py"
+if errorlevel 1 (
+    echo.
+    echo [错误] 运行环境自检失败，自动修复未成功。
+    echo [解决] 请重新下载完整版压缩包，解压到一个全新的空文件夹后再运行
+    echo         ^(不要直接覆盖到旧目录^)；原有 save_proj 文件夹可整体拷贝过去，数据不会丢失。
+    echo.
+    pause
+    exit /b 1
+)
+
+rem 依赖自检（只读提示）：发布包已内置全部依赖，缺失说明运行时异常，由上面的自愈处理。
+rem 这里绝不再执行 pip install，避免再次联网升级核心依赖造成版本混装。
 "%PY%" -c "import yt_dlp" >nul 2>nul
 if errorlevel 1 (
-    echo [提示] 首次使用检测到缺少 yt-dlp 依赖，正在自动安装（视频下载器功能）...
-    "%PY%" -m pip install -r "%~dp0passion\requirements.txt" --quiet --no-warn-script-location
-    if errorlevel 1 (
-        echo [警告] yt-dlp 安装失败，视频下载器功能暂不可用（备份功能不受影响）。请检查网络后重试。
-    )
+    echo [提示] 视频下载器依赖缺失，该功能暂不可用；备份与播放器功能不受影响。
 )
 
 rem 服务状态精确探测：请求 /api/app/identify 校验应用唯一标识，

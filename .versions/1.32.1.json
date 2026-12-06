@@ -1,0 +1,46 @@
+{
+  "version": "1.32.1",
+  "date": "2026-12-06",
+  "title": "启动运行环境自愈 / 依赖版本锁定 / 升级自动修复混装依赖",
+  "summary": "紧急小版本修复：部分电脑在升级后启动直接崩溃，报 AttributeError: module 'charset_normalizer.md' has no attribute 'CharInfo'（或等价的 import requests 失败），黑色终端一闪报错、Web 页面打不开、连页面里的「自动更新」都点不了。根因链已完整定位：旧版「一键启动.bat」在 yt_dlp 自检失败时执行 `pip install -r passion/requirements.txt`，而 requirements 全部使用 `>=` 无上限，pip 会把 requests / charset_normalizer / urllib3 / pydantic / fastapi / cryptography 等整套依赖树升级到最新版；叠加在线更新部署脚本用 `robocopy /E` 只覆盖不清理，用户 `python/Lib/site-packages` 里同时残留新旧两套 dist-info 与 Cython 编译扩展 .pyd（实测报错环境有 18 个包存在双版本 dist-info，charset_normalizer 的 cd.cp313-win_amd64.pyd 与 md 模块版本错配），导致 `import requests` 在 requests/compat.py 的 `_resolve_char_detection()` 处直接失败。由于崩溃发生在服务启动之前，任何依赖 Web UI 的修复都无法触达用户，因此本版把修复入口下沉到启动链路最前端并随升级包分发：1) 新增 passion/runtime_guard.py——纯标准库、零第三方依赖，由一键启动.bat 在 uvicorn 启动「之前」以独立子进程调用，探测核心依赖可导入性与同包多版本混装痕迹；发现异常就把整个 python/Lib/site-packages 目录 rename 成备份，再从随包干净快照恢复，重新探测通过后放行，失败自动回滚。全程离线、不调用 pip、不联网、不触碰 save_proj/ 用户数据；用整目录 rename 而非逐文件删除，规避 Windows .pyd 文件锁与批量删除限制，旧运行时改名保留为可回滚备份。2) pack_release.py 打包时把源工作区干净的 site-packages 生成 passion/runtime_baseline.zip（3327 文件 / 15.8MB）随发布包分发，使用说明同步加入故障指引。3) 一键启动.bat 彻底移除 pip install，改为只读提示，并在最前面调用守卫；requirements.txt 全部由 >= 改为 == 精确锁定（含 charset_normalizer/urllib3/pydantic/certifi/idna 等关键传递依赖），杜绝再次联网升级。4) core/update.py 生成的在线升级部署脚本在覆盖完新版文件后、重启服务前主动调用一次守卫，启动脚本再兜底一次，确保「点击升级」的用户升级完成即已修复；即便用户环境此前已被污染，只要能拉起升级流程就能自动恢复。实测：干净源环境守卫直接 OK 且不改动任何文件；用户真实报错环境（E:/gamespace/...）完整走通检测→备份→恢复→验证，import requests 恢复为 2.32.5 / charset_normalizer 3.4.4、app.main 完整导入链通过、dist-info 回到单版本；隔离沙盒模拟污染环境 100% 走通修复路径且零删除、备份保留、3327 文件完整恢复；部署脚本生成的 bat 确认自愈调用位于 start 之前（PASS）。已报错且完全打不开页面的用户只需下载一次本版完整包、解压到全新空文件夹后双击启动即自动修复，save_proj/ 整体拷贝即可保留全部数据。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "新增 passion/runtime_guard.py：纯标准库运行时自愈守卫。独立子进程探测 requests/charset_normalizer/urllib3/fastapi/uvicorn/pydantic/cryptography/curl_cffi 导入与同包多版本 dist-info；异常时整目录 rename 备份 + 解压干净基线恢复 + 复检 + 失败回滚；零递归删除、零第三方依赖、输出 ASCII 避免 GBK 控制台乱码"
+    },
+    {
+      "type": "feature",
+      "desc": "pack_release.py：新增 _write_runtime_baseline()，打包时把干净 site-packages 生成 passion/runtime_baseline.zip（排除 __pycache__/*.pyc）随发布包分发；使用说明.txt 补充启动报错自愈与「解压到全新空文件夹」指引"
+    },
+    {
+      "type": "fix",
+      "desc": "一键启动.bat：删除会在依赖自检失败时联网执行 pip install -r 的危险逻辑（改为只读提示），并在启动服务前调用 runtime_guard.py；自愈失败时给出明确的重新解压完整包指引并暂停窗口，避免一闪而过"
+    },
+    {
+      "type": "fix",
+      "desc": "passion/requirements.txt：6 个顶层依赖与 5 个关键传递依赖全部由 >= 改为 == 精确锁定为随包内置版本，防止 pip 解析升级造成编译扩展与纯 Python 模块版本错配"
+    },
+    {
+      "type": "feature",
+      "desc": "core/update.py：在线升级部署脚本在 robocopy 覆盖完顶层项后、start 重启服务前主动调用 runtime_guard.py 做一次自愈，与启动脚本形成双保险，保证点击升级的用户升级完成即修复已被污染的环境"
+    },
+    {
+      "type": "docs",
+      "desc": "README.md 顶部版本徽章与「当前版本」行同步 v1.32.1，新增运行环境自愈特性说明；docs/使用说明.md 第 11 章补充升级自动修复机制与已报错环境的恢复步骤，常见问题表新增依赖报错条目"
+    },
+    {
+      "type": "chore",
+      "desc": "版本与验证：.versions/1.32.1.json；py_compile 通过；干净环境守卫 OK 无误判；真实报错环境实测修复成功（requests 2.32.5 / charset_normalizer 3.4.4 / app.main 导入通过）；隔离沙盒模拟污染 100% 走通修复且备份保留；部署脚本自愈调用顺序 PASS"
+    }
+  ],
+  "files": [
+    "passion/runtime_guard.py",
+    "一键启动.bat",
+    "passion/requirements.txt",
+    "pack_release.py",
+    "passion/app/core/update.py",
+    ".versions/1.32.1.json",
+    "README.md",
+    "docs/使用说明.md"
+  ]
+}
