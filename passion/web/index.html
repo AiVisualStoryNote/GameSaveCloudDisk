@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.34.0">
+  <link rel="stylesheet" href="/style.css?v=1.35.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -147,20 +147,19 @@
                   <div v-if="dlFieldError(c, 'url')" class="dl-field-error"><el-icon><WarningFilled /></el-icon>{{ dlFieldError(c, 'url') }}</div>
                 </div>
 
-                <!-- 下载子目录：存放下载视频的目录，常驻高亮，校验失败时红框 -->
-                <div class="dl-field dl-subdir-field" :class="{ 'has-error': dlFieldError(c, 'subdir') }">
+                <!-- 下载子目录：可留空（留空 = 同步目录根 / 网盘备份目标目录根） -->
+                <div class="dl-field dl-subdir-field">
                   <div class="row dl-row" style="align-items:center">
                     <span class="lbl dl-subdir-label"><el-icon><FolderOpened /></el-icon>下载子目录</span>
                     <div class="dl-subdir-chip" :class="{ unset: !(dl.settings[c] && dl.settings[c].sub_dir) }">
                       <el-icon class="dl-subdir-chip-icon"><Folder /></el-icon>
-                      <span class="dl-subdir-chip-text">{{ (dl.settings[c] && dl.settings[c].sub_dir) || '尚未选择' }}</span>
-                      <span class="dl-subdir-chip-flag">必选</span>
+                      <span class="dl-subdir-chip-text">{{ (dl.settings[c] && dl.settings[c].sub_dir) || '同步目录根目录' }}</span>
+                      <span class="dl-subdir-chip-flag">可选</span>
                     </div>
                     <el-button size="small" type="primary" plain @click="openDlDirDlg(c)"><el-icon><FolderAdd /></el-icon>&nbsp;选择目录</el-button>
-                    <span class="dlg-footer-hint">下载的视频保存在同步目录下的该子文件夹中</span>
+                    <span class="dlg-footer-hint">留空时下载到同步目录根；开启「下载到网盘」则落在备份目标目录根</span>
                   </div>
-                  <div v-if="dlFieldError(c, 'subdir')" class="dl-field-error"><el-icon><WarningFilled /></el-icon>{{ dlFieldError(c, 'subdir') }}</div>
-                  <div v-else class="dl-subdir-tip"><el-icon><InfoFilled /></el-icon>该目录是下载视频的存放位置，开始下载前必须先选择；播放器默认也会打开这个目录。</div>
+                  <div class="dl-subdir-tip"><el-icon><InfoFilled /></el-icon>子目录可以留空，也可以新建子文件夹分类存放；列表下载出现多个页签（如第一季 / 第二季）时，会再按页签名自动建一层同名子文件夹。</div>
                 </div>
 
                 <!-- 下载到网盘：开启但未选目标目录时红框 -->
@@ -977,8 +976,9 @@
         <span class="dlg-footer-hint">子目录创建在同步目录根下（一级目录）；删除会连同目录内本地文件一并删除</span>
       </div>
       <template #footer>
-        <span class="dlg-footer-hint" style="float:left;line-height:32px">{{ dlgDlDir.selected ? '已选中：' + dlgDlDir.selected.name : '请单击选中一个子目录（必选，下载文件将保存到这里）' }}</span>
+        <span class="dlg-footer-hint" style="float:left;line-height:32px">{{ dlgDlDir.selected ? '已选中：' + dlgDlDir.selected.name : '可留空：直接下载到同步目录根目录' }}</span>
         <el-button @click="dlgDlDir.visible = false">取消</el-button>
+        <el-button type="warning" plain @click="dlDirUseRoot">使用根目录（不选择子目录）</el-button>
         <el-button type="primary" :disabled="!dlgDlDir.selected" @click="dlDirConfirm">确定</el-button>
       </template>
     </el-dialog>
@@ -1241,7 +1241,7 @@
         </el-tab-pane>
         <el-tab-pane label="已下载记录" name="records">
           <div class="dlg-toolbar">
-            <el-button size="small" plain :loading="drawerDlHistory.uploading" :disabled="!(dl.settings[drawerDlHistory.cloud] || {}).sub_dir" @click="dlRecordsUpload" title="把下载记录 JSON 上传到网盘备份目标目录存档">
+            <el-button size="small" plain :loading="drawerDlHistory.uploading" @click="dlRecordsUpload" title="把下载记录 JSON 上传到网盘备份目标目录存档（未选子目录时落在目标目录根）">
               <el-icon><Upload /></el-icon>&nbsp;上传记录到网盘
             </el-button>
             <el-button size="small" :disabled="!drawerDlHistory.records.length" @click="dlRecToggleAll"
@@ -1448,6 +1448,9 @@
             <span class="dlp-season-name" :title="s.label">{{ s.label }}</span>
             <span class="dlp-season-count">{{ s.episode_count }}</span>
           </div>
+        </div>
+        <div v-if="dlgDlPreview.seasons.length > 1" class="dlg-footer-hint" style="margin:8px 0 4px">
+          <el-icon><InfoFilled /></el-icon>&nbsp;检测到 {{ dlgDlPreview.seasons.length }} 个页签：下载时会按页签名自动新建同名子文件夹分类存放
         </div>
         <div class="dlp-list dlp-season-list">
           <label v-for="it in dlpActiveSeasonVideos()" :key="it.url" class="dlp-item">
@@ -1787,6 +1790,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.34.0"></script>
+  <script src="/app.js?v=1.35.0"></script>
 </body>
 </html>

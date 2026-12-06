@@ -623,21 +623,20 @@ def get_thumbnail(name: str, cloud: str, file: str):
 
 @router.post("/records/upload")
 def upload_records(name: str, cloud: str):
-    """手动把下载记录 JSON 上传到网盘备份目标目录 / 下载子目录（存档）。"""
+    """手动把下载记录 JSON 上传到网盘备份目标目录（或所选下载子目录）存档。"""
     _require(name, cloud)
     data = project_store.load(name)
     cfg = data["clouds"][cloud]
     if cfg.get("target_dir") is None:
         raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "请先选择网盘备份目标文件夹"})
     settings = dl_store.load_settings(name, cloud)
-    sub_dir = settings.get("sub_dir")
-    if not sub_dir:
-        raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": "请先选择下载子目录"})
+    # v1.35.0：子目录允许为空，空时记录 JSON 直接落在备份目标目录根
+    sub_dir = str(settings.get("sub_dir") or "").strip().strip("\\/")
     from ..core.registry import get_provider
 
     try:
         provider = get_provider(cloud, cfg.get("credential_alias"))
-        remote_dir = dl_engine._ensure_remote_dir(provider, cfg["target_dir"], sub_dir)
+        remote_dir = dl_engine._ensure_remote_path(provider, cfg["target_dir"], sub_dir)
         local = dl_store._records_file(name, cloud)
         if not local.is_file():
             raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "暂无下载记录可上传"})

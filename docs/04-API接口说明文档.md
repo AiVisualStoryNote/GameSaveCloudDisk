@@ -831,6 +831,8 @@ History 条目（实测结构）：
 
 `POST /start` 的 `items` 勾选模式在 v1.26.0 起对「单条勾选」也强制使用已解析标题命名文件（不再显示「正在解析视频…」占位标题），避免剧集站单视频的裸 m3u8 直链被 yt-dlp 命名为 `index`；普通单视频（不带 `items`）仍由解析器回填真实标题。
 
+**v1.35.0 起** `items[]` 新增可选字段 `group`（列表下载页签名），`sub_dir` 允许为空，目录计算与上传规则见 [8.13 节](#813-下载子目录可空与列表按页签分组v1350)。
+
 ### 8.6 `POST /records/delete` — 删除勾选的已下载记录（v1.27.0 新增）
 
 请求：`{"keys": [{"sub_dir": "剧集", "file": "第1季 第01集.mp4"}, {"sub_dir": "", "file": "演示视频.mp4"}]}`
@@ -984,4 +986,59 @@ History 条目（实测结构）：
 
 - 别名重复 / 空别名 / 收藏不存在 / 下载历史不存在：统一 HTTP 400 + `{"detail": {"code": "FAVORITE_ERROR" 或 "BAD_REQUEST", "message": "中文原因"}}`；
 - 全量导出包（仅数据版与完整版）新增 `downloader_favorites.json`；`POST /api/data/import/preview` 预览响应新增 `favorites` 字段表示收藏条数；应用导入时按 `id` 覆盖合并，别名冲突或结构损坏的条目跳过，统计写入导入结果 `favorites: {"added": n, "overwritten": n}`。
+
+### 8.13 下载子目录可空与列表按页签分组（v1.35.0）
+
+百度 / 夸克 / 迅雷三家网盘下载器共用以下目录规则，作用于 `POST /start` 之后的下载与上传链路。
+
+#### 8.13.1 `sub_dir` 允许为空
+
+- `PUT /settings` 可传 `{"sub_dir": null}` 或 `{"sub_dir": ""}` 清空子目录；`GET /settings` 回读为 `null` / 空。
+- `POST /start` **不再**因为 `sub_dir` 为空返回「请先选择下载子目录」；`DownloadEngine.start()` 用 `str(settings.get("sub_dir") or "").strip().strip("\\/")` 归一化，空串即根目录。
+- `GET /task` 返回 `task.sub_dir == ""`（空字符串）表示根目录。
+- 关闭「下载到网盘」时文件直接落在本地同步目录根；开启时直接上传到网盘备份目标目录根（`cfg["target_dir"]`），两端都不会建空名子目录。
+- `POST /records/upload`（手动上传下载记录）不再要求子目录非空：空时记录 JSON 落在 `target_dir` 根，非空时定位到 `target_dir/<sub_dir>`。
+
+#### 8.13.2 相对目录计算
+
+每条下载项的相对目录由 `engine.py::_rel_dir(job, group)` 统一计算，本地与网盘两侧一一对应：
+
+| `sub_dir` | `group` | 相对目录 | 本地路径 | 网盘路径 |
+| --- | --- | --- | --- | --- |
+| 空 | 空 | `""` | 同步目录根 | 备份目标目录根 |
+| 空 | `第1季` | `第1季` | 同步目录/第1季 | 备份目标目录/第1季 |
+| `剧集` | 空 | `剧集` | 同步目录/剧集 | 备份目标目录/剧集 |
+| `剧集` | `第1季` | `剧集/第1季` | 同步目录/剧集/第1季 | 备份目标目录/剧集/第1季 |
+
+- `group` 用 `_safe_group_name()` 复用 `store.sanitize_name()` 清洗：替换 `\ / : * ? " < > |`、拒绝 `..`、防 Windows 保留名、限长 80，保证是安全的单层目录名。
+- 相对目录为空时本地直接复用同步目录根，`_ensure_remote_path()` 直接返回 `target_handle`，不创建空名子目录。
+- 非空相对目录在网盘侧按 `/` 逐级 `list_dir()` / `mkdir()`（`_ensure_remote_path()` → `_ensure_remote_dir()`），兼容百度的路径 handle 与夸克 / 迅雷的 fid/id handle；上传阶段用 `remote_cache` 按相对目录缓存 handle，同名目录只解析一次。
+
+#### 8.13.3 `POST /start` 的 `items[].group`
+
+列表下载（普通列表 / 剧集列表）解析出多个页签时，前端给每条勾选条目附加 `group`（页签名；优先取视频自带的 `season` 字段，缺失时按 URL 反查所属 tab 的 `label` / `key`）：
+
+```json
+{
+  "url": "https://example.com/play/1",
+  "platform": "general",
+  "items": [
+    {"url": "https://example.com/a.m3u8", "title": "第1季 01", "group": "第1季"},
+    {"url": "https://example.com/b.m3u8", "title": "第2季 01", "group": "第2季"}
+  ],
+  "concurrency": 1
+}
+```
+
+- 后端 `start()` 逐条用 `_safe_group_name()` 清洗并保留 `group`；`_set_items()` 由 `[(标题, URL)]` 改为 `[(标题, URL, 分组名)]`，`job["items"][].group` 与 `GET /task` 一并返回。
+- 单页签或单视频时前端不传 `group`，该条不额外分组。
+- `POST /resolve_vod` 对 `mode=list` 与 `mode=series` 都返回 `seasons`（多页签）与摊平后的 `videos`（每条带 `season`），因此普通列表与剧集列表均生效；探测失败回退到 `POST /parse_list` 时无多页签，不分组。
+
+#### 8.13.4 下载记录、封面与网盘上传
+
+- `records.json` 每条记录的 `sub_dir` 与 `thumbnail` 写的是**实际相对目录**（`sub_dir/group` 或空串），播放器多级目录树、播放列表与标签绑定按此定位文件；`resolve_media_file()` 支持 `sub_dir/file` 与 `file`，空串表示文件在同步目录根。
+- `_download_phase()` 按每条 item 预建本地目录（相对目录为空时直接复用同步目录根），避免多个下载线程同时 `mkdir()` 的竞态。
+- `_upload_phase()` 逐条把文件传到对应相对目录；创建网盘目录失败只把该条标记 `upload_status=failed` 并记日志，不影响其它分组继续上传。
+- `下载记录.json` 固定上传到**基础目录**（`sub_dir` 或备份目标目录根），不进各页签子目录。
+- 前端「上传记录到网盘」按钮取消「未选子目录时禁用」的限制；子目录选择对话框新增「使用根目录（不选择子目录）」按钮，等价于 `PUT /settings {"sub_dir": null}`。
 

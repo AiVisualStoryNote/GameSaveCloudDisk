@@ -1,0 +1,63 @@
+{
+  "version": "1.35.0",
+  "date": "2026-12-07",
+  "title": "下载子目录可留空（同步目录根 / 网盘备份目标目录根） / 列表下载按页签名自动分子文件夹",
+  "summary": "百度、夸克、迅雷三家网盘下载器统一调整「开始下载后」的目录逻辑：下载子目录从必选项改为可选项，开始下载不再校验「必须先选择下载子目录」。子目录留空时，关闭「下载到网盘」则文件直接落到本地同步目录根目录，开启「下载到网盘」则直接上传到网盘备份目标目录根，两端都不会创建空名子文件夹；仍可选择或新建子文件夹，本地落在「同步目录/子文件夹」、网盘在「备份目标目录/子文件夹」下建同名文件夹。列表下载（普通列表 / 剧集列表）解析出多个页签（第一部 / 第二部 / 第三部、第一季 / 第二季 / 第三季等）时，按页签名自动新建同名子文件夹，把对应资源分类存放；多个页签时目录为「子目录/页签名」，单页签或单视频不额外分组。下载记录 records.json 的 sub_dir、封面缩略图相对路径全部跟随实际相对目录，播放器与标签绑定不受影响；「下载记录.json」在多页签分组时固定上传到基础目录，不进各页签子目录。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "下载子目录允许为空：前端 dlStart() 移除 sub_dir 非空校验与「必须先选择下载子目录」提示，后端 DownloadEngine.start() 与 /records/upload 同步移除拦截；三家网盘（百度 / 夸克 / 迅雷）统一生效。store.validate_sub_dir() 保留，仅用于「新建 / 选择具体子目录」时的名称合法性校验"
+    },
+    {
+      "type": "feature",
+      "desc": "统一相对目录模型：新增 _rel_dir(job, group) 与 _safe_group_name(raw)，相对目录 = sub_dir/group（过滤空项），空串表示根目录；页签名复用 store.sanitize_name() 清洗非法字符、防 Windows 保留名、限长 80，避免路径穿越"
+    },
+    {
+      "type": "feature",
+      "desc": "空子目录的根目录语义：关闭「下载到网盘」时文件直接写入本地同步目录根，开启时直接上传到网盘备份目标目录根；_ensure_remote_path() 在相对目录为空时直接返回 target_dir，不建任何空名子目录；日志明确提示「同步目录根目录」与「备份目标目录（根目录）」"
+    },
+    {
+      "type": "feature",
+      "desc": "选择 / 新建子文件夹仍可用：本地落到「同步目录/子文件夹」，网盘侧 _ensure_remote_path() 逐级 list_dir / mkdir 在「备份目标目录」下建立同名子文件夹再上传；百度 handle 为路径、夸克 / 迅雷为 fid，逐级调用 _ensure_remote_dir() 对三家均适用"
+    },
+    {
+      "type": "feature",
+      "desc": "列表下载按页签名自动分子文件夹：前端 dlpStart() 在解析出多个页签（d.seasons.length > 1）时，给每条 item 附加 group（优先用视频自带 season 字段，缺失时按 URL 反查所属页签 label / key）；普通列表与剧集列表走 resolve_vod 线路解析时均返回多页签，因此两种模式都生效；单页签或单视频不额外建文件夹"
+    },
+    {
+      "type": "feature",
+      "desc": "后端 /start 的 items 新增 group 字段并逐条清洗；_set_items() 由 [(标题, URL)] 改为 [(标题, URL, 分组名)]，任务条目保存 group；/task 返回的 items 保留分组，便于进度对话框展示与排错"
+    },
+    {
+      "type": "feature",
+      "desc": "_download_phase() 按每条 item 的 sub_dir/group 预建本地目录（相对目录为空时直接复用同步目录根），避免多个下载线程同时 mkdir 的竞态；_download_one() 新增 rel_dir 参数，下载完成后的 records.json.sub_dir 与封面缩略图相对路径跟随实际目录，播放器多级目录树与播放列表标签绑定保持有效"
+    },
+    {
+      "type": "feature",
+      "desc": "_upload_phase() 用 remote_cache 按相对目录缓存网盘目录 handle，逐条把文件传到对应分组目录；创建网盘目录失败只把该条标记 upload_status=failed 并记日志，不影响其它分组继续上传；「下载记录.json」固定上传到基础目录（sub_dir 或目标目录根），不进各页签子目录"
+    },
+    {
+      "type": "feature",
+      "desc": "前端文案与交互同步：下载器卡片「必选」改为「可选」、未选时显示「同步目录根目录」并说明留空语义；子目录选择对话框新增「使用根目录（不选择子目录）」按钮（显式保存 sub_dir=null）；已下载记录「上传记录到网盘」按钮取消未选子目录时的禁用；剧集列表多页签时新增「按页签名自动新建同名子文件夹分类存放」提示"
+    },
+    {
+      "type": "refactor",
+      "desc": "静态资源版本参数升级到 ?v=1.35.0；下载与上传阶段日志统一用「下载目录」与「按页签归类」描述，下载 / 上传两侧使用同一套 _rel_dir() 计算，保证本地与网盘目录结构一一对应"
+    },
+    {
+      "type": "docs",
+      "desc": "同步 README 顶部版本徽章 / 当前版本行与 v1.35.0 功能条目；docs/04-API接口说明文档.md 补充 /start items.group、sub_dir 可空与根目录语义、多页签目录归类；docs/使用说明.md 新增下载子目录可留空与按页签分类的使用说明；docs/06-视频下载器功能设计.md 修正 sub_dir「空 = 未选择」的旧描述"
+    }
+  ],
+  "files": [
+    "passion/app/core/downloader/engine.py",
+    "passion/app/api/downloader.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md",
+    "docs/06-视频下载器功能设计.md",
+    "README.md",
+    ".versions/1.35.0.json"
+  ]
+}

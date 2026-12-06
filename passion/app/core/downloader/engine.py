@@ -31,6 +31,31 @@ from .platforms import COOKIE_DOMAINS, PLATFORMS, detect_platform, write_netscap
 MAX_CONCURRENCY = 3          # 并发下载量上限（列表下载「并发下载量」输入框 1-3，默认 1）
 DOWNLOAD_CANCELLED_HINT = "下载已由用户停止"
 
+# v1.35.0：下载子目录允许为空（空 = 本地同步目录根 / 网盘备份目标目录根）；
+# 列表下载解析出多个页签时，按页签名字再建一层子文件夹分类存放。
+# 相对目录统一为 "sub_dir/group"，两者都为空时是 ""（根目录）。
+
+
+def _safe_group_name(raw) -> str:
+    """把列表页签名字转成安全的单层目录名（去非法字符、防 Windows 保留名、限长）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        return store.sanitize_name(text, "分组名")
+    except Exception:
+        return ""
+
+
+def _rel_dir(job: dict, group: str = "") -> str:
+    """某条下载项相对「同步目录 / 网盘备份目标目录」的目录；返回 '' 表示根目录。
+
+    由基础子目录（可为空）与页签分组名（可为空）拼成，不含路径穿越。
+    """
+    base = str(job.get("sub_dir") or "").strip().strip("\\/")
+    leaf = _safe_group_name(group)
+    return "/".join(p for p in (base, leaf) if p)
+
 # 内容级元信息（写入 records.json）
 _RECORD_META_KEYS = (
     "title", "description", "uploader", "uploader_id", "channel",
@@ -151,9 +176,9 @@ class DownloadEngine:
         if not Path(sync_path).is_dir():
             raise ProviderError(f"本地同步目录不存在：{sync_path}", "API_ERROR")
         settings = store.load_settings(project, cloud)
-        sub_dir = settings.get("sub_dir")
-        if not sub_dir:
-            raise ProviderError("请先选择下载子目录", "API_ERROR")
+        # v1.35.0：下载子目录允许为空 —— 空表示直接落到本地同步目录根 /
+        # 网盘备份目标目录根，不再拦截「开始下载」。
+        sub_dir = str(settings.get("sub_dir") or "").strip().strip("\\/")
 
         cfg = data["clouds"][cloud]
         if cloud_upload:
@@ -163,7 +188,7 @@ class DownloadEngine:
         if (project, cloud) in self.jobs and self.jobs[(project, cloud)]["status"] == "running":
             raise ProviderError("当前页签已有下载任务进行中", "API_ERROR")
 
-        # 列表勾选模式：条目必须为合法 URL
+        # 列表勾选模式：条目必须为合法 URL；group 为列表页签名（多页签时自动分子文件夹）
         list_items = []
         for it in (items or []):
             if not isinstance(it, dict):
@@ -173,6 +198,7 @@ class DownloadEngine:
                 list_items.append({
                     "url": item_url,
                     "title": str(it.get("title") or "").strip()[:180],
+                    "group": _safe_group_name(it.get("group")),
                 })
         if items is not None and not list_items:
             raise ProviderError("列表中没有可下载的勾选项", "API_ERROR")
@@ -280,12 +306,14 @@ class DownloadEngine:
             job["status"] = "completed"
             job["message"] = "下载完成" + ("（已全部上传到网盘）" if job.get("cloud_upload") else "")
 
-    def _set_items(self, job: dict, titles: list[tuple[str, str]]):
+    def _set_items(self, job: dict, entries: list[tuple[str, str, str]]):
+        """entries: [(标题, URL, 页签分组名)]；分组名为空表示该条不分文件夹。"""
         job["items"] = [
             {
                 "id": str(i),
                 "title": title,
                 "url": url,
+                "group": group or "",
                 "status": "queued",
                 "progress": 0.0,
                 "downloaded_bytes": 0,
@@ -296,9 +324,9 @@ class DownloadEngine:
                 "error": "",
                 "upload_status": None,
             }
-            for i, (title, url) in enumerate(titles)
+            for i, (title, url, group) in enumerate(entries)
         ]
-        job["total"] = len(titles)
+        job["total"] = len(entries)
 
     def _update_item(self, job: dict, item_id: str, **updates):
         for item in job["items"]:
@@ -319,34 +347,51 @@ class DownloadEngine:
     def _download_phase(self, job: dict):
         project, cloud = job["project"], job["cloud"]
         data = project_store.load(project)
-        sync_path = Path(data["sync_path"])
-        directory = sync_path / job["sub_dir"]
-        directory.mkdir(parents=True, exist_ok=True)
+        sync_root = Path(data["sync_path"])
+        # v1.35.0：子目录可为空，页签分组可叠加；相对目录 = sub_dir/group，
+        # 两者都空时 rel 为 ''，即直接落在同步目录根。
+        base_rel = _rel_dir(job)
         # 分片并发数：默认 16，限制在 1~32，供每个 _download_one 复用
         job["fragment_concurrency"] = max(1, min(32, int(job.get("fragment_concurrency") or 16)))
 
         cookiefile, cookie_name = self._make_cookiefile(project, cloud, job.get("platform"))
         try:
-            self._log(job, f"下载子目录：{job['sub_dir']}")
+            self._log(job, f"下载目录：{base_rel or '同步目录根目录'}")
             if cookie_name:
                 self._log(job, f"使用平台凭证：{cookie_name}")
             elif job.get("platform"):
                 self._log(job, "该平台未配置凭证，将以匿名方式下载（受限时请在下载器凭证中配置）")
 
             if job.get("list_items"):
-                # 列表勾选模式：前端已解析好标题与单视频链接，直接下载
-                urls = [(i["title"] or "未命名视频", i["url"]) for i in job["list_items"]]
-                self._log(job, f"列表勾选模式：共 {len(urls)} 个视频，并发量 {job.get('concurrency', 1)}")
+                # 列表勾选模式：前端已解析好标题、链接与所属页签，直接下载
+                entries = [
+                    (i["title"] or "未命名视频", i["url"], _safe_group_name(i.get("group")))
+                    for i in job["list_items"]
+                ]
+                self._log(job, f"列表勾选模式：共 {len(entries)} 个视频，并发量 {job.get('concurrency', 1)}")
             else:
-                urls = self._resolve_urls(job, cookiefile)
+                entries = [(t, u, "") for t, u in self._resolve_urls(job, cookiefile)]
+            groups = sorted({g for _, _, g in entries if g})
+            if groups:
+                preview = "、".join(groups[:6]) + ("…" if len(groups) > 6 else "")
+                self._log(job, f"按页签归类：{len(groups)} 个分组（{preview}），各自新建同名子文件夹")
             job["phase"] = "downloading"
-            job["message"] = "正在下载…" if len(urls) > 1 else "正在解析视频信息…"
-            self._set_items(job, urls)
+            job["message"] = "正在下载…" if len(entries) > 1 else "正在解析视频信息…"
+            self._set_items(job, entries)
             self._log(job, f"高速下载已启用：HLS/DASH 分片并发 {job['fragment_concurrency']}，原生 HLS 下载器")
             if len(job["items"]) == 1 and not job.get("list_items"):
                 # 普通单视频模式：解析出真实标题前先占位（progress_hook 回填）；
                 # 列表勾选模式（哪怕只勾 1 条）必须保留已解析标题，供下方强制命名
                 job["items"][0]["title"] = "正在解析视频…"
+
+            # 预建每条下载项所需目录，避免多个下载线程同时 mkdir 的竞态；
+            # rel 为空时复用同步目录根，不再创建空名子目录。
+            item_dirs = {}
+            for item in job["items"]:
+                rel = _rel_dir(job, item.get("group"))
+                d = sync_root / rel if rel else sync_root
+                d.mkdir(parents=True, exist_ok=True)
+                item_dirs[item["id"]] = (d, rel)
 
             cancel_event = threading.Event()
             executor = ThreadPoolExecutor(
@@ -358,9 +403,10 @@ class DownloadEngine:
                 for item in job["items"]:
                     if job["cancel"] or cancel_event.is_set():
                         break
+                    directory, rel_dir = item_dirs[item["id"]]
                     future = executor.submit(
                         self._download_one,
-                        job, item["id"], item["url"], directory, cancel_event,
+                        job, item["id"], item["url"], directory, rel_dir, cancel_event,
                         cookiefile, bool(job["skip_existing"]),
                         item["title"] if (len(job["items"]) > 1 or job.get("list_items")) else None,
                     )
@@ -460,12 +506,16 @@ class DownloadEngine:
         item_id: str,
         url: str,
         directory: Path,
+        rel_dir: str,
         cancel_event: threading.Event,
         cookiefile,
         skip_existing: bool,
         forced_title: str | None,
     ):
-        """单视频下载（移植参考工程 _download_one，去除抖音直链/转码）。"""
+        """单视频下载（移植参考工程 _download_one，去除抖音直链/转码）。
+
+        rel_dir：相对同步目录的目录（'' = 根目录），用于下载记录与封面路径。
+        """
         import yt_dlp
 
         if job["cancel"] or cancel_event.is_set():
@@ -607,8 +657,8 @@ class DownloadEngine:
                     output_path = videos[-1] if videos else source_path
                 completed_paths.add(output_path)
                 if ffmpeg_binary:
-                    self._generate_thumbnail(output_path, job)
-                self._write_download_record(job, output_path, page_url, info, forced_title)
+                    self._generate_thumbnail(output_path, job, rel_dir)
+                self._write_download_record(job, output_path, page_url, info, forced_title, rel_dir)
                 # 用最终产物大小回填：HLS 分片下载的 total_bytes 常为估算值，
                 # 完成后以磁盘实际字节数为准，让任务表格的「文件大小」准确。
                 try:
@@ -632,11 +682,14 @@ class DownloadEngine:
                     pass
             raise
 
-    def _generate_thumbnail(self, video_path: Path, job: dict):
-        """FFmpeg 抽帧生成封面（失败静默，不影响下载）。"""
+    def _generate_thumbnail(self, video_path: Path, job: dict, rel_dir: str = ""):
+        """FFmpeg 抽帧生成封面（失败静默，不影响下载）。
+
+        rel_dir 为该视频相对同步目录的目录（含页签分组），封面按相同层级存放。
+        """
         try:
             ffmpeg = ffmpeg_path()
-            thumb_rel = Path(job["sub_dir"]) / (video_path.stem + ".jpg")
+            thumb_rel = Path(rel_dir) / (video_path.stem + ".jpg")
             thumb_path = store.thumbnails_root(job["project"], job["cloud"]) / thumb_rel
             thumb_path.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(
@@ -647,12 +700,16 @@ class DownloadEngine:
         except Exception:
             pass
 
-    def _write_download_record(self, job: dict, output_path: Path, page_url: str, info: dict, forced_title):
-        """下载完成即写入记录（失败不影响下载结果）。"""
+    def _write_download_record(self, job: dict, output_path: Path, page_url: str,
+                               info: dict, forced_title, rel_dir: str = ""):
+        """下载完成即写入记录（失败不影响下载结果）。
+
+        sub_dir 记录相对目录（sub_dir/group），空串表示文件在同步目录根。
+        """
         try:
             record = {
                 "file": output_path.name,
-                "sub_dir": job["sub_dir"],
+                "sub_dir": rel_dir,
                 "downloaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "size": output_path.stat().st_size,
                 "webpage_url": page_url,
@@ -670,7 +727,7 @@ class DownloadEngine:
                 record[key] = value
             if isinstance(forced_title, str) and forced_title.strip():
                 record["title"] = forced_title.strip()
-            thumb_rel = Path(job["sub_dir"]) / (output_path.stem + ".jpg")
+            thumb_rel = Path(rel_dir) / (output_path.stem + ".jpg")
             if (store.thumbnails_root(job["project"], job["cloud"]) / thumb_rel).is_file():
                 record["thumbnail"] = thumb_rel.as_posix()
             if isinstance(info.get("thumbnail"), str) and info["thumbnail"].startswith("http"):
@@ -687,17 +744,43 @@ class DownloadEngine:
                 return node["id"]
         return provider.mkdir(target_handle, name)
 
+    def _ensure_remote_path(self, provider, target_handle: str, rel_dir: str) -> str:
+        """按相对目录逐级找/建网盘文件夹；rel_dir 为空时直接返回备份目标目录本身。
+
+        v1.35.0：子目录为空 → 不建任何子目录；多页签分组 → 再建一层同名目录。
+        百度 handle 是路径、夸克/迅雷是 fid，逐级调用 _ensure_remote_dir 均适用。
+        """
+        handle = target_handle
+        for part in (p for p in str(rel_dir or "").split("/") if p):
+            handle = self._ensure_remote_dir(provider, handle, part)
+        return handle
+
     def _upload_phase(self, job: dict):
         project, cloud = job["project"], job["cloud"]
         data = project_store.load(project)
         cfg = data["clouds"][cloud]
         provider = get_provider(cloud, cfg.get("credential_alias"))
-        self._log(job, f"开始上传到{provider.cloud_name}：备份目标目录 / {job['sub_dir']}")
+        sync_root = Path(data["sync_path"])
+        base_rel = _rel_dir(job)
+        self._log(job, f"开始上传到{provider.cloud_name}：备份目标目录"
+                       + (f" / {base_rel}" if base_rel else "（根目录）"))
 
-        try:
-            remote_dir = self._ensure_remote_dir(provider, cfg["target_dir"], job["sub_dir"])
-        except ProviderError as e:
-            raise ProviderError(f"创建网盘子目录失败：{e.message}", e.code)
+        remote_cache: dict[str, str] = {}
+
+        def remote_for(rel: str) -> str:
+            if rel not in remote_cache:
+                try:
+                    remote_cache[rel] = self._ensure_remote_path(provider, cfg["target_dir"], rel)
+                except ProviderError as e:
+                    raise ProviderError(f"创建网盘子目录失败：{e.message}", e.code)
+            return remote_cache[rel]
+
+        # 基础目录先解析；下载记录.json 固定放这里，不进各页签子目录
+        base_remote = remote_for(base_rel)
+        groups = sorted({_safe_group_name(i.get("group")) for i in job["items"] if i.get("group")})
+        if groups:
+            preview = "、".join(groups[:6]) + ("…" if len(groups) > 6 else "")
+            self._log(job, f"按页签归类上传：{len(groups)} 个子文件夹（{preview}）")
 
         completed = [
             item for item in job["items"]
@@ -711,13 +794,21 @@ class DownloadEngine:
         job["phase"] = "uploading"
         job["message"] = "正在上传到网盘…"
         total = len(completed)
-        directory = Path(data["sync_path"]) / job["sub_dir"]
         for idx, item in enumerate(completed):
             self._check_cancel(job)
-            local_file = directory / item["filename"]
+            rel = _rel_dir(job, item.get("group"))
+            local_dir = sync_root / rel if rel else sync_root
+            local_file = local_dir / item["filename"]
             if not local_file.is_file():
                 item["upload_status"] = "failed"
                 item["upload_error"] = "本地文件不存在"
+                continue
+            try:
+                remote_dir = remote_for(rel)
+            except ProviderError as e:
+                item["upload_status"] = "failed"
+                item["upload_error"] = e.message
+                self._log(job, f"创建网盘目录失败：{item['filename']}（{e.message}）")
                 continue
             self._update_item(job, item["id"], status="uploading")
             try:
@@ -741,7 +832,7 @@ class DownloadEngine:
 
         # 下载记录 JSON 上传到网盘（下载器区域跨机查看记录的存档）
         if not job["cancel"]:
-            self._upload_records_file(job, provider, remote_dir)
+            self._upload_records_file(job, provider, base_remote)
 
     def _upload_progress(self, job: dict, total: int, idx: int, done: int, total_bytes: int):
         if total_bytes:

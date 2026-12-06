@@ -662,6 +662,15 @@ const AppRoot = {
       d.visible = false;
       ElMessage.success('下载子目录已设置：' + d.selected.name);
     },
+    /* v1.35.0：显式清空子目录 = 直接下载到同步目录根 / 网盘备份目标目录根 */
+    async dlDirUseRoot() {
+      const d = this.dlgDlDir;
+      await this.saveDlSettings(d.cloud, { sub_dir: null });
+      this.dlClearError(d.cloud, 'subdir');
+      d.selected = null;
+      d.visible = false;
+      ElMessage.success('已改为使用同步目录根目录（不选择子目录）');
+    },
     async dlDirDelete(row) {
       const d = this.dlgDlDir;
       if (!row || !row.name || d.deleting) return;
@@ -711,13 +720,14 @@ const AppRoot = {
       else if (!/^https?:\/\//i.test(url)) errs.url = '请输入有效的 HTTP/HTTPS 视频链接';
       if (!detail.sync_path) errs.sync = '项目尚未选择同步目录：请先在上方为项目选择本地同步目录（下载文件的根目录）';
       else if (this.syncCheck.exists === false) errs.sync = '同步目录不存在：请重新选择有效的本地同步目录';
-      if (!settings.sub_dir) errs.subdir = '必须先选择下载子目录：下载的视频会保存到该文件夹，请点击「选择目录」';
+      // v1.35.0：下载子目录允许为空，不再校验 sub_dir；留空即下载到同步目录根 /
+      // 网盘备份目标目录根，由后端按 sub_dir/group 统一计算目录。
       if (settings.cloud_upload && !(clouds[cloud] || {}).target_dir) {
         errs.target = '已开启「下载到网盘」：请先在「备份目标目录」中选择网盘文件夹，或关闭该开关';
       }
       this.dl.validation = { ...(this.dl.validation || {}), [cloud]: errs };
       if (Object.keys(errs).length) {
-        ElMessage.warning(errs.url || errs.subdir || errs.sync || errs.target);
+        ElMessage.warning(errs.url || errs.sync || errs.target);
         return;
       }
       // 打开解析预览对话框：列表模式解析列表勾选、单视频模式解析视频信息；确认后才真正开始下载
@@ -997,8 +1007,25 @@ const AppRoot = {
           // 避免 yt-dlp 对裸 m3u8 解析出 index 之类的通用文件名
           body.items = [{ url: d.info.direct_url, title: d.info.title || url }];
         } else if (d.mode !== 'single') {
+          // v1.35.0：解析出多个页签（季 / 部）时，按页签名自动分子文件夹归类。
+          // 剧集解析的每个视频带 season 字段，值与 tab 的 label 一致；缺失时按 url 反查所属 tab。
+          // 只有多页签才分组，单个「全部剧集」保持原有行为，不额外建文件夹。
+          const seasons = d.seasons || [];
+          const multiTab = seasons.length > 1;
+          const groupOf = (it) => {
+            if (it.season) return String(it.season);
+            const s = seasons.find((x) => (x.videos || []).some((v) => v.url === it.url));
+            return s ? String(s.label || s.key || '') : '';
+          };
           const items = d.items.filter((it) => d.checked[it.url] !== false)
-            .map((it) => ({ url: it.url, title: it.title }));
+            .map((it) => {
+              const o = { url: it.url, title: it.title };
+              if (multiTab) {
+                const g = groupOf(it);
+                if (g) o.group = g;
+              }
+              return o;
+            });
           if (!items.length) { ElMessage.warning('当前为反选模式：请至少勾选一个要下载的条目'); return; }
           body.items = items;
           body.concurrency = Math.max(1, Math.min(3, parseInt(this.dl.concurrency[cloud], 10) || 1));
