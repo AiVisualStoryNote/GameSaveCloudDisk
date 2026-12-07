@@ -2,6 +2,8 @@
 
 > 版本：v1.9 ｜ 日期：2026-12-02 ｜ 基于实际实现代码整理（passion/app/api/），全部接口已在 Swagger 实测通过
 >
+> v1.42.0 变更：新增备份历史批量删除（5.7 启动任务 / 5.8 查询进度），三网盘统一——先递归删除本地快照文件夹再删历史记录，逐条日志与进度，单条失败保留记录，共享快照只删记录。
+>
 > v1.9 变更：导入导出纳入 Cookie——导出包新增 credentials.json（全部 Cookie 记录 + 默认选用指针，明文）；导入合并语义（同名覆盖/异名追加/现有不删除/选用指针恢复）；预览与应用响应新增 credentials/cookies 统计。
 >
 > v1.8 变更：新增全量数据导入导出（6.x）——导出全部项目（注册表 + 配置 + 备份历史快照）为 ZIP 包；导入两段式（预览校验 + 覆盖式合并应用），上传采用原始字节流（octet-stream，零 multipart 依赖）。
@@ -574,6 +576,40 @@ History 条目（实测结构）：
 ```
 
 响应：`{"ok": true, "entry": <更新后的 History条目>}`；cloud/time/snapshot 组合定位不到返回 404 `NOT_FOUND`（提示列表可能已刷新变化，请刷新后重试）。
+
+### 5.7 `POST /api/projects/{name}/backup/history/delete` — 批量删除备份历史（v1.42.0）
+
+三网盘统一：启动后台任务，**先递归删除每条记录对应的本地快照文件夹（`save_proj/<项目名>/备份历史/<snapshot>/` 连同全部子文件/子文件夹），成功后才删除该条历史记录**。项目有备份/恢复/下载任务进行中、或该项目已有删除任务时返回 409 `BUSY`；项目不存在 404；cloud 非法或 items 格式错误 400。
+
+请求体：
+
+```json
+{
+  "cloud": "baidu",                       // baidu | quark | xunlei
+  "items": [                              // 非空，最多 500 条，按 (time, snapshot) 自动去重
+    {"time": "2026-12-07 20:00:00", "snapshot": "20261207_200000"},
+    {"time": "2026-12-07 19:30:00", "snapshot": null}   // 旧条目无快照传 null（只删记录）
+  ]
+}
+```
+
+响应：`{"job_id": "hist_del_<时间戳>_<序号>"}`。
+
+安全与容错语义：
+- 快照标签须匹配 `YYYYMMDD_HHMMSS`，且目标目录必须位于项目 `备份历史/` 的直接子层，否则拒绝删除（防路径穿越）；
+- 快照被多条历史记录（跨网盘）引用时，**只删当前记录、保留本地文件夹**并写日志说明；
+- 单条删除失败（文件被占用 / 权限不足）时**保留该条记录**，继续处理其余条目，任务结束为 `partial`；
+- 记录删除成功后同步修正该网盘的 `last_backup_at` / `last_backup_status` 摘要。
+
+### 5.8 `GET /api/backup/history/delete/status?job_id=` — 批量删除进度（v1.42.0）
+
+响应：`{"job_id", "status", "progress", "logs", "error", "result"}`。`status` 为 `running | success | partial | failed`，`progress` 为 0–100，`logs` 为带时分秒前缀的逐条日志（最多保留 300 行）。`result` 结构：
+
+```json
+{"total": 3, "deleted": 3, "failed": 0, "folders_deleted": 1, "folders_skipped": 1}
+```
+
+任务不存在返回 404 `NOT_FOUND`。前端每 600ms 轮询一次，终态后自动刷新项目数据。
 
 ---
 
