@@ -4583,7 +4583,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.41.0 加载：备份模式下拉框（强制一致 / 填补）');
+console.log('[GSCD] app.js v1.42.0 加载：备份历史批量删除（三网盘统一勾选 / 进度日志）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

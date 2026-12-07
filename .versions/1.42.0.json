@@ -37,6 +37,7 @@
     "passion/web/app.js",
     "passion/web/style.css",
     "docs/04-API接口说明文档.md",
+    "docs/使用说明.md",
     ".versions/1.42.0.json",
     "README.md"
   ]
