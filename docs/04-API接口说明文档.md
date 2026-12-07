@@ -1416,3 +1416,80 @@ v1.38.0 的 `ptrack-lane` 同时承担三件事（红线显示、点击 seek、�
 - v1.38.0 原有逻辑回归 **50 passed, 0 failed**（定位到播放宽度不变、三态拖拽、区间合并、贴尾切集、配置跨片长映射等）；
 - Chrome headless CDP 真实浏览器 **49 passed, 0 failed**：双轨道 DOM / 尺寸 / 等宽对齐 / overflow visible、工具栏与提示文案、真实 DOM 点击添加区域、主轨道点击空白不 seek、真实鼠标点选与多步拖拽、dragging 视觉态、拖拽中 `timeupdate` 不回弹、末尾保护不触发 ended、hover 气泡与幽灵填充、红线 x 对齐、主轨道区域拖拽与自动跳过回归、控制台无 JS 异常；
 - 真实渲染截图目视检查：矮轨道清晰可辨、与橙色跳过区域明确区分，气泡完整不裁切，配色与暗色主题一致。
+
+### 8.19 「同步到其他网盘」前置勾选对话框（v1.39.2）
+
+> 本节为**纯前端交互**优化，**后端零改动**：`POST /api/projects/{name}/cloud-sync-target` 接口、请求体 `CloudSyncTarget{cloud, target_cloud}`、返回 `created` / `already` 字段，以及「同名目录复用、缺失新建、完成后自动把目标页签备份目标指向该目录」的既有语义全部保持不变。
+
+#### 8.19.1 交互变化
+
+| | v1.39.1 及之前 | v1.39.2 |
+| :--- | :--- | :--- |
+| 点击按钮 | `ElMessageBox.confirm` 单确认框 | 弹出 `dlgSyncTarget` 勾选对话框 |
+| 目标范围 | 除当前页签外的**全部**其他网盘，不可选择 | 列出三家（按 `cloudIds` 渲染）**默认全勾选**，可逐家取消 / 全选 |
+| 确认后 | 一次性遍历全部其他网盘 | 只遍历「非源 + 已勾选」的目标 |
+
+对话框 `width=520px`、`align-center`；顶部 `.st-src` 显示**同步来源**（网盘名 + 备份目标显示路径），`.st-tip` 说明「默认已全部勾选，仅同步**文件夹结构**，各网盘逐级检查同名目录，已存在则复用不做任何改动、缺失才自动新建，完成后被勾选网盘的备份目标将自动指向该目录，不会复制任何存档内容」；`.st-list` 每行一张整行可点击的勾选卡片，当前网盘显示为「来源」且禁用；底部「全选 / 取消全选」与「将同步 N 个网盘」实时计数；footer「取消 / 确认同步」。
+
+#### 8.19.2 后端零改动的设计
+
+后端 `cloud_sync_target` 一次只处理**一个** `target_cloud`：
+
+```python
+target = (body.target_cloud or "").strip()
+if target and target != body.cloud and target in config.CLOUD_IDS:
+    other = target
+else:
+    other = next((c for c in config.CLOUD_IDS if c != body.cloud), None)
+```
+
+因此前端按勾选集合逐个调用即可，无需新增批量接口、无需改后端：
+
+```js
+const targets = (this.cloudIds || []).filter((c) => c !== d.source && !!d.selected[c]);
+for (const target of targets) {
+  await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/cloud-sync-target`,
+    { cloud: d.source, target_cloud: target });
+}
+```
+
+**源网盘必须严格排除**：由上面的 fallback 可见，若把 `target_cloud == body.cloud` 传进去，后端不会报错，而是静默取「第一个非源网盘」，会把目录同步到用户没有勾选、也没有预期的网盘。前端在 UI（`:disabled` + 「来源」徽标）、`syncTargetSet` / `syncTargetToggleAll`（跳过源）、`syncTargetConfirm`（过滤 `c !== d.source`）四处同时拦截。
+
+#### 8.19.3 前置校验与取值对齐
+
+原 `syncTargetToOther` 用 `this.cfg`（`activeCloud` 的计算属性）取 `target_dir_label`，跨页签时可能误读。v1.39.2 改为按传入的 `cloud` 从 `projectDetail.clouds[cloud]` 取值，并与后端 `cloud_sync_target` 第 209–215 行完全同款：
+
+```js
+const cfg = (this.projectDetail && this.projectDetail.clouds && this.projectDetail.clouds[cloud]) || {};
+const label = String(cfg.target_dir_label || (cloud === 'baidu' ? cfg.target_dir : '') || '').trim();
+if (!label)            → '当前页签备份目标缺少显示名称，请先重新浏览选择一次备份目标目录'
+if (label === '网盘根目录') → '备份目标为网盘根目录，无法同步目录结构'
+```
+
+百度允许用 `target_dir`（本身即路径）回退，普通网盘必须要有 `target_dir_label`，避免拿目录 id 冒充显示路径通过校验。前置校验放在弹框之前，避免逐个网盘调用时重复报同一错误；`cloudIds` 中没有其他网盘时同样在弹框前提示「没有其他网盘可同步」。
+
+#### 8.19.4 结果汇总与边界
+
+确认时逐个 `await`，按 `already` / `created` / 异常分别汇总 `ok`（新建 N 级目录）、`dup`（已存在同名目录、未做改动）、`fail`（错误原因）：
+
+| 场景 | 处理 |
+| :--- | :--- |
+| 有新建 + 有已存在 | 先给「同步完成」成功 Toast，再补一条「已存在同名目录，未做改动」 |
+| 全部已存在 | 只提示「已勾选的 X 均已有同名目录，未做任何改动」，**不误报**「同步完成」 |
+| 单个网盘抛异常 | 记入 `fail`，**不中断**其余勾选网盘，最后一条错误 Toast 汇总全部失败原因 |
+| 零勾选 | **保持对话框打开**，提示「请至少勾选一个需要同步的其他网盘」，不发起任何请求 |
+| `busy` 期间 | 全部勾选控件禁用、确认按钮 loading，重复点击确认直接忽略 |
+
+每次打开对话框都重置为「全部勾选」，避免沿用上次的取消状态；完成后调用 `loadProject()` 刷新项目详情，使新指向的备份目标即时可见。
+
+#### 8.19.5 样式与主题
+
+`.st-*` 系列暗色主题样式：整行卡片 `.st-item` 用透明原生 `<input type="checkbox" class="st-native">`（`position:absolute; inset:0; opacity:0`）铺满覆盖，既保留原生 `checked` / `disabled` / `change` 语义与键盘可访问性，又让点击卡片任意位置都能切换；视觉层自绘 `.st-box` 勾选框（18px 圆角方块、选中蓝色 + 外发光）+ `.st-tick` 打勾动画（`rotate(42deg) scale(0→1)`）、`.st-dot` 三家品牌色圆点（百度 `#4a9eff` / 夸克 `#a78bfa` / 迅雷 `#ff9f66`，由 `syncTargetTint()` 提供）、`.st-badge` 来源徽标；选中态蓝色高亮边框 + 内发光，来源态虚线边框 + 低对比 + 灰色打勾，hover / locked 各有区分。配色全部走现有 `--primary` / `--border-soft` / `--text-*` 变量与蓝色半透明叠加，与当前暗色主题一致。
+
+#### 8.19.6 验证
+
+- `node --check`、`py_compile`、Vue 3.4.38 运行时模板真实编译（无 warning，`syncTarget*` 8 个方法引用全部有定义）；
+- 专项逻辑单测 **48 passed, 0 failed**：仅弹框不发起同步 / 默认全勾选 / 每次打开重置 / 前置校验（缺名称、根目录、无其他网盘）/ 勾选与全选与计数与品牌色 / 源网盘不可取消且不传后端 / 只同步勾选目标 / 零勾选保持打开 / 已存在·新建·失败·混合结果汇总 / 单个失败不中断 / 忙碌防连点 / 插件扩展网盘自动适配；
+- v1.38.0 回归 **50 passed, 0 failed**、v1.39.1 回归 **75 passed, 0 failed**；
+- Chrome headless CDP 真实浏览器 **30 passed, 0 failed**：对话框真实渲染可见 / 标题与来源路径 / 说明文案、三家默认全勾选 / 源网盘禁用与「来源」徽标 / 品牌色互异 / 实时计数、暗色背景与蓝色高亮 computed 样式 / 自绘勾选框 18px、真实鼠标点击取消勾选 / 全选 / 取消全选、零勾选保持对话框打开且不发请求、只同步被勾选的迅雷（未勾选的夸克与源网盘均不处理）、确认后关闭对话框并刷新项目详情、全流程控制台无 JS 异常；
+- 真实渲染截图目视检查：卡片层次、蓝色高亮、打勾动画、品牌色圆点与来源徽标清晰，源网盘的虚线低对比态与可选项区分明确，无错位 / 重叠 / 文字截断，配色与当前暗色主题一致。

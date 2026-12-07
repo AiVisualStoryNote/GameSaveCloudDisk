@@ -217,6 +217,8 @@ const AppRoot = {
         error: '', result: null, _timer: null,
       },
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '', selected: null, deleting: false },
+      /* v1.39.2 「同步到其他网盘」前置勾选对话框：默认全部勾选，只同步被勾选的网盘 */
+      dlgSyncTarget: { visible: false, source: '', label: '', selected: {}, busy: false },
       cloudQuota: { loading: false, total: 0, used: 0, ok: false },  // v1.36.0 备份目标对话框顶部容量
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
       dlgCloudHelp: { visible: false, cloud: null },                    // v1.36.0 凭证获取说明
@@ -4059,35 +4061,78 @@ const AppRoot = {
       d.visible = false;
       this.checkConsistency(d.cloud, { autoOpenSync: true });  // 选定目标后自动校验；检出不一致 → 自动弹同步文件对话框
     },
-    /* ---------- 同步到其他网盘（一键同步到除当前页签外的所有网盘） ---------- */
-    async syncTargetToOther(cloud) {
-      const label = (this.cfg && this.cfg.target_dir_label) || this.cfg.target_dir || '';
-      const others = this.cloudIds.filter((c) => c !== cloud);
+    /* ---------- v1.39.2 同步备份目标目录到其他网盘：先弹勾选对话框，只同步被勾选的网盘 ---------- */
+    syncTargetTint(c) {
+      return ({ baidu: '#4a9eff', quark: '#a78bfa', xunlei: '#ff9f66' })[c] || '#6ab2ff';
+    },
+    syncTargetCount() {
+      const d = this.dlgSyncTarget;
+      return (this.cloudIds || []).filter((c) => c !== d.source && !!d.selected[c]).length;
+    },
+    syncTargetAllSelected() {
+      const d = this.dlgSyncTarget;
+      const opts = (this.cloudIds || []).filter((c) => c !== d.source);
+      return opts.length > 0 && opts.every((c) => !!d.selected[c]);
+    },
+    syncTargetSet(c, v) {
+      const d = this.dlgSyncTarget;
+      if (d.busy || c === d.source) return;   // 源网盘与同步进行中都不允许改动
+      d.selected[c] = !!v;
+    },
+    syncTargetToggleAll() {
+      const d = this.dlgSyncTarget;
+      if (d.busy) return;
+      const on = !this.syncTargetAllSelected();
+      for (const c of (this.cloudIds || [])) {
+        if (c === d.source) continue;
+        d.selected[c] = on;
+      }
+    },
+    syncTargetToOther(cloud) {
+      const d = this.dlgSyncTarget;
+      const cfg = (this.projectDetail && this.projectDetail.clouds && this.projectDetail.clouds[cloud]) || {};
+      // 与后端 cloud_sync_target 的取值保持一致：普通网盘必须有显示路径；
+      // 百度允许用 target_dir（本身即路径）回退，避免前端拿目录 id 冒充显示路径通过校验
+      const label = String(cfg.target_dir_label || (cloud === 'baidu' ? cfg.target_dir : '') || '').trim();
+      const others = (this.cloudIds || []).filter((c) => c !== cloud);
       if (!others.length) { ElMessage.warning('没有其他网盘可同步'); return; }
       // 与后端同款的快速前置校验：避免逐个网盘调用时重复报同一错误
       if (!label) { ElMessage.error('当前页签备份目标缺少显示名称，请先重新浏览选择一次备份目标目录'); return; }
       if (label === '网盘根目录') { ElMessage.error('备份目标为网盘根目录，无法同步目录结构'); return; }
-      const names = others.map((c) => this.cloudNames[c] || c);
-      try {
-        await ElMessageBox.confirm(
-          `是否将当前备份目标目录“${label}”同步到 ${names.join('、')}？\n在各网盘逐级检查同名文件夹：已存在则复用不做任何改动，缺失则自动新建；完成后各网盘页签的备份目标将自动指向该目录。仅同步文件夹结构，不复制存档内容。`,
-          '同步到其他网盘',
-          { confirmButtonText: '开始同步', cancelButtonText: '取消', type: 'info' }
-        );
-      } catch (e) { return; }
+      // 每次打开都重置为「全部勾选」；源网盘也置位但会被禁用并在确认时严格排除
+      const selected = {};
+      for (const c of (this.cloudIds || [])) selected[c] = true;
+      d.source = cloud;
+      d.label = label;
+      d.selected = selected;
+      d.busy = false;
+      d.visible = true;
+    },
+    async syncTargetConfirm() {
+      const d = this.dlgSyncTarget;
+      if (d.busy) return;
+      // 只保留「非源网盘 + 已勾选」；源网盘绝不能传给后端
+      // （后端 target_cloud == cloud 时会 fallback 到第一个非源网盘，会误同步到错误的网盘）
+      const targets = (this.cloudIds || []).filter((c) => c !== d.source && !!d.selected[c]);
+      if (!targets.length) { ElMessage.warning('请至少勾选一个需要同步的其他网盘'); return; }
+      d.busy = true;
       const ok = [], dup = [], fail = [];
-      for (const otherId of others) {
-        const name = this.cloudNames[otherId] || otherId;
+      for (const target of targets) {
+        const name = this.cloudNames[target] || target;
         try {
-          const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/cloud-sync-target`, { cloud, target_cloud: otherId });
+          const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/cloud-sync-target`,
+            { cloud: d.source, target_cloud: target });
           if (j.already) dup.push(name);
           else ok.push(`${name}（新建 ${j.created.length} 级目录）`);
         } catch (e) {
           fail.push(`${name}：${e.message}`);
         }
       }
-      if (ok.length) ElMessage.success(`同步完成：${ok.join('、')}，各网盘页签的备份目标已指向该目录`);
-      else if (dup.length && !fail.length) ElMessage.info(`${dup.join('、')}已存在同名目录，未做任何改动`);
+      d.busy = false;
+      d.visible = false;
+      const picked = targets.map((c) => this.cloudNames[c] || c).join('、');
+      if (ok.length) ElMessage.success(`同步完成：${ok.join('、')}，已勾选网盘的备份目标已指向该目录`);
+      else if (dup.length && !fail.length) ElMessage.info(`已勾选的 ${picked} 均已有同名目录，未做任何改动`);
       if (dup.length && ok.length) ElMessage.info(`${dup.join('、')}已存在同名目录，未做改动`);
       if (fail.length) ElMessage.error(`同步失败：${fail.join('；')}`);
       this.loadProject();

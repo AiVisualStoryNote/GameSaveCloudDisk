@@ -264,6 +264,74 @@ body {
 .skip-existing-hint { font-size: 11px; color: var(--text-faint); line-height: 1.5; }
 .skip-existing-box.is-on .skip-existing-hint { color: var(--text-dim); }
 
+/* ===== v1.39.2 「同步到其他网盘」前置勾选对话框（暗色主题） ===== */
+.st-src {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: 8px; font-size: 12px; color: var(--text-dim);
+  background: rgba(74, 158, 255, .07); border: 1px solid rgba(74, 158, 255, .24);
+}
+.st-src-k { color: var(--text-faint); font-size: 11px; }
+.st-src b { color: var(--primary); font-weight: 700; }
+.st-src-sep { color: var(--border); }
+.st-src-label {
+  min-width: 0; max-width: 270px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: Consolas, monospace; color: var(--text);
+}
+.st-tip { margin: 10px 2px 12px; font-size: 11.5px; line-height: 1.75; color: var(--text-faint); }
+.st-tip strong { color: var(--text-dim); font-weight: 700; }
+.st-list { display: flex; flex-direction: column; gap: 8px; }
+.st-item {
+  position: relative; display: flex; align-items: center; gap: 11px;
+  padding: 10px 12px; border-radius: 9px; cursor: pointer;
+  background: rgba(255, 255, 255, .028); border: 1px solid var(--border-soft);
+  transition: border-color .18s ease, background .18s ease, box-shadow .18s ease;
+}
+.st-item:hover:not(.source):not(.locked) { border-color: rgba(74, 158, 255, .42); background: rgba(74, 158, 255, .06); }
+.st-item.on {
+  border-color: rgba(74, 158, 255, .58); background: rgba(74, 158, 255, .085);
+  box-shadow: 0 0 0 2px rgba(74, 158, 255, .08), inset 0 1px 0 rgba(255, 255, 255, .04);
+}
+.st-item.source { cursor: default; background: rgba(255, 255, 255, .012); border-style: dashed; }
+.st-item.locked { cursor: default; opacity: .72; }
+/* 透明原生 checkbox 铺满整行：点击卡片任意位置都能切换，同时保留原生 disabled / change 语义 */
+.st-native { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; z-index: 2; }
+.st-box {
+  position: relative; flex-shrink: 0; width: 18px; height: 18px; border-radius: 5px;
+  background: #101a26; border: 1.5px solid #3a4a60;
+  transition: background .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+.st-item.on .st-box { background: var(--primary); border-color: var(--primary); box-shadow: 0 0 8px rgba(74, 158, 255, .45); }
+.st-item.source.on .st-box { background: #26313f; border-color: #3a4658; box-shadow: none; }
+.st-tick {
+  position: absolute; left: 6px; top: 2px; width: 5px; height: 9px;
+  border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(42deg) scale(0);
+  transition: transform .16s ease;
+}
+.st-item.on .st-tick { transform: rotate(42deg) scale(1); }
+.st-item.source.on .st-tick { border-color: #8a94a6; }
+.st-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 8px rgba(255, 255, 255, .16); }
+.st-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.st-name { font-size: 13px; font-weight: 700; color: var(--text); letter-spacing: .2px; }
+.st-item.on:not(.source) .st-name { color: var(--primary); }
+.st-desc { font-size: 10.5px; color: var(--text-faint); line-height: 1.5; }
+.st-item.on .st-desc { color: var(--text-dim); }
+.st-badge {
+  flex-shrink: 0; font-size: 10px; color: #c9b8ff; padding: 2px 7px; border-radius: 5px;
+  background: rgba(139, 124, 255, .12); border: 1px solid rgba(139, 124, 255, .34);
+}
+.st-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-soft);
+}
+.st-all-btn {
+  background: transparent; border: none; color: var(--primary); font-size: 11.5px;
+  font-weight: 600; cursor: pointer; padding: 3px 5px; border-radius: 5px;
+}
+.st-all-btn:hover:not(:disabled) { background: rgba(74, 158, 255, .1); }
+.st-all-btn:disabled { opacity: .45; cursor: not-allowed; }
+.st-count { font-size: 11.5px; color: var(--text-faint); }
+.st-count b { color: var(--primary); font-family: Consolas, monospace; font-size: 13px; }
+
 .sync-path { font-family: Consolas, monospace; color: var(--text); word-break: break-all; }
 .sync-icon { color: var(--primary); font-size: 16px; }
 

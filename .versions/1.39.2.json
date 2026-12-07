@@ -1,0 +1,44 @@
+{
+  "version": "1.39.2",
+  "date": "2026-12-07",
+  "title": "「同步到其他网盘」新增前置勾选对话框 / 默认全部勾选 / 只同步勾选的网盘",
+  "summary": "小优化：三个网盘页签「备份目标目录」区域的「同步到其他网盘」按钮，原逻辑是点击后先弹确认框、确认即把当前页签相同的备份目标目录一次性同步到除自己外的全部其他网盘（各网盘逐级检查同名目录，已存在则复用不做任何改动、缺失才自动新建），用户无法选择只同步其中部分网盘。v1.39.2 改为点击后先弹出「同步备份目标目录到其他网盘」勾选对话框：列出百度网盘 / 夸克网盘 / 迅雷云盘三家（按 cloudIds 渲染，插件扩展的网盘也会自动出现），默认全部勾选；当前网盘作为「来源」显示但禁用并带「来源」徽标，且在确认时严格排除——绝不作为 target_cloud 传给后端，否则后端 cloud_sync_target 的 fallback 会静默同步到第一个非源网盘。用户可逐家取消 / 勾选，也可用底部「全选 / 取消全选」一键切换，「将同步 N 个网盘」实时反馈。点「确认同步」时只对「非源 + 已勾选」的目标逐个调用既有 POST /api/projects/{name}/cloud-sync-target 接口（一次一个 target_cloud），后端零改动、原有「已有同名目录复用、缺失新建、完成后自动指向该目录」语义完全不变；未勾选的网盘完全不处理。结果按已存在 / 新建 / 失败分别汇总 Toast，单个网盘失败不影响其余勾选网盘，一个都没勾选时保持对话框打开并提示。前端前置校验（显示名称缺失、网盘根目录）与后端 cloud_sync_target 取值保持一致，并把 label 来源从当前激活页签的 cfg 改为按传入 cloud 从 projectDetail.clouds 取值，避免跨页签误读。对话框为暗色主题自绘整行可点击勾选卡片：蓝色高亮边框、自绘勾选框与打勾动画、三家品牌色圆点、来源虚线态与徽标，符合当前主题。本版按用户要求只升第三位（v1.39.1 → v1.39.2）。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "「同步到其他网盘」由「ElMessageBox.confirm 单确认框 + 一次性同步全部其他网盘」改为先弹出 dlgSyncTarget 前置勾选对话框；顶部显示同步来源（网盘名 + 备份目标显示路径）与「仅同步文件夹结构、不复制存档内容」说明，列表按 cloudIds 渲染三家网盘（插件扩展网盘自动出现），底部「全选 / 取消全选」与「将同步 N 个网盘」实时计数"
+    },
+    {
+      "type": "feature",
+      "desc": "默认全部勾选，每次打开对话框都重置为全选（不沿用上次取消状态）；当前网盘作为「来源」显示、禁用、带徽标，并在 UI / syncTargetSet / syncTargetToggleAll / syncTargetConfirm 四处严格排除，绝不作为 target_cloud 传给后端（后端 target_cloud == cloud 时会 fallback 到第一个非源网盘，会静默误同步到错误网盘）"
+    },
+    {
+      "type": "feature",
+      "desc": "确认同步只对「非源 + 已勾选」目标逐个 await 调用既有 POST /api/projects/{name}/cloud-sync-target（一次一个 target_cloud），后端零改动；未勾选网盘完全不处理，原有「逐级检查同名目录、已存在复用不做改动、缺失才新建、完成后自动把目标页签备份目标指向该目录」语义完全不变"
+    },
+    {
+      "type": "fix",
+      "desc": "label 取值与后端 cloud_sync_target 第 209–215 行完全对齐：由 this.cfg（activeCloud 计算属性，跨页签可能误读）改为按传入 cloud 从 projectDetail.clouds[cloud] 取 target_dir_label；百度允许用 target_dir（本身即路径）回退，普通网盘必须要有显示路径，避免拿目录 id 冒充显示路径通过校验；缺显示名称 / 网盘根目录的前置校验放在弹框之前，避免逐个网盘重复报同一错误"
+    },
+    {
+      "type": "feature",
+      "desc": "结果按 already / created / 异常分别汇总 ok / dup / fail 三类 Toast，单个网盘失败不中断其余勾选网盘，全部已存在时只提示「均已有同名目录，未做任何改动」不误报成功；零勾选保持对话框打开并提示「请至少勾选一个」；busy 期间禁用全部勾选控件并忽略重复点击；完成后 loadProject() 刷新项目详情"
+    },
+    {
+      "type": "feature",
+      "desc": "暗色主题勾选卡片样式 .st-*：透明原生 checkbox 铺满整行覆盖，保留原生 checked / disabled / change 语义与键盘可访问性，点击卡片任意位置即可切换；视觉层自绘 .st-box 勾选框 + .st-tick 打勾动画、.st-dot 三家品牌色圆点（百度 #4a9eff / 夸克 #a78bfa / 迅雷 #ff9f66）、.st-badge 来源徽标；选中态蓝色高亮边框 + 内发光，来源态虚线低对比，hover / locked 各有区分，配色走现有 --primary / --border-soft / --text-* 变量"
+    },
+    {
+      "type": "docs",
+      "desc": "docs/04-API接口说明文档.md 新增 8.19 节（交互变化、后端零改动设计与源网盘排除原因、前置校验取值对齐、结果汇总边界、暗色主题样式、验证结果）；README.md 顶部版本徽章与当前版本行同步 v1.39.2 并补功能条目；静态资源版本参数升级到 ?v=1.39.2"
+    }
+  ],
+  "files": [
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    "README.md",
+    ".versions/1.39.2.json"
+  ]
+}

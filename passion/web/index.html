@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.39.1">
+  <link rel="stylesheet" href="/style.css?v=1.39.2">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -855,6 +855,44 @@
         </span>
         <el-button @click="dlgCloud.visible = false">取消</el-button>
         <el-button type="primary" :disabled="dlgCloud.loading || !dlgCloud.selected || !dlgCloud.selected.is_dir" @click="cloudChoose">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ v1.39.2 同步备份目标目录到其他网盘：前置勾选对话框（默认全部勾选） ============ -->
+    <el-dialog v-model="dlgSyncTarget.visible" title="同步备份目标目录到其他网盘" width="520px" align-center class="sync-target-dialog">
+      <div class="st-src">
+        <span class="st-src-k">同步来源</span>
+        <b>{{ cloudNames[dlgSyncTarget.source] || dlgSyncTarget.source }}</b>
+        <span class="st-src-sep">·</span>
+        <span class="st-src-label" :title="dlgSyncTarget.label">{{ dlgSyncTarget.label }}</span>
+      </div>
+      <div class="st-tip">
+        默认已全部勾选，可取消不需要同步的网盘。仅同步<strong>文件夹结构</strong>：各网盘逐级检查同名目录，已存在则复用不做任何改动、缺失才自动新建；完成后被勾选网盘的备份目标将自动指向该目录，不会复制任何存档内容。
+      </div>
+      <div class="st-list">
+        <label v-for="c in cloudIds" :key="c" class="st-item"
+               :class="{ on: !!dlgSyncTarget.selected[c], source: c === dlgSyncTarget.source, locked: dlgSyncTarget.busy }">
+          <input type="checkbox" class="st-native" :checked="!!dlgSyncTarget.selected[c]"
+                 :disabled="c === dlgSyncTarget.source || dlgSyncTarget.busy"
+                 @change="syncTargetSet(c, $event.target.checked)" />
+          <span class="st-box"><span class="st-tick"></span></span>
+          <span class="st-dot" :style="{ background: syncTargetTint(c) }"></span>
+          <span class="st-main">
+            <span class="st-name">{{ cloudNames[c] || c }}</span>
+            <span class="st-desc">{{ c === dlgSyncTarget.source ? '当前网盘（来源），自动排除，不会同步到自己' : '同步相同的备份目标目录结构' }}</span>
+          </span>
+          <span v-if="c === dlgSyncTarget.source" class="st-badge">来源</span>
+        </label>
+      </div>
+      <div class="st-foot">
+        <button type="button" class="st-all-btn" :disabled="dlgSyncTarget.busy" @click="syncTargetToggleAll">
+          {{ syncTargetAllSelected() ? '取消全选' : '全选' }}
+        </button>
+        <span class="st-count">将同步 <b>{{ syncTargetCount() }}</b> 个网盘</span>
+      </div>
+      <template #footer>
+        <el-button :disabled="dlgSyncTarget.busy" @click="dlgSyncTarget.visible = false">取消</el-button>
+        <el-button type="primary" :loading="dlgSyncTarget.busy" @click="syncTargetConfirm">确认同步</el-button>
       </template>
     </el-dialog>
 
@@ -2055,6 +2093,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.39.1"></script>
+  <script src="/app.js?v=1.39.2"></script>
 </body>
 </html>
