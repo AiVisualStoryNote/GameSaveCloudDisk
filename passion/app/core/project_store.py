@@ -450,24 +450,29 @@ def _scan_current(sync_path: Path) -> dict:
 
 
 def refresh_tstamp(project: str, reason: str = "local_changed") -> Optional[str]:
-    """重写本地一致性时间戳：删旧 TST_*、写新 TST_<now>（文件名即凭证）。"""
-    data = load(project)
-    sp = data.get("sync_path")
-    if not sp or data.get("is_file"):
-        return None
-    sd = Path(sp) / STAMP_DIR_NAME
-    sd.mkdir(exist_ok=True)
-    for old in sd.glob(f"{STAMP_FILE_PREFIX}*"):
-        try:
-            old.unlink()
-        except OSError:
-            pass
-    stamp = STAMP_FILE_PREFIX + _ts()
-    (sd / stamp).write_text(
-        json.dumps({"project": project, "refreshed_at": time.strftime("%Y-%m-%d %H:%M:%S"), "reason": reason}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    return stamp
+    """重写本地一致性时间戳：删旧 TST_*、写新 TST_<now>（文件名即凭证）。
+
+    v1.42.1：整体加锁，避免两个网盘并发备份时「A 删旧 → B 删旧 → A 写 → B 写」
+    交错导致某一任务的凭证文件被对方删除 / 本地出现多个 TST。
+    """
+    with _LOCK:
+        data = load(project)
+        sp = data.get("sync_path")
+        if not sp or data.get("is_file"):
+            return None
+        sd = Path(sp) / STAMP_DIR_NAME
+        sd.mkdir(exist_ok=True)
+        for old in sd.glob(f"{STAMP_FILE_PREFIX}*"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        stamp = STAMP_FILE_PREFIX + _ts()
+        (sd / stamp).write_text(
+            json.dumps({"project": project, "refreshed_at": time.strftime("%Y-%m-%d %H:%M:%S"), "reason": reason}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return stamp
 
 
 def scan_file_states(project: str) -> dict:
@@ -586,9 +591,11 @@ def save(name: str, data: dict) -> None:
 
 
 def _write(f: Path, data: dict) -> None:
-    tmp = f.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(f)
+    """原子写 JSON；v1.42.1 加锁串行化，避免两个任务并发写同一临时文件互相覆盖。"""
+    with _LOCK:
+        tmp = f.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(f)
 
 
 def cloud_cfg(name: str, cloud: str) -> dict:

@@ -1,0 +1,46 @@
+{
+  "version": "1.42.1",
+  "date": "2026-12-07",
+  "title": "多网盘并发备份稳定性修复：取消路径 CancelledError 与共享状态竞态",
+  "summary": "修复「两个网盘同时备份（或备份中途点取消）时报『未预期错误：』」的确定性缺陷。根因是取消请求在文件级并发上传/下载循环中调用 Future.cancel() 后，as_completed 仍会把这些已取消的 Future 作为完成项交付，对其 result() 必然抛 concurrent.futures.CancelledError（异常无消息文本），被引擎兜底 except Exception 捕获后写成了『未预期错误：』并把任务标记为失败。本次同时治理多网盘并发的共享状态竞态：任务字典遍历加锁快照、任务日志加锁、项目级锁串行化本地一致性时间戳/文件状态扫描/快照/基线、project.json 原子写加锁、云端一致性时间戳改用任务私有临时副本上传；并把取消检查点前移到所有破坏性操作之前，取消后不再清空网盘目标目录或删除本地多余文件。下载器同类取消路径一并修正。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "备份 / 下载恢复两条并发循环统一修复：消费 Future 前先判 cancelled()，并用 try/except CancelledError 双保险；_worker 兜底把 CancelledError 与自定义 _Cancelled 一并转为 cancelled 状态，彻底消除「未预期错误：」与失败误报"
+    },
+    {
+      "type": "fix",
+      "desc": "取消检查点前移：任务启动、一致性预检后、清空网盘备份目标目录前、提交上传/下载任务前、删除本地多余文件前均响应取消；用户取消后不再执行清空网盘目录等不可逆操作，已上传部分照常保留"
+    },
+    {
+      "type": "fix",
+      "desc": "新增任务字典快照 jobs_snapshot() 与结构锁：/api/backup/tasks 轮询、更新部署检查、active_for 等一律遍历快照，消除多任务同时启动时『dictionary changed size during iteration』竞态；任务日志追加/裁剪加锁，避免工作线程与 API 线程并发写丢日志"
+    },
+    {
+      "type": "fix",
+      "desc": "新增项目级共享资源锁，串行化同一项目多网盘并发时的本地文件状态扫描、一致性时间戳写入、备份历史快照生成与基线重建；project_store 的原子写与 TST 刷新全程加锁，避免两个网盘任务互相删改同一临时文件 / 时间戳 / 快照目录"
+    },
+    {
+      "type": "fix",
+      "desc": "云端一致性时间戳改为上传任务私有临时副本：并发任务刷新本地 TST 会删除共享目录下旧的 TST 文件，旧版直接读该文件会抛 FileNotFoundError（同样表现为「未预期错误」）；副本上传后自动清理，绝不污染同步目录"
+    },
+    {
+      "type": "fix",
+      "desc": "视频下载器同类取消路径修正：wait() 归入 done 的已取消 Future 直接跳过，不再被记为下载失败；下载器并发任务与备份任务互不干扰"
+    },
+    {
+      "type": "docs",
+      "desc": "新增 .versions/1.42.1.json 版本记录，README 顶部版本徽章 / 当前版本行同步至 v1.42.1，前端静态资源版本参数同步至 1.42.1 避免浏览器缓存旧脚本"
+    }
+  ],
+  "files": [
+    "passion/app/core/engine.py",
+    "passion/app/core/project_store.py",
+    "passion/app/core/update.py",
+    "passion/app/core/downloader/engine.py",
+    "passion/app/api/backup.py",
+    "passion/web/index.html",
+    ".versions/1.42.1.json",
+    "README.md"
+  ]
+}

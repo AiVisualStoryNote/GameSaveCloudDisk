@@ -147,7 +147,10 @@ def tasks():
                 }
             )
         file_scans[p["name"]] = {"last_scan": p.get("last_file_scan")}
-    jobs = [j for j in engine.jobs.values() if j["status"] == "running"]
+    # v1.42.1：先取快照再遍历，避免前端高频轮询期间新建任务导致
+    # "dictionary changed size during iteration"（多网盘同时启动备份时更易触发）
+    all_jobs = engine.jobs_snapshot()
+    jobs = [j for j in all_jobs if j["status"] == "running"]
     # 下载器任务：全量快照（含刚结束的，供前端恢复任务对话框 / 收尾刷新）
     dl_jobs = []
     for (project, cloud), job in downloader_mod.jobs.items():
@@ -175,7 +178,7 @@ def tasks():
             "message": j["message"],
             "logs": (j.get("logs") or [])[-15:],  # 日志尾部：失败对话框一键复制用
         }
-        for j in engine.jobs.values()
+        for j in all_jobs
         if j["status"] != "running" and j.get("_done_ts") and now - j["_done_ts"] < 15
     ]
     return {"jobs": jobs, "recent": recent, "schedules": schedules, "file_scans": file_scans, "dl_jobs": dl_jobs}

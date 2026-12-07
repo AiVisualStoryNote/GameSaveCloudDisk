@@ -758,7 +758,8 @@ def trigger_restart() -> None:
         bat_path = Path(_state["bat_path"])
         if not bat_path.exists():
             raise UpdateError("部署脚本丢失，请重新下载更新")
-        running = [j for j in engine.jobs.values() if j.get("status") == "running"]
+        # v1.42.1：取任务快照再遍历，避免与新建任务并发修改字典触发迭代异常
+        running = [j for j in engine.jobs_snapshot() if j.get("status") == "running"]
         if running:
             raise UpdateError(f"有 {len(running)} 个备份/还原任务正在进行，请等待完成后再安装更新")
         _state["state"] = "deploying"

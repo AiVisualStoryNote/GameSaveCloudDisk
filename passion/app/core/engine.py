@@ -1,10 +1,11 @@
 """备份引擎：任务构建、覆盖式备份流程、目录结构递归上传、进度与历史。"""
 import json
 import shutil
+import tempfile
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
@@ -29,6 +30,15 @@ class BackupEngine:
         # (project, cloud) -> Lock：同一页签同时只允许一个备份动作
         self._tab_locks: dict[tuple, threading.Lock] = {}
         self._tab_locks_guard = threading.Lock()
+        # jobs 字典结构变更与遍历保护：前端高频轮询 /api/backup/tasks 时遍历字典，
+        # 若恰逢新任务写入会抛 "dictionary changed size during iteration"
+        self._jobs_lock = threading.RLock()
+        # 项目级共享本地状态锁：同一项目多网盘并发备份时，串行化
+        # 本地文件状态扫描 / 一致性时间戳写入 / 快照生成 / 基线重建，避免互相踩踏
+        self._proj_locks: dict[str, threading.RLock] = {}
+        self._proj_locks_guard = threading.Lock()
+        # 任务日志追加/裁剪保护（上传工作线程、API 线程可能同时写同一 job 的 logs）
+        self._log_lock = threading.RLock()
 
     def tab_lock(self, project: str, cloud: str) -> threading.Lock:
         key = (project, cloud)
@@ -37,11 +47,26 @@ class BackupEngine:
                 self._tab_locks[key] = threading.Lock()
             return self._tab_locks[key]
 
+    def project_lock(self, project: str) -> threading.RLock:
+        """同一项目内共享本地资源（时间戳/基线/快照）的串行化锁。
+
+        只包住本地文件读写段，绝不包住网盘 API 调用——不同网盘页签仍可并行上传。
+        """
+        with self._proj_locks_guard:
+            if project not in self._proj_locks:
+                self._proj_locks[project] = threading.RLock()
+            return self._proj_locks[project]
+
+    def jobs_snapshot(self) -> list[dict]:
+        """任务字典浅拷贝快照：供轮询接口安全遍历，避免与新建任务并发修改字典。"""
+        with self._jobs_lock:
+            return list(self.jobs.values())
+
     def new_job(self, project: str, cloud: str, mode: str, source: str) -> str:
         with self._seq_lock:
             self._seq += 1
             jid = f"job_{int(time.time())}_{self._seq}"
-        self.jobs[jid] = {
+        job = {
             "job_id": jid,
             "project": project,
             "cloud": cloud,
@@ -64,11 +89,14 @@ class BackupEngine:
             "stamp": None,
             "snapshot": None,  # 备份：生成的快照标签 / 快照还原：正在还原的快照标签
         }
+        with self._jobs_lock:
+            self.jobs[jid] = job
         return jid
 
     def cancel_job(self, job_id: str) -> bool:
         """请求取消运行中的任务：仅设置标志，由执行线程在文件粒度检查点响应。"""
-        job = self.jobs.get(job_id)
+        with self._jobs_lock:
+            job = self.jobs.get(job_id)
         if not job or job["status"] != "running" or job.get("cancel"):
             return False
         job["cancel"] = True
@@ -81,25 +109,27 @@ class BackupEngine:
             raise _Cancelled()
 
     def log(self, job: dict, msg: str):
-        job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
-        del job["logs"][:-200]
+        with self._log_lock:
+            job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            del job["logs"][:-200]
 
     def active_for(self, project: str) -> bool:
         """该项目是否存在运行中的任务（备份/恢复）。"""
-        return any(j["project"] == project and j["status"] == "running" for j in self.jobs.values())
+        return any(j["project"] == project and j["status"] == "running" for j in self.jobs_snapshot())
 
     def snapshot_running_for(self, project: str) -> bool:
         """该项目是否有运行中的快照还原任务（还原期间禁止备份/下载恢复，避免互相踩踏）。"""
         return any(
             j["project"] == project and j["status"] == "running" and j.get("direction") == "snapshot"
-            for j in self.jobs.values()
+            for j in self.jobs_snapshot()
         )
 
     def refresh_baseline_async(self, project: str):
         """备份/恢复完成后在后台线程重建文件状态基线（失败静默）。"""
         def _do():
             try:
-                project_store.update_baseline(project)
+                with self.project_lock(project):
+                    project_store.update_baseline(project)
             except Exception:
                 pass
         threading.Thread(target=_do, daemon=True).start()
@@ -207,7 +237,9 @@ class BackupEngine:
             job["status"] = "failed"
             job["message"] = e.message
             self.log(job, f"失败：{e.message}")
-        except _Cancelled:
+        except (_Cancelled, CancelledError):
+            # CancelledError 双保险：被 cancel() 的排队 Future 若从工作线程冒出，
+            # 也一律按「用户取消」处理，绝不再落到下面的「未预期错误」。
             job["status"] = "cancelled"
             job["message"] = "任务已取消（已完成的部分保留，重新执行会自动补齐）"
             self.log(job, "任务已由用户取消")
@@ -234,6 +266,8 @@ class BackupEngine:
         cfg = data["clouds"][cloud]
         provider = get_provider(cloud, cfg.get("credential_alias"))
         self.log(job, f"开始备份（覆盖上传）→ {provider.cloud_name}")
+        # v1.42.1：取消检查点前移——任务刚启动就收到取消时立即中断，不做任何后续操作
+        self._check_cancel(job)
 
         target_handle = cfg["target_dir"]
 
@@ -248,6 +282,9 @@ class BackupEngine:
             job["message"] = "网盘和本地文件完全一致，无需备份"
             self.log(job, f"一致性预检通过，{job['message']}")
             return
+
+        # 一致性预检（多为网络请求）之后再次响应取消
+        self._check_cancel(job)
 
         # 校验备份目标目录存在，不存在自动创建
         try:
@@ -264,22 +301,25 @@ class BackupEngine:
             raise ProviderError(f"本地同步路径不存在：{sync_path}", "API_ERROR")
 
         # ---------- 一致性时间戳（目录项目）：本地写入 TST_ 时间戳文件 ----------
+        # v1.42.1：两个网盘并发备份同一项目时，写入与第一步扫描 / 快照生成共用项目级锁，
+        # 避免互相删除对方刚写入的 TST；云端上传改用任务私有临时副本（见下方）。
         stamp_name = None
         stamp_local = None
+        stamp_payload = None
         if not sync_path.is_file():
-            try:
-                stamp_name = f"{project_store.STAMP_FILE_PREFIX}{stamp}"
-                stamp_dir = sync_path / project_store.STAMP_DIR_NAME
-                stamp_dir.mkdir(exist_ok=True)
-                for old in stamp_dir.iterdir():
-                    if old.is_file() and old.name.startswith(project_store.STAMP_FILE_PREFIX):
-                        try:
-                            old.unlink()
-                        except OSError:
-                            pass
-                stamp_local = stamp_dir / stamp_name
-                stamp_local.write_text(
-                    json.dumps(
+            with self.project_lock(project):
+                try:
+                    stamp_name = f"{project_store.STAMP_FILE_PREFIX}{stamp}"
+                    stamp_dir = sync_path / project_store.STAMP_DIR_NAME
+                    stamp_dir.mkdir(exist_ok=True)
+                    for old in stamp_dir.iterdir():
+                        if old.is_file() and old.name.startswith(project_store.STAMP_FILE_PREFIX):
+                            try:
+                                old.unlink()
+                            except OSError:
+                                pass
+                    stamp_local = stamp_dir / stamp_name
+                    stamp_payload = json.dumps(
                         {
                             "project": project,
                             "cloud": cloud,
@@ -287,13 +327,12 @@ class BackupEngine:
                             "sync_path": str(sync_path),
                         },
                         ensure_ascii=False,
-                    ),
-                    encoding="utf-8",
-                )
-                self.log(job, f"本地一致性时间戳已写入：{stamp_name}")
-            except OSError as e:
-                self.log(job, f"警告：本地时间戳写入失败（一致性凭证不可用）：{e}")
-                stamp_name = None
+                    )
+                    stamp_local.write_text(stamp_payload, encoding="utf-8")
+                    self.log(job, f"本地一致性时间戳已写入：{stamp_name}")
+                except OSError as e:
+                    self.log(job, f"警告：本地时间戳写入失败（一致性凭证不可用）：{e}")
+                    stamp_name = None
 
         # ---------- v1.39.0 跳过已有同名文件（默认关闭；定时 / 立即备份统一在引擎层读取） ----------
         # 语义对齐 rsync --ignore-existing：只要「文件实际要上传到的那个网盘目录」下
@@ -327,6 +366,10 @@ class BackupEngine:
             mode = "mirror"
         job["backup_mode"] = mode
         root_name = sync_path.name
+
+        # v1.42.1：破坏性操作前必须响应取消——已取消时绝不能再清空网盘目标目录，
+        # 否则「云端被清空 + 本地时间戳已更新」会让一致性状态错乱，且用户取消后数据被删。
+        self._check_cancel(job)
 
         if mode == "mirror" and not skip_existing:
             # 强制一致 + 覆盖重下：清空目标目录内全部子项（含一致性时间戳目录，
@@ -385,6 +428,8 @@ class BackupEngine:
         for fpath, _rel in files:
             job["total_bytes"] += fpath.stat().st_size
         self.log(job, f"共 {job['total_files']} 个文件，{job['total_bytes']} 字节")
+        # v1.42.1：提交任何上传任务之前响应取消，避免取消后仍排队上传一堆文件
+        self._check_cancel(job)
 
         # 目录树上传（v1.20.0：文件级并发，仅对声明并发能力的网盘启用）
         done = 0
@@ -471,7 +516,16 @@ class BackupEngine:
             with ThreadPoolExecutor(max_workers=min(workers, max(1, len(items)))) as pool:
                 futures = [pool.submit(upload_one, it) for it in items]
                 for fut in as_completed(futures):
-                    status, fpath, err = fut.result()
+                    # v1.42.1：as_completed 会把「已被 cancel() 的 Future」也当作完成项
+                    # yield 出来，对其 result() 必然抛 concurrent.futures.CancelledError
+                    # （异常无消息文本 → 旧版被兜底捕获成「未预期错误：」）。
+                    # 先判 cancelled 状态再取结果，并保留 try/except 双保险。
+                    if fut.cancelled():
+                        continue
+                    try:
+                        status, fpath, err = fut.result()
+                    except CancelledError:
+                        continue
                     with state_lock:
                         if status == "ok":
                             done += 1
@@ -482,13 +536,15 @@ class BackupEngine:
                     if job.get("cancel") and not cancelled[0]:
                         cancelled[0] = True
                         for f in futures:
-                            f.cancel()  # 未开始的任务立即丢弃，已开始的跑完即中断
+                            if not f.done():
+                                f.cancel()  # 仅丢弃尚未开始的任务，已开始的跑完即中断
                 if cancelled[0]:
                     raise _Cancelled()
         job["done_files"] = job["total_files"] if sync_path.is_file() else done + failed
         # ---------- 云端时间戳：目标目录下确保 .GameSaveCloudDisk 并上传当前 TST ----------
         stamp_note = ""
-        if stamp_local and stamp_name:
+        if stamp_local and stamp_name and stamp_payload:
+            tmp_stamp_dir = None
             try:
                 stamp_fid = self._ensure_stamp_dir(provider, target_handle)
                 # v1.39.0：跳过同名模式不清空目标目录，需单独清掉隐藏时间戳目录里的
@@ -504,24 +560,36 @@ class BackupEngine:
                             provider.delete_same_names(stamp_fid, old_tst)
                     except ProviderError:
                         pass  # 清理失败不影响一致性判定（预检取字典序最大的 TST）
-                provider.upload_file(stamp_local, stamp_fid, stamp_name)
+                # v1.42.1：上传任务私有临时副本。同一项目两个网盘并发备份时，
+                # 共享同步目录下的 TST_ 文件会被另一任务刷新/删除，直接读 stamp_local
+                # 会抛 FileNotFoundError（旧版同样表现为「未预期错误」）。
+                tmp_stamp_dir = Path(tempfile.mkdtemp(prefix="gscd_stamp_"))
+                stamp_upload = tmp_stamp_dir / stamp_name
+                stamp_upload.write_text(stamp_payload, encoding="utf-8")
+                provider.upload_file(stamp_upload, stamp_fid, stamp_name)
                 self.log(job, f"云端一致性时间戳已写入：{stamp_name}")
                 job["stamp"] = stamp_name
             except ProviderError as e:
                 stamp_note = "（时间戳上传失败，一致性凭证缺失）"
                 self.log(job, f"警告：云端时间戳上传失败：{e.message}")
+            finally:
+                if tmp_stamp_dir is not None:
+                    shutil.rmtree(tmp_stamp_dir, ignore_errors=True)
         # ---------- 备份历史快照：把同步目录实际文件按本次时间戳存档到项目目录 ----------
-        try:
-            label = project_store.snap_label(job["started_at"])
-            job["current_file"] = "正在生成备份历史快照…"
-            info = project_store.make_snapshot(project, label, str(sync_path))
-            job["snapshot"] = label
-            self.log(job, f"备份快照已存档到 备份历史/{label}（{info['files']} 个文件）")
-            if info.get("skipped"):
-                self.log(job, f"警告：{info['skipped']} 个文件被占用/不可读，未纳入快照")
-        except Exception as e:
-            job["snapshot"] = None
-            self.log(job, f"警告：备份快照生成失败（不影响本次备份）：{e}")
+        # v1.42.1：两个网盘同秒备份会生成同一快照标签，用项目级锁串行化生成，
+        # 避免 make_snapshot 的 rmtree 与另一任务的复制过程互相踩踏。
+        with self.project_lock(project):
+            try:
+                label = project_store.snap_label(job["started_at"])
+                job["current_file"] = "正在生成备份历史快照…"
+                info = project_store.make_snapshot(project, label, str(sync_path))
+                job["snapshot"] = label
+                self.log(job, f"备份快照已存档到 备份历史/{label}（{info['files']} 个文件）")
+                if info.get("skipped"):
+                    self.log(job, f"警告：{info['skipped']} 个文件被占用/不可读，未纳入快照")
+            except Exception as e:
+                job["snapshot"] = None
+                self.log(job, f"警告：备份快照生成失败（不影响本次备份）：{e}")
 
         skip_note = f"，跳过 {skipped_files} 个同名文件" if skipped_files else ""
         if not files and skipped_files:
@@ -544,7 +612,9 @@ class BackupEngine:
         无变化 → 时间戳与基线保持不变。失败仅记日志，不阻断备份（预检按现有时间戳校验）。
         """
         try:
-            scan = project_store.scan_file_states(job["project"])
+            # v1.42.1：与同项目另一网盘的扫描/基线刷新串行，避免并发写同一状态文件与 TST
+            with self.project_lock(job["project"]):
+                scan = project_store.scan_file_states(job["project"])
             if scan.get("baseline"):
                 self.log(job, "第一步·本地文件状态：首次扫描，基线已建立")
             elif scan.get("changed") or scan.get("removed"):
@@ -641,6 +711,8 @@ class BackupEngine:
         cfg = data["clouds"][cloud]
         provider = get_provider(cloud, cfg.get("credential_alias"))
         self.log(job, f"开始网盘覆盖本地 ← {provider.cloud_name}")
+        # v1.42.1：取消检查点前移，任务刚启动就取消时不再列目录 / 下载 / 删本地文件
+        self._check_cancel(job)
         if not sync_path.is_dir():
             raise ProviderError(f"本地同步目录不存在：{sync_path}", "API_ERROR")
 
@@ -671,6 +743,7 @@ class BackupEngine:
         remote_dirs: list[str] = []
         stack: list[tuple[str, str]] = [("", root_handle)]
         while stack:
+            self._check_cancel(job)  # v1.42.1：深层目录递归列目录期间也能及时响应取消
             rel, handle = stack.pop()
             for n in provider.list_dir(handle):
                 if n["name"] == project_store.STAMP_DIR_NAME:
@@ -729,13 +802,21 @@ class BackupEngine:
             except ProviderError as e:
                 return ("failed", f, e)
 
+        self._check_cancel(job)  # v1.42.1：提交下载任务之前响应取消
         items = list(enumerate(remote_files))
         if workers > 1:
             job["current_file"] = f"并发下载 {len(remote_files)} 个文件…"
         with ThreadPoolExecutor(max_workers=min(workers, max(1, len(items)))) as pool:
             futures = [pool.submit(download_one, it) for it in items]
             for fut in as_completed(futures):
-                status, f, err = fut.result()
+                # v1.42.1：与上传同理——被 cancel() 的排队 Future 会被 as_completed
+                # yield，result() 抛 CancelledError；跳过即可，末尾统一转 _Cancelled。
+                if fut.cancelled():
+                    continue
+                try:
+                    status, f, err = fut.result()
+                except CancelledError:
+                    continue
                 with state_lock:
                     if status == "ok":
                         done += 1
@@ -746,10 +827,14 @@ class BackupEngine:
                 if job.get("cancel") and not cancelled[0]:
                     cancelled[0] = True
                     for fut2 in futures:
-                        fut2.cancel()  # 未开始的任务立即丢弃，已开始的跑完即中断
+                        if not fut2.done():
+                            fut2.cancel()  # 仅丢弃尚未开始的任务，已开始的跑完即中断
             if cancelled[0]:
                 raise _Cancelled()
         job["done_files"] = done + failed
+
+        # v1.42.1：破坏性操作前响应取消，取消后不再删除本地多余文件
+        self._check_cancel(job)
 
         # 清理本地多余文件（云端没有、本地有的 → 删除，确保与云端一致；排除时间戳文件夹）
         cloud_rels = {f["rel"] for f in remote_files}
@@ -800,17 +885,19 @@ class BackupEngine:
         job["stamp"] = cloud_stamp
 
         # ---------- 备份历史快照：记录恢复完成后的本地状态（可再次还原到该时刻） ----------
-        try:
-            label = project_store.snap_label(job["started_at"])
-            job["current_file"] = "正在生成备份历史快照…"
-            info = project_store.make_snapshot(project, label, str(sync_path))
-            job["snapshot"] = label
-            self.log(job, f"备份快照已存档到 备份历史/{label}（{info['files']} 个文件）")
-            if info.get("skipped"):
-                self.log(job, f"警告：{info['skipped']} 个文件被占用/不可读，未纳入快照")
-        except Exception as e:
-            job["snapshot"] = None
-            self.log(job, f"警告：备份快照生成失败（不影响本次恢复）：{e}")
+        # v1.42.1：与备份任务共用项目级锁，避免并发任务同标签快照互相 rmtree
+        with self.project_lock(project):
+            try:
+                label = project_store.snap_label(job["started_at"])
+                job["current_file"] = "正在生成备份历史快照…"
+                info = project_store.make_snapshot(project, label, str(sync_path))
+                job["snapshot"] = label
+                self.log(job, f"备份快照已存档到 备份历史/{label}（{info['files']} 个文件）")
+                if info.get("skipped"):
+                    self.log(job, f"警告：{info['skipped']} 个文件被占用/不可读，未纳入快照")
+            except Exception as e:
+                job["snapshot"] = None
+                self.log(job, f"警告：备份快照生成失败（不影响本次恢复）：{e}")
 
         if failed and done + failed > 0 and failed >= (job["total_files"] or 1):
             job["status"] = "partial" if done else "failed"
@@ -894,6 +981,9 @@ class BackupEngine:
             job["done_files"] = done + failed
             job["progress"] = min(99, int((done + failed) / max(1, job["total_files"]) * 100))
         job["done_files"] = done + failed
+
+        # v1.42.1：破坏性操作前响应取消，取消后不再删除本地多余文件
+        self._check_cancel(job)
 
         # 清理本地多余文件（快照没有、本地有的 → 删除，确保回滚到该时刻；排除时间戳文件夹）
         snap_rels = {rel for _src, rel in snap_files}

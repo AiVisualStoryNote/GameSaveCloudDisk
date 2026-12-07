@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -419,9 +419,15 @@ class DownloadEngine:
                         for f in pending:
                             f.cancel()
                     for f in done:
+                        # v1.42.1：被 cancel() 的排队 Future 会被 wait() 归入 done，
+                        # result() 抛 CancelledError；跳过即可，不记成下载失败。
+                        if f.cancelled():
+                            continue
                         item_id = futures[f]
                         try:
                             f.result()
+                        except CancelledError:
+                            continue
                         except DownloadCancelled:
                             self._update_item(job, item_id, status="stopped")
                         except Exception as exc:
