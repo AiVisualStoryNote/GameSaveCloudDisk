@@ -13,8 +13,11 @@
 上传
 ----
 ``POST /drive/v1/files`` 创建可恢复上传任务 → 拿到阿里云 OSS 的 STS 临时凭据。
-运行时不含 boto3，因此自行实现 AWS SigV4 签名：小文件单次 PUT，大文件多分片
-并发上传（分片之间无顺序依赖，可放心并发）、独立连接池、逐片重签与重试。
+运行时不含 boto3，因此自行实现 AWS SigV4 签名：小文件单次 PUT，大文件分片上传。
+2026-12-07 实测：迅雷上传网关按账号串行调度——并发连接（无论分片大小）会被
+饿死直至 TCP 写超时，≥8MB 单请求体即使串行也被掐断；因此固定「串行 + 4MB 分片 +
+指数退避重试」，未变化的文件靠 GCID 秒传秒级完成（非会员单连接限速约 350KB/s，
+属服务端账号级限制，客户端无法突破）。
 
 下载
 ----
@@ -93,10 +96,17 @@ LIST_FILTERS = json.dumps(
     separators=(",", ":"),
 )
 
-# 上传：S3 分片最小 5MB（最后一片除外）；并发度与重试
-PART_SIZE = 5 * 1024 * 1024
-MAX_UPLOAD_WORKERS = 6
-MAX_PART_RETRIES = 3
+# 上传：S3 分片 4MB；并发度 1（串行逐片）。
+# 2026-12-07 实测（非会员账号，网关 vip-lixian-*.up.xdrive.xunlei.com）：
+#   - 串行 PUT 1~5MB 全部成功（单连接 ~350KB/s，非会员账号限速）；
+#   - 多连接并发分片会被网关「饿死」（停止 ACK → 客户端 ~10s 写超时），与分片
+#     大小无关（2MB 并发 2 路同样死掉）；唯一成功例是其他连接死后独跑的那条；
+#   - ≥8MB 的单个请求体即使串行也会被掐断（5MB 稳定成功、8MB 必死，阈值在
+#     5~8MB 之间）；持续大量上传后网关还会进入更严格的限流窗（速度骤降）。
+# 因此「串行 + ≤5MB 分片」是唯一稳定组合；未变化的文件靠 GCID 秒传秒级完成。
+PART_SIZE = 4 * 1024 * 1024
+MAX_UPLOAD_WORKERS = 1
+MAX_PART_RETRIES = 5
 # 下载：多直链 + 并发分段。迅雷免费账号 CDN 单连接限速约 20KB/s 且节点抖动，
 # 多直链轮换 + 多连接并发 + 段内断点续取是稳定拿到聚合速度的关键。
 DOWNLOAD_SPLIT_THRESHOLD = 512 * 1024   # 小于该值走单连接流式下载
@@ -216,6 +226,9 @@ class XunleiProvider(CloudProvider):
         "download": True,
         "capacity": False,    # 官方未暴露容量接口，账号名照常显示
     }
+    # 引擎层文件级并发必须为 1：迅雷上传网关按账号串行调度，多文件并发连接
+    # 与多分片并发一样会被饿死（见 PART_SIZE 注释的实测结论）
+    parallel_upload_files = 1
 
     def __init__(self, record: dict, on_cookie_refresh: Optional[Callable[[str, str], None]] = None):
         super().__init__(record, on_cookie_refresh=on_cookie_refresh)
@@ -785,7 +798,8 @@ class XunleiProvider(CloudProvider):
                 except requests.RequestException:
                     pass
                 if attempt < MAX_PART_RETRIES - 1:
-                    time.sleep(0.3 * (attempt + 1))
+                    # 写超时多为网关限流（连接被饿死），指数退避给窗口恢复时间
+                    time.sleep(min(20.0, 1.5 * (2 ** attempt)))
             return pn, None
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
