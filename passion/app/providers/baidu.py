@@ -295,6 +295,137 @@ class BaiduProvider(CloudProvider):
             params["bdstoken"] = token
         self._post("/api/filemanager", params, {"filelist": json.dumps([path], ensure_ascii=False)})
 
+    # ---------- 分享转存（v1.37.0）----------
+    # 依据 BaiduPCS-Go / urldb 实现与 2026-12 匿名实测：
+    #   /api/gettemplatevariable(bdstoken) → /share/verify(randsk→BDCLND/sekey)
+    #   → /share/list(根目录 / 子目录) → /share/transfer(fsidlist + path)
+    # BDCLND 必须用 randsk 原始 percent-encoded 值（实测 URL 解码后 errno=-9）。
+    def _share_request(self, method: str, path: str, params: dict,
+                       data: Optional[dict] = None) -> dict:
+        """分享链路专用请求：独立会话携带 BDCLND 会话 Cookie，不污染主 API 会话。"""
+        s = getattr(self, "_share_s", None)
+        if s is None:
+            raise ProviderError("百度分享会话尚未初始化", "API_ERROR")
+        self._throttle()
+        with self._api_lock:
+            if method == "GET":
+                r = s.get(PAN + path, params=params, timeout=30)
+            else:
+                r = s.post(PAN + path, params=params, data=data, timeout=60)
+        try:
+            j = r.json()
+        except Exception:
+            raise ProviderError(f"百度分享接口返回非 JSON（HTTP {r.status_code}）", "API_ERROR")
+        if j.get("errno") not in (None, 0):
+            raise self._errno_error(j["errno"], j.get("err_msg") or j.get("errmsg") or "")
+        return j
+
+    def share_items(self, share_url: str, pwd: str):
+        from urllib.parse import parse_qs, unquote, urlparse
+
+        from .base import ShareItem, ShareSnapshot
+
+        m = re.search(r"/s/([0-9A-Za-z_-]+)", share_url or "")
+        if not m:
+            raise ProviderError("百度分享链接格式不正确", "API_ERROR")
+        feature = m.group(1)
+        surl = feature[1:] if feature.startswith("1") else feature
+        link_pwd = (pwd or "").strip()
+        if not link_pwd:
+            link_pwd = (parse_qs(urlparse(share_url).query).get("pwd") or [""])[0]
+        token = self.bdstoken() or ""
+
+        # 独立会话：分享页 / 提取码 / 列表 / 转存全程复用同一份 BDCLND
+        s = requests.Session()
+        s.headers.update({
+            "User-Agent": UA,
+            "Referer": f"https://pan.baidu.com/s/{feature}",
+            "Cookie": self._cookie,
+        })
+        self._share_s = s
+        ctx = {"surl": surl, "feature": feature, "bdstoken": token,
+               "shareid": "", "uk": "", "sekey": ""}
+
+        # 1) 提取码验证：拿 randsk 写 BDCLND，同时解出 sekey 供转存接口使用
+        if link_pwd:
+            j = self._share_request("POST", "/share/verify", {
+                "surl": surl, "bdstoken": token, "t": int(time.time() * 1000),
+                "channel": "chunlei", "web": "1", "clienttype": "0",
+            }, {"pwd": link_pwd, "vcode": "", "vcode_str": ""})
+            randsk = str(j.get("randsk") or "")
+            if not randsk:
+                raise ProviderError("百度分享提取码验证未返回 randsk", "API_ERROR")
+            s.headers["Cookie"] = self._cookie + "; BDCLND=" + randsk
+            ctx["sekey"] = unquote(randsk)
+
+        # 2) 分享页解析 shareid / share_uk（转存接口必需）
+        try:
+            self._throttle()
+            with self._api_lock:
+                page = s.get(f"{PAN}/s/{feature}", timeout=30).text
+        except Exception:
+            page = ""
+
+        def grab(key: str) -> str:
+            mm = re.search(key + r"['\"]?\s*[:=]\s*['\"]?(\d+)", page or "")
+            return mm.group(1) if mm else ""
+
+        ctx["shareid"] = grab("shareid")
+        ctx["uk"] = grab("share_uk") or grab("uk")
+
+        # 3) 分享根目录列表：取唯一的顶层文件夹及其 fs_id / 分享内路径
+        base = {"app_id": APP_ID, "channel": "chunlei", "clienttype": "0", "web": "5",
+                "shorturl": surl, "shareid": ctx["shareid"], "uk": ctx["uk"],
+                "bdstoken": ctx["bdstoken"], "sekey": ctx["sekey"],
+                "page": "1", "num": "100"}
+        j = self._share_request("GET", "/share/list", {**base, "root": "1"})
+        folder = None
+        for it in (j.get("list") or []):
+            if str(it.get("isdir")) == "1":
+                folder = ShareItem(
+                    id=str(it.get("fs_id") or ""),
+                    name=it.get("server_filename") or "",
+                    is_dir=True,
+                    parent=it.get("path") or ("/" + (it.get("server_filename") or "")),
+                )
+                break
+        if not folder or not folder.id:
+            raise ProviderError("百度分享链接中没有找到顶层文件夹", "API_ERROR")
+
+        # 4) 分享子目录列表：只读 README 类文件（用于「已存在同名目录」的更新场景）
+        readmes: list = []
+        try:
+            j2 = self._share_request("GET", "/share/list", {**base, "dir": folder.parent})
+            for it in (j2.get("list") or []):
+                name = it.get("server_filename") or ""
+                if name.lower().startswith("readme"):
+                    readmes.append(ShareItem(id=str(it.get("fs_id") or ""), name=name,
+                                             parent=folder.parent))
+        except ProviderError as e:
+            # 子目录列表受限时仍返回快照：上层按「无 README 条目」降级为本地 README 上传
+            ctx["subdir_error"] = e.message
+        return ShareSnapshot(folder_name=folder.name, folder=folder,
+                             readmes=readmes, context=ctx)
+
+    def transfer_items(self, items: list, target_handle: str, snapshot) -> None:
+        ctx = snapshot.context
+        if not items:
+            raise ProviderError("百度分享转存清单为空", "API_ERROR")
+        # fs_id 是十几位整数：全程按字符串拼接，绝不经过 float / JS Number 丢精度
+        fsidlist = "[" + ",".join(str(it.id) for it in items) + "]"
+        params = {"app_id": APP_ID, "channel": "chunlei", "clienttype": "0", "web": "1",
+                  "shareid": ctx.get("shareid", ""), "from": ctx.get("uk", ""),
+                  "bdstoken": ctx.get("bdstoken", ""), "sekey": ctx.get("sekey", ""),
+                  "ondup": "newcopy", "async": "1"}
+        j = self._share_request("POST", "/share/transfer", params,
+                                {"fsidlist": fsidlist, "path": self._norm_dir(target_handle)})
+        # errno=12 批次包裹：逐项核对，绝不把「外层 errno=0」当成全部成功
+        for x in (j.get("info") or []):
+            if x.get("errno") not in (None, 0):
+                raise ProviderError(
+                    f"百度转存条目失败（errno={x.get('errno')}）", "API_ERROR"
+                )
+
     # ---------- 上传：分片秒传 + 高并发 ----------
     @staticmethod
     def _slice_size_for(size: int) -> int:

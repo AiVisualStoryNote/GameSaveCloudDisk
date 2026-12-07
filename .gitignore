@@ -15,5 +15,8 @@ __pycache__/
 .screenshots/
 out_exe/
 
+# 一致性时间戳目录（同步目录运行时产物，含用户数据，绝不入代码库）
+**/.GameSaveCloudDisk/
+
 # WorkBuddy 工具产物（不提交）
 .workbuddy/

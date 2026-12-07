@@ -38,6 +38,18 @@ function ElNotification(options) {
   return inst;
 }
 
+/* v1.37.0：使用密语自动转存专用 Toast —— 5 秒后自动关闭。
+   不走上面 10 秒 + 悬浮暂停的通用包装器，直接用 Element Plus 原生 duration，
+   保证「自动关闭、5 秒」这一需求精确生效。 */
+function showSecretToast(message, type) {
+  return RawMessage({
+    message: message,
+    type: type || 'success',
+    duration: 5000,
+    showClose: true,
+  });
+}
+
 const { ElMessageBox } = ElementPlus;
 const ElLoading = ElementPlus.ElLoading;   // 选择导出包 / 分析阶段的全屏遮罩，避免大文件期间界面无反馈
 
@@ -177,6 +189,7 @@ const AppRoot = {
       /* 对话框 */
       dlgCreate: { visible: false, name: '' },
       _toastJobs: {},               // 近期结束任务一次性提示去重（job_id -> true）
+      _secretNoticeIds: [],         // v1.37.0 使用密语转存通知去重（刷新页面不重复弹 Toast）
       dlgExplorer: { visible: false, mode: 'sync', path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false, pathEditing: false, pathInput: '' },
       dlgExportMode: { visible: false, mode: 'full' },   // 导出模式选择（仅数据 / 完整版）
       dlgExportProgress: {                              // 导出进度 + 日志
@@ -3640,8 +3653,24 @@ const AppRoot = {
       setTimeout(tryOnce, 3000); // 先给服务退出留出时间
     },
 
+    /* v1.37.0：消费「首次有效 Cookie / 自动更新后」自动转存成功的通知。
+       后端转存在后台线程执行，完成后写一次性队列；这里随主轮询取走并弹 5 秒 Toast。
+       未同意免责声明或服务未就绪时静默忽略，不打扰用户。 */
+    async pullSecretNotices() {
+      try {
+        const j = await api('GET', '/api/app/secret-transfer/notice');
+        (j.notices || []).forEach((n) => {
+          if (!n || !n.id || this._secretNoticeIds.includes(n.id)) return;
+          this._secretNoticeIds.push(n.id);
+          if (this._secretNoticeIds.length > 50) this._secretNoticeIds = this._secretNoticeIds.slice(-20);
+          showSecretToast(n.message || '已转存使用密语到网盘中', 'success');
+        });
+      } catch (e) { /* 静默：稍后轮询会再试 */ }
+    },
+
     /* ---------- 轮询 ---------- */
     async poll() {
+      this.pullSecretNotices();
       let j = null;
       try { j = await api('GET', '/api/backup/tasks'); } catch (e) { /* 服务未就绪或已断开 */ }
       if (j) {

@@ -1,0 +1,22 @@
+{
+  "_comment": "GSYCD 网盘同步工具二开和使用密语 · 官方分享地址。三个网盘各一份，用于首次填入有效 Cookie / 自动更新后自动转存到用户网盘根目录。修改地址只需改本文件，不涉及其它代码。",
+  "folder_name": "GSYCD网盘同步工具二开和使用密语",
+  "readme_name": "README.md",
+  "links": {
+    "baidu": {
+      "name": "百度网盘",
+      "url": "https://pan.baidu.com/s/127zOe2aelJ5C7QMoOAUalw?pwd=yg9d",
+      "pwd": "yg9d"
+    },
+    "quark": {
+      "name": "夸克网盘",
+      "url": "https://pan.quark.cn/s/b4d3a838c537?pwd=XeAc",
+      "pwd": "XeAc"
+    },
+    "xunlei": {
+      "name": "迅雷云盘",
+      "url": "https://pan.xunlei.com/s/VP8DY_iqmVtbbvH9O5V6Q7WTA1?pwd=c8ku",
+      "pwd": "c8ku"
+    }
+  }
+}

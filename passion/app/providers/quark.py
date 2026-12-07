@@ -542,6 +542,93 @@ class QuarkProvider(CloudProvider):
                 raise ProviderError("夸克网盘删除任务失败", "API_ERROR")
         raise ProviderError("夸克网盘删除任务确认超时", "API_ERROR")
 
+    # ---------- 分享转存（v1.37.0）----------
+    # 依据 quark_auto_save / OpenList / 官方分享页协议与 2026-12 匿名实测：
+    #   share/sharepage/token(pwd_id+passcode→stoken) → share/sharepage/detail
+    #   → share/sharepage/save(fid_list + fid_token_list + to_pdir_fid) → task(status=2)
+    def share_items(self, share_url: str, pwd: str):
+        import re
+        from urllib.parse import parse_qs, urlparse
+
+        from .base import ShareItem, ShareSnapshot
+
+        m = re.search(r"/s/([0-9A-Za-z]+)", share_url or "")
+        if not m:
+            raise ProviderError("夸克分享链接格式不正确", "API_ERROR")
+        pwd_id = m.group(1)
+        passcode = (pwd or "").strip()
+        if not passcode:
+            passcode = (parse_qs(urlparse(share_url).query).get("pwd") or [""])[0]
+
+        # 1) 校验提取码并取 stoken（同时验证分享是否仍有效）
+        j = self._request("POST", "/share/sharepage/token",
+                          {"pr": "ucpro", "fr": "pc"},
+                          {"pwd_id": pwd_id, "passcode": passcode})
+        stoken = (j.get("data") or {}).get("stoken") or ""
+        if not stoken:
+            raise ProviderError("夸克分享未返回 stoken（链接或提取码可能已失效）", "API_ERROR")
+
+        def detail(pdir_fid: str) -> list:
+            r = self._request("GET", "/share/sharepage/detail", {
+                "pwd_id": pwd_id, "stoken": stoken, "pdir_fid": pdir_fid,
+                "force": "0", "_page": 1, "_size": 50,
+                "_fetch_banner": "0", "_fetch_share": "1", "_fetch_total": "1",
+                "_sort": "file_type:asc,updated_at:desc", "ver": "2",
+            })
+            return (r.get("data") or {}).get("list") or []
+
+        # 2) 分享根目录：唯一的顶层文件夹
+        lst = detail(ROOT_FID)
+        top = next((x for x in lst if x.get("dir")), None)
+        if not top or not top.get("fid"):
+            raise ProviderError("夸克分享链接中没有找到顶层文件夹", "API_ERROR")
+        folder = ShareItem(
+            id=str(top["fid"]), name=html.unescape(top.get("file_name") or ""),
+            is_dir=True, token=str(top.get("share_fid_token") or ""), parent=ROOT_FID,
+        )
+
+        # 3) 分享子目录：只读 README 类文件（用于「已存在同名目录」的更新场景）
+        readmes: list = []
+        for x in detail(folder.id):
+            name = html.unescape(x.get("file_name") or "")
+            if not x.get("dir") and name.lower().startswith("readme"):
+                readmes.append(ShareItem(
+                    id=str(x.get("fid") or ""), name=name,
+                    token=str(x.get("share_fid_token") or ""),
+                    parent=folder.id, ancestors=[folder.id],
+                ))
+        return ShareSnapshot(folder_name=folder.name, folder=folder, readmes=readmes,
+                             context={"pwd_id": pwd_id, "stoken": stoken})
+
+    def transfer_items(self, items: list, target_handle: str, snapshot) -> None:
+        ctx = snapshot.context
+        if not items:
+            raise ProviderError("夸克分享转存清单为空", "API_ERROR")
+        pdir_fid = items[0].parent or ROOT_FID
+        j = self._request("POST", "/share/sharepage/save", {
+            "pr": "ucpro", "fr": "pc", "uc_param_str": "", "app": "clouddrive",
+            "__dt": int(time.time() * 1000), "__t": time.time(),
+        }, {
+            "fid_list": [it.id for it in items],
+            "fid_token_list": [it.token for it in items],
+            "to_pdir_fid": target_handle or ROOT_FID,
+            "pwd_id": ctx.get("pwd_id", ""), "stoken": ctx.get("stoken", ""),
+            "pdir_fid": pdir_fid, "scene": "link",
+        })
+        task_id = (j.get("data") or {}).get("task_id")
+        if not task_id:
+            raise ProviderError("夸克转存任务未返回 task_id", "API_ERROR")
+        # 必须确认异步任务真正完成（status=2）后才算成功
+        for i in range(24):
+            time.sleep(0.5)
+            t = self._request("GET", "/task", {"task_id": task_id, "retry_index": i}, fast=True)
+            status = (t.get("data") or {}).get("status")
+            if status == 2:
+                return
+            if status == 3:
+                raise ProviderError("夸克网盘转存任务失败", "API_ERROR")
+        raise ProviderError("夸克网盘转存任务确认超时", "API_ERROR")
+
     def _oss_time(self) -> str:
         return formatdate(time.time() + self._srv_offset, usegmt=True)
 

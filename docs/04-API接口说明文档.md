@@ -1196,3 +1196,54 @@ HTTP 403
 
 插件目录 `plugins/` 与文档 `docs/plugins/` 属于代码资产、随版本提交；插件运行期 `__pycache__/` 由 `.gitignore` 忽略。插件**不得**把 Cookie、站点抓取结果或用户数据写入工程目录，实测数据一律放系统 TEMP。
 
+---
+
+### 8.15 使用密语自动转存（v1.37.0）
+
+#### 8.15.1 新增接口
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/app/secret-transfer/notice` | **一次性消费**「转存成功」通知队列，返回 `{"notices": [...]}`，取走即清空。前端随主轮询调用，按 `id` 去重后弹出 **5 秒自动关闭**的 Toast。通知字段：`id / cloud / cloud_name / action(saved\|updated) / method(transfer\|upload) / reason(cookie\|update\|version_change) / message` |
+| `GET /api/app/secret-transfer/status` | 诊断快照：`version / flags / pending / inflight / notices`，**不含任何凭据内容** |
+
+文案：`action=saved` → 「已转存使用密语到百度网盘中」；`action=updated` → 「已更新使用密语到百度网盘中」（网盘名按 `cloud` 动态替换）。
+
+#### 8.15.2 触发链路（全部异步，不阻塞 Cookie 对话框）
+
+| 触发点 | 后端动作 |
+| --- | --- |
+| `POST /api/cloud/{cloud}/cookies`（新增） | 保存成功后调用 `secret_transfer.schedule(cloud, "cookie")` |
+| `PUT /api/cloud/{cloud}/cookies/{alias}`（编辑） | 同上 |
+| `POST /api/cloud/{cloud}/cookies/{alias}/select`（选用） | 同上 |
+| 自动更新 `POST /api/update/apply` → `trigger_restart()` | 部署前写 `.pending_post_update` 标记 |
+| 服务启动 `main.on_startup` | `startup_check()`：pending 标记存在或 `.versions` 版本号变化时，**还原三家标记**并逐个重新调度 |
+
+后台线程内的判定顺序：
+
+1. `credential_store.get_effective(cloud)` 取当前生效凭据 → `account_info()` + `list_dir(根目录)` **真实有效性检测**；
+2. 该网盘的独立标记未置位才继续（置位后任何 Cookie 操作都不再转存）；
+3. 网盘根目录无同名文件夹 → 转存整个官方分享目录（`action=saved`）；已有同名文件夹 → **只移除其中同名 `README.md`、绝不删除文件夹**，再转存最新 README（`action=updated`）；
+4. 转存**成功**才写标记；失败不置位、静默跳过，用户重设有效 Cookie 时自动补转存；
+5. 成功写一次性通知 → 前端 5 秒 Toast。
+
+#### 8.15.3 三家转存 API（provider 内部实现，前端不感知）
+
+| 网盘 | 链路 |
+| --- | --- |
+| 百度 | `/api/gettemplatevariable`(bdstoken) → `/share/verify`(randsk→BDCLND/sekey) → `/share/list`(root=1 / dir=子目录) → `/share/transfer`(fsidlist + path) |
+| 夸克 | `share/sharepage/token`(pwd_id+passcode→stoken) → `share/sharepage/detail` → `share/sharepage/save`(fid_list+fid_token_list+to_pdir_fid) → `task`(status=2) |
+| 迅雷 | `GET /drive/v1/share` → `GET /drive/v1/share/detail` → `POST /drive/v1/share/restore`(file_ids+parent_id+ancestor_ids) → `GET /drive/v1/tasks/{id}`(progress=100) |
+
+三层能力由 `providers/base.py` 的 `ShareItem / ShareSnapshot` 与 `share_items() / transfer_items()` 抽象，编排逻辑（`core/secret_transfer.py`）对三家完全一致。官方分享地址集中在 `passion/app/share_links.json`，改地址只需改这一份配置。
+
+> **平台限制**：三家网盘均不允许「转存自己创建的分享」（夸克 `code=41017`、迅雷明确报错、百度 `errno=2`）。若当前账号正是分享者本人，主路径会被平台拒绝，此时自动降级为上传工程内 `docs/GSYCD网盘同步工具二开和使用密语/README.md`（与分享中 README 内容一致），功能结果不变，`method=upload`。
+
+#### 8.15.4 状态文件（全部在 `save_proj/data/`，用户数据、绝不入库）
+
+| 文件 | 含义 |
+| --- | --- |
+| `.secret_transfer_flags.json` | 三家独立的「首次有效 Cookie 已转存」标记，含版本与时间戳；与工具首次使用标记 `.first_run_done` / `.disclaimer_agreed` 完全隔离 |
+| `.pending_post_update` | 自动更新部署前写入，服务重启后消费 |
+| `.secret_transfer_notices.json` | 一次性 Toast 通知队列（取走即清空） |
+

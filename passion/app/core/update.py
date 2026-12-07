@@ -763,6 +763,17 @@ def trigger_restart() -> None:
             raise UpdateError(f"有 {len(running)} 个备份/还原任务正在进行，请等待完成后再安装更新")
         _state["state"] = "deploying"
         _state["message"] = "正在部署更新，服务即将自动重启…"
+    # v1.37.0：自动更新完成后（服务重启）需还原每家网盘的「首次有效 Cookie」
+    # 标记，并对当前有效的 Cookie 重新自动转存使用密语。标记写在 save_proj/data，
+    # 部署脚本只覆盖更新包内的顶层项，不会动用户数据，重启后仍可读取。
+    try:
+        from . import secret_transfer
+
+        secret_transfer.write_pending(
+            version.current()["version"], str(_state.get("latest_version") or "")
+        )
+    except Exception as exc:  # noqa: BLE001 - 标记失败绝不阻断更新
+        print(f"[更新] 写入密语转存待处理标记失败（不阻断更新）：{exc}")
     # 脱离父进程启动部署脚本：本进程退出后脚本继续等待→覆盖→重启服务
     subprocess.Popen(
         ["cmd", "/c", str(bat_path)],

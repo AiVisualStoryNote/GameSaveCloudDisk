@@ -173,3 +173,28 @@ def app_identify():
     前端把它写进页面标题，使浏览器页签可精确匹配本实例。
     """
     return {"app_id": config.APP_ID, "instance_id": config.instance_id(), "port": config.PORT}
+
+
+# ---------------------------------------------------------------------------
+# 使用密语自动转存通知（v1.37.0）
+# ---------------------------------------------------------------------------
+
+
+@router.get("/app/secret-transfer/notice")
+def secret_transfer_notice():
+    """一次性消费「转存成功」通知（前端轮询后弹 5 秒自动关闭的 Toast）。
+
+    通知由后台转存线程写入，自动更新重启后同样走这条通道；取走即清空，
+    前端另按 id 去重，保证刷新页面不会重复弹出。
+    """
+    from ..core import secret_transfer
+
+    return {"notices": secret_transfer.consume_notices()}
+
+
+@router.get("/app/secret-transfer/status")
+def secret_transfer_status():
+    """诊断用状态快照：三家标记、版本、进行中的任务（不含任何凭据内容）。"""
+    from ..core import secret_transfer
+
+    return secret_transfer.debug_status()

@@ -1,0 +1,66 @@
+{
+  "version": "1.37.0",
+  "date": "2026-12-07",
+  "title": "使用密语首次有效 Cookie 自动转存 / 三家网盘分享转存统一实现 / 自动更新后重新转存 / 5 秒 Toast",
+  "summary": "本版新增「使用密语自动转存」完整链路。① 新增与工具首次使用标记完全隔离的、每家网盘各自独立的「首次填入有效 Cookie 且已转存」标记，落在 save_proj/data；新增/编辑/选用 Cookie 后用当前生效凭据真实检测有效性，只有有效且标记未置位才执行，转存成功才置位（失败可重试）。② 三家网盘分享转存 API 全部落地：百度 /api/gettemplatevariable→/share/verify(randsk→BDCLND/sekey)→/share/list→/share/transfer；夸克 share/sharepage/token→detail→save→task；迅雷 GET /drive/v1/share→GET /drive/v1/share/detail→POST /drive/v1/share/restore→GET /drive/v1/tasks/{id}。通过 ShareItem/ShareSnapshot 与 share_items()/transfer_items() 抽象，三家编排逻辑完全一致。③ 根目录无同名文件夹时转存整个分享目录；已有同名文件夹时只移除其中同名 README、绝不删除文件夹，再转存最新 README。④ 自动更新（含版本号变化）后还原三家标记，逐个检测现有 Cookie：有效则自动转存并置位，失效则保留未置位，用户重设有效 Cookie 时自动补转存。⑤ 转存全程异步，成功后写入一次性通知队列，前端弹出 5 秒自动关闭的 Toast「已转存/已更新使用密语到网盘中」。⑥ 官方分享接口失效或平台拒绝「转存自己的分享」时，自动降级为上传工程内同内容 README，保证功能结果不中断。⑦ 三个官方分享链接整理写入 docs/GSYCD网盘同步工具二开和使用密语/README.md 专设章节，API 文档补充 8.15 节。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "新增 passion/app/core/secret_transfer.py：每网盘独立「首次有效 Cookie」标记（.secret_transfer_flags.json，与 .first_run_done/.disclaimer_agreed 完全隔离）、有效凭据真实检测（account_info + list_dir）、异步后台转存调度（同网盘并发去重、成功后幂等）、一次性 Toast 通知队列、自动更新/版本变化后还原标记并重新调度；失败不置位且静默，等用户重设有效 Cookie 自动补转存"
+    },
+    {
+      "type": "feature",
+      "desc": "providers/base.py 新增 ShareItem/ShareSnapshot 数据结构与 share_items()/transfer_items() 抽象能力，把三家分享协议差异封装在 provider 内，编排层对三家完全一致；新增 passion/app/share_links.json 集中配置百度/夸克/迅雷三条官方分享地址与提取码，改地址只需改这一份"
+    },
+    {
+      "type": "feature",
+      "desc": "百度网盘转存实现：/api/gettemplatevariable 取 bdstoken → /share/verify 提取码验证（randsk 原样写入 BDCLND Cookie、解出 sekey；实测 URL 解码后会 errno=-9）→ /share/list 分别读根目录与子目录（fs_id 全程字符串拼接避免大整数丢精度）→ /share/transfer 提交并逐项核对 info[].errno；分享链路使用独立 requests.Session，不污染主 API 会话"
+    },
+    {
+      "type": "feature",
+      "desc": "夸克网盘转存实现：share/sharepage/token(pwd_id+passcode) 取 stoken → share/sharepage/detail 递归取顶层文件夹与 README(share_fid_token) → share/sharepage/save(fid_list+fid_token_list+to_pdir_fid+pdir_fid) 提交 → /task 轮询 status=2 确认任务真正完成"
+    },
+    {
+      "type": "feature",
+      "desc": "迅雷云盘转存实现：按官方 pan.xunlei.com utils-initial.js 的 getShare/getDetail/postRestore/checkRestoreStatus 契约，用 GET /drive/v1/share 取 pass_code_token 与文件列表、GET /drive/v1/share/detail（失败兼容 POST 旧实现）取子目录、POST /drive/v1/share/restore 提交（file_ids+parent_id+ancestor_ids+specify_parent_id）、GET /drive/v1/tasks/{id} 轮询 progress=100 且拒绝 partial_failed；复用项目已有的 Bearer 续期与 captcha_sign 链路"
+    },
+    {
+      "type": "feature",
+      "desc": "统一转存编排：根目录无同名文件夹 → 转存整个分享目录（saved）；已有同名文件夹 → 只调用 delete_same_names 移除其中同名 README.md、绝不删除该文件夹，再转存最新 README（updated）。官方分享接口瞬时抖动自动重试一次；失败或平台拒绝「转存自己的分享」时降级上传工程内 docs 同内容 README.md，保证结果落地"
+    },
+    {
+      "type": "feature",
+      "desc": "自动更新链路：core/update.py 的 trigger_restart() 部署前写 .pending_post_update；main.py startup 调用 startup_check()，pending 或 .versions 版本号变化时还原三家标记并对现有有效 Cookie 重新转存；Cookie 失效则保留未置位，用户在管理 Cookie 重设有效 Cookie 时自动补转存"
+    },
+    {
+      "type": "feature",
+      "desc": "前端新增 showSecretToast()（Element Plus 原生 duration=5000，精确 5 秒自动关闭）与 pullSecretNotices()（随主轮询消费通知、按 id 去重）；三个官方分享地址写入 docs 专设章节；静态资源版本参数升级到 ?v=1.37.0"
+    },
+    {
+      "type": "docs",
+      "desc": "docs/GSYCD网盘同步工具二开和使用密语/README.md 新增「官方资料分享（三网盘转存地址）」章节，列出百度/夸克/迅雷三条分享链接与提取码，并说明首次有效 Cookie、自动更新后的转存/更新行为与不删除同名文件夹的约束；docs/04-API接口说明文档.md 新增 8.15 节（新增接口、触发链路、三家转存 API、状态文件与平台限制）；README.md 顶部版本徽章与当前版本行同步 v1.37.0 并补功能条目"
+    },
+    {
+      "type": "chore",
+      "desc": "新增 GET /api/app/secret-transfer/notice（一次性消费通知）与 GET /api/app/secret-transfer/status（诊断快照，不含任何凭据）；两者与 Cookie 新增/编辑/选用接口均做异常隔离，绝不阻断主流程"
+    }
+  ],
+  "files": [
+    "passion/app/core/secret_transfer.py",
+    "passion/app/share_links.json",
+    "passion/app/providers/base.py",
+    "passion/app/providers/baidu.py",
+    "passion/app/providers/quark.py",
+    "passion/app/providers/xunlei.py",
+    "passion/app/api/cookies.py",
+    "passion/app/api/misc.py",
+    "passion/app/core/update.py",
+    "passion/app/main.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "docs/GSYCD网盘同步工具二开和使用密语/README.md",
+    "docs/04-API接口说明文档.md",
+    "README.md",
+    ".versions/1.37.0.json"
+  ]
+}

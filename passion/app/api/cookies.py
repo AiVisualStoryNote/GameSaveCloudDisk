@@ -22,6 +22,20 @@ def _require_cloud(cloud: str):
         raise HTTPException(status_code=400, detail={"code": "BAD_REQUEST", "message": f"未知网盘 {cloud}"})
 
 
+def _maybe_schedule_secret(cloud: str) -> None:
+    """v1.37.0：新增/编辑/选用 Cookie 后尝试一次「首次有效 Cookie 自动转存」。
+
+    完全异步、异常隔离：绝不影响 Cookie 保存本身；只有该网盘的独立标记未置位、
+    且当前生效凭据真实有效时才会真正执行（详见 core/secret_transfer.py）。
+    """
+    try:
+        from ..core import secret_transfer
+
+        secret_transfer.schedule(cloud, "cookie")
+    except Exception:
+        pass
+
+
 @router.get("/cookies")
 def list_cookies(cloud: str):
     _require_cloud(cloud)
@@ -52,6 +66,7 @@ def add_cookie(cloud: str, body: dict):
     _require_cloud(cloud)
     try:
         credential_store.add(cloud, body.get("alias", ""), body.get("raw", ""))
+        _maybe_schedule_secret(cloud)
         return {"ok": True, "current": credential_store.current_alias(cloud)}
     except CredentialError as e:
         http_err(e)
@@ -64,6 +79,7 @@ def update_cookie(cloud: str, alias: str, body: dict):
         credential_store.update(
             cloud, alias, new_alias=body.get("alias"), raw=body.get("raw")
         )
+        _maybe_schedule_secret(cloud)
         return {"ok": True}
     except CredentialError as e:
         http_err(e)
@@ -113,6 +129,7 @@ def select_cookie(cloud: str, alias: str):
     _require_cloud(cloud)
     try:
         credential_store.set_current(cloud, alias)
+        _maybe_schedule_secret(cloud)
         return {"ok": True, "current": alias}
     except CredentialError as e:
         http_err(e)

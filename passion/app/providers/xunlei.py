@@ -600,6 +600,97 @@ class XunleiProvider(CloudProvider):
             return []
         return [n for n in self.list_dir(dir_handle) if kw in n["name"].lower()]
 
+    # ---------- 分享转存（v1.37.0）----------
+    # 依据 pan.xunlei.com 官方 utils-initial.js（getShare/getDetail/postRestore/checkRestoreStatus）、
+    # OpenList thunder_browser / urldb 实现与 fn-seekbox 接入核对文档：
+    #   GET /drive/v1/share(share_id+pass_code→pass_code_token+files)
+    #   → GET /drive/v1/share/detail(parent_id)
+    #   → POST /drive/v1/share/restore(file_ids+parent_id+ancestor_ids)
+    #   → GET /drive/v1/tasks/{id}(progress=100)
+    def share_items(self, share_url: str, pwd: str):
+        import re
+        from urllib.parse import parse_qs, urlparse
+
+        from .base import ShareItem, ShareSnapshot
+
+        m = re.search(r"/s/([0-9A-Za-z_-]+)", share_url or "")
+        if not m:
+            raise ProviderError("迅雷分享链接格式不正确", "API_ERROR")
+        share_id = m.group(1)
+        pass_code = (pwd or "").strip()
+        if not pass_code:
+            pass_code = (parse_qs(urlparse(share_url).query).get("pwd") or [""])[0]
+
+        origin = "https://pan.xunlei.com"
+        # 1) 读取分享详情：pass_code_token 与根文件列表
+        j = self._request("GET", "/share", params={
+            "share_id": share_id, "pass_code": pass_code, "limit": "100",
+            "pass_code_token": "", "page_token": "", "thumbnail_size": "SIZE_SMALL",
+            "params": json.dumps({"origin": origin}),
+        })
+        token = str(j.get("pass_code_token") or "")
+        files = j.get("files") or []
+        top = next((f for f in files if f.get("kind") == FOLDER_KIND and f.get("id")), None)
+        if not top:
+            raise ProviderError("迅雷分享链接中没有找到顶层文件夹（链接或提取码可能已失效）", "API_ERROR")
+        folder = ShareItem(id=str(top["id"]), name=str(top.get("name") or ""),
+                           is_dir=True, parent="", ancestors=[])
+
+        # 2) 分享子目录（官方网页脚本为 GET；部分旧客户端用 POST，失败时兼容回退）
+        def detail(parent_id: str) -> list:
+            params = {
+                "share_id": share_id, "pass_code_token": token, "parent_id": parent_id,
+                "limit": "100", "thumbnail_size": "SIZE_MEDIUM", "space": "",
+                "params": json.dumps({"origin": origin}),
+            }
+            try:
+                return self._request("GET", "/share/detail", params=params).get("files") or []
+            except ProviderError:
+                return self._request("POST", "/share/detail", body=params).get("files") or []
+
+        readmes: list = []
+        for f in detail(folder.id):
+            name = str(f.get("name") or "")
+            if f.get("kind") != FOLDER_KIND and name.lower().startswith("readme") and f.get("id"):
+                readmes.append(ShareItem(id=str(f["id"]), name=name, parent=folder.id,
+                                         ancestors=[folder.id]))
+        return ShareSnapshot(folder_name=folder.name, folder=folder, readmes=readmes,
+                             context={"share_id": share_id, "pass_code_token": token})
+
+    def transfer_items(self, items: list, target_handle: str, snapshot) -> None:
+        ctx = snapshot.context
+        if not items:
+            raise ProviderError("迅雷分享转存清单为空", "API_ERROR")
+        body = {
+            "share_id": ctx.get("share_id", ""),
+            "pass_code_token": ctx.get("pass_code_token", ""),
+            "file_ids": [it.id for it in items],
+            "parent_id": target_handle or ROOT_HANDLE,
+            "ancestor_ids": list(items[0].ancestors or []),
+            "specify_parent_id": True,
+            "folder_type": "NORMAL",
+            "params": {"origin": "https://pan.xunlei.com"},
+        }
+        j = self._request("POST", "/share/restore", body=body)
+        task_id = (j.get("restore_task_id") or j.get("task_id")
+                   or (j.get("data") or {}).get("task_id") or "")
+        if not task_id:
+            return  # 部分场景同步完成、不返回任务号
+        # 只有任务真正完成且没有 partial_failed 才算成功
+        for i in range(30):
+            time.sleep(0.6)
+            t = self._request("GET", f"/tasks/{task_id}", params={"retry_index": i})
+            if t.get("partial_failed") or t.get("error"):
+                raise ProviderError("迅雷网盘转存任务部分失败", "API_ERROR")
+            state = str(t.get("state") or t.get("status") or "").lower()
+            if t.get("progress") == 100 and state not in ("failed", "error"):
+                return
+            if state in ("done", "success", "completed", "finished"):
+                return
+            if state in ("failed", "error"):
+                raise ProviderError("迅雷网盘转存任务失败", "API_ERROR")
+        raise ProviderError("迅雷网盘转存任务确认超时", "API_ERROR")
+
     # ------------------------------------------------------------ 上传
     @staticmethod
     def _gcid(path: Path, size: int) -> str:

@@ -1,7 +1,40 @@
 """网盘适配器抽象基类与统一错误。"""
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+
+
+# ---------------------------------------------------------------------------
+# 分享转存统一数据结构（v1.37.0）
+# 三家网盘的分享协议差异全部封装在 provider 的 share_items / transfer_items 里，
+# 上层 core/secret_transfer.py 只认识这两个结构，因此三家编排逻辑完全一致。
+# ---------------------------------------------------------------------------
+@dataclass
+class ShareItem:
+    """分享内的一个条目（文件或文件夹）。"""
+
+    id: str                       # 百度 fs_id / 夸克 fid / 迅雷 file id
+    name: str
+    is_dir: bool = False
+    token: str = ""               # 夸克 share_fid_token（转存必需）
+    parent: str = ""              # 分享内父目录标识（百度 dir 路径 / 夸克 pdir_fid / 迅雷 parent_id）
+    ancestors: list = field(default_factory=list)  # 迅雷分享内祖先链
+
+
+@dataclass
+class ShareSnapshot:
+    """一次分享解析的结果快照。
+
+    folder     : 分享根目录下唯一的顶层文件夹（转存整目录时用）
+    readmes    : 该文件夹内 README 类文件（更新已有目录时只转存这些）
+    context    : provider 私有上下文（stoken / pwd_id / sekey / share_id / pass_code_token…）
+    """
+
+    folder_name: str
+    folder: ShareItem
+    readmes: list = field(default_factory=list)
+    context: dict = field(default_factory=dict)
 
 
 class ProviderError(Exception):
@@ -89,6 +122,21 @@ class CloudProvider(ABC):
         默认不支持的 Provider 抛出 ProviderError，避免静默失败。
         """
         raise ProviderError(f"{self.cloud_name}暂不支持在线播放直链", "API_ERROR")
+
+    # ---------- 分享转存（v1.37.0）----------
+    def share_items(self, share_url: str, pwd: str) -> ShareSnapshot:
+        """解析官方分享链接，返回顶层文件夹与其中 README 条目。
+
+        只读取公开分享数据，不改动用户网盘；失败抛 ProviderError 由上层降级。
+        """
+        raise ProviderError(f"{self.cloud_name}暂不支持分享链接转存", "API_ERROR")
+
+    def transfer_items(self, items: list, target_handle: str, snapshot: ShareSnapshot) -> None:
+        """把 snapshot 中的指定分享条目转存到用户网盘的 target_handle 目录。
+
+        必须等到服务端任务真正完成才返回（夸克 / 迅雷为异步任务，需轮询确认）。
+        """
+        raise ProviderError(f"{self.cloud_name}暂不支持分享链接转存", "API_ERROR")
 
     # ---------- 工具 ----------
     @staticmethod

@@ -37,6 +37,7 @@ EXCLUDE_PATTERNS = [
     "__pycache__",
     "*.pyc",
     "save_proj",
+    ".GameSaveCloudDisk",  # 一致性时间戳目录（同步目录运行时产物，属用户数据，绝不进发布包）
     ".git",
     ".gitignore",
     ".gitattributes",

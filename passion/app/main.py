@@ -78,6 +78,14 @@ def on_startup():
     except Exception as exc:  # noqa: BLE001 - 插件体系故障绝不能阻断服务启动
         print(f"[启动] 插件加载跳过：{exc}")
     data_transfer_cleanup()
+    # v1.37.0：自动更新 / 版本变化后还原三家「首次有效 Cookie」标记，并对当前
+    # 有效 Cookie 重新自动转存使用密语（后台线程执行，不拖慢启动）。
+    try:
+        from .core import secret_transfer
+
+        secret_transfer.startup_check()
+    except Exception as exc:  # noqa: BLE001 - 该功能故障绝不能阻断服务启动
+        print(f"[启动] 使用密语转存初始化跳过：{exc}")
     # 凭据库已随模块导入加载；恢复运行中的调度任务
     result = scheduler.boot_restore()
     if result["restored"]:
