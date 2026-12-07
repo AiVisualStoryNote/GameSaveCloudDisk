@@ -3026,6 +3026,15 @@ const AppRoot = {
       await this.saveCloudCfg(cloud, { enabled: v });
       if (!v) ElMessage.info('定时备份已关闭，运行中的任务已停止');
     },
+    /* v1.39.0：备份设置「跳过已有同名文件」（默认关闭，项目 × 网盘独立持久化） */
+    async onSkipExistingChange(cloud, v) {
+      await this.saveCloudCfg(cloud, { skip_existing: !!v });
+      if (v) {
+        ElMessage.info('已开启「跳过已有同名文件」：备份时不清空网盘目标目录，同名文件直接跳过；云端已有文件不会被更新');
+      } else {
+        ElMessage.info('已关闭「跳过已有同名文件」：恢复覆盖上传（先清空网盘目标目录再全量上传）');
+      }
+    },
 
     /* ---------- 立即备份 ---------- */
     jobFor(cloud) {

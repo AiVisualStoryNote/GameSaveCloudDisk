@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.38.0">
+  <link rel="stylesheet" href="/style.css?v=1.39.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -295,7 +295,8 @@
                 <div class="card-title"><el-icon><Operation /></el-icon>备份设置</div>
                 <div class="row">
                   <span class="lbl">备份方式</span>
-                  <span class="dlg-footer-hint">覆盖上传：每次备份会把网盘备份目标目录内的同名旧内容<b style="color:#e6a23c">删除移除</b>后再上传本地最新文件；旧版本可在「备份历史」中一键还原</span>
+                  <span v-if="!projectDetail.clouds[c].skip_existing" class="dlg-footer-hint">覆盖上传：每次备份会把网盘备份目标目录内的同名旧内容<b style="color:#e6a23c">删除移除</b>后再上传本地最新文件；旧版本可在「备份历史」中一键还原</span>
+                  <span v-else class="dlg-footer-hint">跳过同名：本次备份<b style="color:#4a9eff">不再清空</b>网盘备份目标目录，仅上传云端缺少的文件；云端已有文件会原样保留、不会被更新</span>
                 </div>
                 <div class="row">
                   <span class="lbl">定时间隔</span>
@@ -310,6 +311,16 @@
                   <el-button type="primary" @click="backupNow(c)" :disabled="!!jobFor(c)">
                     <el-icon><UploadFilled /></el-icon>&nbsp;立即备份
                   </el-button>
+                  <!-- v1.39.0 跳过已有同名文件：默认关闭，三家网盘与定时/立即备份统一生效 -->
+                  <div class="skip-existing-box" :class="{ 'is-on': !!projectDetail.clouds[c].skip_existing }"
+                       title="开启后不再清空网盘备份目标目录：目标目录中已存在的同名文件会自动跳过，只上传云端缺少的文件。定时备份与立即备份均生效。注意：云端已有文件不会被更新，本地已删除的文件也不会从云端移除。">
+                    <el-switch v-model="projectDetail.clouds[c].skip_existing"
+                               @change="v => onSkipExistingChange(c, !!v)" />
+                    <span class="skip-existing-text">
+                      <span class="skip-existing-title">跳过已有同名文件</span>
+                      <span class="skip-existing-hint">开启后不清空网盘目录，同名文件直接跳过、只补传缺少的文件（定时 / 立即备份均生效）</span>
+                    </span>
+                  </div>
                   <span v-if="jobFor(c)" class="progress-inline">
                     <el-progress :percentage="jobFor(c).progress" style="width:220px" />
                     <span>{{ jobFor(c).current_file || '上传中…' }}</span>
@@ -2026,6 +2037,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.38.0"></script>
+  <script src="/app.js?v=1.39.0"></script>
 </body>
 </html>

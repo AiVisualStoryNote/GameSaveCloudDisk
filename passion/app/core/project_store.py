@@ -38,6 +38,7 @@ def _cloud_default() -> dict:
         "target_dir": None,
         "target_dir_label": None,
         "mode": "overwrite",  # 仅覆盖模式（历史遗留字段，旧项目可能为 append，执行时一律按覆盖处理）
+        "skip_existing": False,  # v1.39.0：跳过已有同名文件（默认关闭，用户手动开启）
         "interval": "05:00",
         "run_state": "stopped",
         "run_started_at": None,
@@ -565,6 +566,10 @@ def load(name: str) -> dict:
         if isinstance(clouds, dict):
             for cid in config.CLOUD_IDS:
                 clouds.setdefault(cid, _cloud_default())
+                # v1.39.0：老项目没有「跳过已有同名文件」字段，内存中补默认关闭，
+                # 不改动已有数据；前端与引擎都能稳定拿到布尔值。
+                if isinstance(clouds[cid], dict):
+                    clouds[cid].setdefault("skip_existing", False)
         else:
             data["clouds"] = {cid: _cloud_default() for cid in config.CLOUD_IDS}
         return data
@@ -592,7 +597,7 @@ def cloud_cfg(name: str, cloud: str) -> dict:
 
 def update_cloud_cfg(name: str, cloud: str, patch: dict) -> dict:
     """合并更新某网盘配置，返回更新后的配置（mode 为历史遗留字段，不再允许修改）。"""
-    allowed = {"enabled", "credential_alias", "target_dir", "target_dir_label", "interval"}
+    allowed = {"enabled", "credential_alias", "target_dir", "target_dir_label", "interval", "skip_existing"}
     with _LOCK:
         data = load(name)
         cfg = data["clouds"].get(cloud)

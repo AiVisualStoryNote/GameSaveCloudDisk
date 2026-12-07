@@ -27,6 +27,7 @@ class CloudPatch(BaseModel):
     target_dir_label: str | None = None  # Pydantic 未声明的字段会被静默丢弃，必须显式声明
     mode: str | None = None
     interval: str | None = None
+    skip_existing: bool | None = None  # v1.39.0：跳过已有同名文件（Pydantic 未声明字段会被静默丢弃）
 
 
 class ConfigPatch(BaseModel):

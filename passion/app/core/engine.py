@@ -295,42 +295,77 @@ class BackupEngine:
                 self.log(job, f"警告：本地时间戳写入失败（一致性凭证不可用）：{e}")
                 stamp_name = None
 
+        # ---------- v1.39.0 跳过已有同名文件（默认关闭；定时 / 立即备份统一在引擎层读取） ----------
+        # 语义对齐 rsync --ignore-existing：只要「文件实际要上传到的那个网盘目录」下
+        # 已有同名文件就跳过，不比较内容 / 大小 / 时间；目录本身不参与判定，仍照常下钻。
+        # 关键：开启时必须保留云端原有内容（不能执行下面的覆盖式清空），
+        # 否则云端根本不存在同名文件，跳过逻辑永远不生效。
+        skip_existing = bool(cfg.get("skip_existing", False))
+        cloud_index: dict[tuple, set] = {}
+        if skip_existing:
+            try:
+                cloud_index = self._cloud_file_index(provider, target_handle, job)
+                self.log(job, "已开启「跳过已有同名文件」：保留网盘目标目录原有内容，仅上传云端缺少的文件")
+            except Exception as e:
+                # 容错：拿不到完整云端清单时绝不「误跳过」（宁可重复上传，绝不漏备），
+                # 直接回退到原有覆盖式逻辑，保证结果与关闭开关时完全一致。
+                skip_existing = False
+                cloud_index = {}
+                self.log(job, f"警告：云端已有文件清单读取失败（{e}），本次按原覆盖逻辑备份，跳过同名不生效")
+        job["skip_existing"] = skip_existing
+
         # 覆盖：网盘备份目标目录「直接」承载本地同步目录的内容（不再创建同名外壳）。
         # 旧逻辑是删掉 target/sync_path.name/ 整个外壳再重建；现在改为清空目标目录
         # 内的全部子项（含一致性时间戳目录，稍后由 _ensure_stamp_dir 重建），
         # 保证覆盖后云端与本地逐项一致。删除范围仍由各 Provider 的
         # delete_same_names 限制在目标目录内，绝不越界。
-        existing = provider.list_dir(target_handle) or []
-        existing_names = [str(n["name"]) for n in existing if n.get("name")]
-        deleted = provider.delete_same_names(target_handle, existing_names)
-        if deleted:
-            self.log(job, f"已清空网盘备份目标目录内 {len(deleted)} 项（覆盖模式，仅限该目录内）")
-        else:
-            self.log(job, "网盘备份目标目录为空，无需清理")
+        if not skip_existing:
+            existing = provider.list_dir(target_handle) or []
+            existing_names = [str(n["name"]) for n in existing if n.get("name")]
+            deleted = provider.delete_same_names(target_handle, existing_names)
+            if deleted:
+                self.log(job, f"已清空网盘备份目标目录内 {len(deleted)} 项（覆盖模式，仅限该目录内）")
+            else:
+                self.log(job, "网盘备份目标目录为空，无需清理")
         root_name = sync_path.name
 
-        # 统计文件量
+        # 统计文件量（v1.39.0：先收集全部本地文件，再按云端同名清单过滤出待上传集合）
+        all_files = []
         if sync_path.is_file():
-            files = [(sync_path, [])]
-            job["total_files"] = 1
-            job["total_bytes"] = sync_path.stat().st_size
+            all_files = [(sync_path, ())]
         else:
-            files = []
             for p in sync_path.rglob("*"):
                 if p.is_file():
                     rel = p.relative_to(sync_path)
                     # 排除一致性时间戳隐藏文件夹（单独上传，不参与普通清单）
                     if rel.parts and rel.parts[0] == project_store.STAMP_DIR_NAME:
                         continue
-                    files.append((p, rel.parts[:-1]))
-                    job["total_bytes"] += p.stat().st_size
-            job["total_files"] = len(files)
+                    all_files.append((p, tuple(rel.parts[:-1])))
+
+        skipped_files = 0
+        files = all_files
+        if skip_existing:
+            files = []
+            for fpath, rel_dirs in all_files:
+                if fpath.name in cloud_index.get(rel_dirs, ()):
+                    skipped_files += 1
+                else:
+                    files.append((fpath, rel_dirs))
+            self.log(job, f"跳过同名：云端已存在 {skipped_files} 个同名文件，本次需上传 {len(files)} 个")
+        job["skipped_files"] = skipped_files
+        job["total_files"] = len(files)
+        job["total_bytes"] = 0
+        for fpath, _rel in files:
+            job["total_bytes"] += fpath.stat().st_size
         self.log(job, f"共 {job['total_files']} 个文件，{job['total_bytes']} 字节")
 
         # 目录树上传（v1.20.0：文件级并发，仅对声明并发能力的网盘启用）
         done = 0
         failed = 0
-        if sync_path.is_file():
+        if not files:
+            # 全部文件在云端已有同名：不上传任何内容（仍照常写时间戳 / 快照 / 基线）
+            self.log(job, "云端已存在全部同名文件，本次无需上传")
+        elif sync_path.is_file():
             self._check_cancel(job)
             provider.upload_file(sync_path, target_handle, root_name, self._bytes_progress(job))
             job["done_files"] = 1
@@ -429,6 +464,19 @@ class BackupEngine:
         if stamp_local and stamp_name:
             try:
                 stamp_fid = self._ensure_stamp_dir(provider, target_handle)
+                # v1.39.0：跳过同名模式不清空目标目录，需单独清掉隐藏时间戳目录里的
+                # 旧 TST 避免无限累积；仅删 TST_ 前缀项，绝不触碰用户文件。
+                if skip_existing:
+                    try:
+                        old_tst = [
+                            str(n["name"]) for n in (provider.list_dir(stamp_fid) or [])
+                            if str(n.get("name") or "").startswith(project_store.STAMP_FILE_PREFIX)
+                            and n.get("name") != stamp_name
+                        ]
+                        if old_tst:
+                            provider.delete_same_names(stamp_fid, old_tst)
+                    except ProviderError:
+                        pass  # 清理失败不影响一致性判定（预检取字典序最大的 TST）
                 provider.upload_file(stamp_local, stamp_fid, stamp_name)
                 self.log(job, f"云端一致性时间戳已写入：{stamp_name}")
                 job["stamp"] = stamp_name
@@ -448,12 +496,16 @@ class BackupEngine:
             job["snapshot"] = None
             self.log(job, f"警告：备份快照生成失败（不影响本次备份）：{e}")
 
-        if failed and done + failed >= job["total_files"]:
+        skip_note = f"，跳过 {skipped_files} 个同名文件" if skipped_files else ""
+        if not files and skipped_files:
+            job["status"] = "success"
+            job["message"] = f"网盘已存在全部 {skipped_files} 个同名文件，本次无需上传{stamp_note}"
+        elif failed and done + failed >= job["total_files"]:
             job["status"] = "partial"
-            job["message"] = f"完成，{failed} 个文件被跳过（占用/不可读）{stamp_note}"
+            job["message"] = f"完成，{failed} 个文件被跳过（占用/不可读）{skip_note}{stamp_note}"
         else:
             job["status"] = "success"
-            job["message"] = f"备份完成：{job['done_files']} 个文件{stamp_note}"
+            job["message"] = f"备份完成：{job['done_files']} 个文件{skip_note}{stamp_note}"
         self.log(job, job["message"])
         # 云端已与本地一致：后台重建文件状态基线（下次扫描从此刻算变化）
         self.refresh_baseline_async(project)
@@ -864,6 +916,43 @@ class BackupEngine:
                 return n["id"]
         return provider.mkdir(target_handle, project_store.STAMP_DIR_NAME)
 
+    def _cloud_file_index(
+        self, provider: CloudProvider, target_handle: str, job: dict, max_dirs: int = 300
+    ) -> dict[tuple, set]:
+        """v1.39.0：递归快照云端备份目标目录树，返回 {相对目录元组: 该目录下已有文件名集合}。
+
+        - 只把 is_dir=False 的条目当作「已有同名文件」：目录名不参与判定，目录本身
+          仍会被下钻（与 rsync --ignore-existing 的目录语义一致）。
+        - 一致性时间戳隐藏目录 .GameSaveCloudDisk 不下钻（内部凭证不参与普通文件判定）。
+        - 任一目录读取失败即抛异常，由调用方降级为「不启用跳过」，绝不在信息不完整时
+          误跳过文件（宁可重复上传，绝不漏备）。max_dirs 防止目录过多导致请求风暴。
+        """
+        out: dict[tuple, set] = {}
+        queue: list[tuple[tuple, str]] = [((), target_handle)]
+        visited: set[str] = set()
+        while queue:
+            rel, handle = queue.pop(0)
+            if handle in visited:
+                continue
+            visited.add(handle)
+            if len(visited) > max_dirs:
+                raise ProviderError(f"云端目录超过 {max_dirs} 个，无法安全建立同名清单", "API_ERROR")
+            entries = provider.list_dir(handle) or []
+            names = set()
+            for n in entries:
+                nm = str(n.get("name") or "")
+                if not nm:
+                    continue
+                if n.get("is_dir"):
+                    if rel == () and nm == project_store.STAMP_DIR_NAME:
+                        continue  # 隐藏时间戳目录：不下钻、不计入
+                    if n.get("id"):
+                        queue.append((rel + (nm,), str(n["id"])))
+                else:
+                    names.add(nm)
+            out[rel] = names
+        return out
+
     def _bytes_progress(self, job: dict):
         def cb(done: int, total: int):
             job["done_bytes"] = done
@@ -883,7 +972,8 @@ class BackupEngine:
                 {
                     "time": job["started_at"],
                     "source": {"manual": "手动", "scheduled": "定时", "restore": "恢复"}.get(job["source"], job["source"]),
-                    "mode": "下载恢复" if job.get("direction") == "download" else "覆盖",
+                    "mode": ("跳过同名" if job.get("skip_existing")
+                             else ("下载恢复" if job.get("direction") == "download" else "覆盖")),
                     "result": {
                         "success": "成功",
                         "partial": "部分成功",

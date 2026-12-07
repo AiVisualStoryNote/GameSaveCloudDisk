@@ -1,0 +1,47 @@
+{
+  "version": "1.39.0",
+  "date": "2026-12-07",
+  "title": "备份设置新增「跳过已有同名文件」开关 / 三家网盘与定时 / 立即备份统一增量上传",
+  "summary": "在右侧内容区「备份设置」卡片的「立即备份」按钮右侧新增开关「跳过已有同名文件」，默认关闭、需用户手动开启，开关旁附简要说明与悬浮说明，样式贴合暗色主题（开启时蓝色高亮）。开关状态按「项目 × 网盘」持久化，百度 / 夸克 / 迅雷三家页签各自独立，均由同一份备份引擎读取，因此「立即备份」与「定时备份」天然统一生效。开启后语义对齐 rsync --ignore-existing：只要文件实际要上传到的那个网盘目录下已存在同名文件就跳过、不再重复上传，不比较内容 / 大小 / 时间；目录本身不参与判定，仍照常下钻。关键设计：原备份是覆盖式（先清空目标目录再全量上传），若开启跳过仍清空，云端就没有任何同名文件可跳过、功能形同虚设；因此开启时**改为保留云端目标目录原有内容、不再清空**，只补传云端缺少的文件。云端文件清单在上传前一次性递归快照（按「相对目录 + 文件名」精确匹配，避免不同子目录的同名文件互误跳过），隐藏时间戳目录不下钻；任一目录读取失败即安全回退到原覆盖式逻辑并写日志，绝不在信息不完整时误跳过（宁可重复上传，绝不漏备）。开启时单独清理隐藏时间戳目录里的旧 TST 防止无限累积，任务结果与日志明确给出「跳过 N 个同名文件」，全部同名时 0 上传仍完整写入时间戳 / 快照 / 基线。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "project_store 的 _cloud_default 新增 skip_existing=False；load() 对老项目内存补齐默认关闭（不改已有数据）；update_cloud_cfg 白名单放行 skip_existing；projects.py 的 CloudPatch 显式声明 skip_existing 字段（Pydantic 未声明字段会被静默丢弃），走既有 PATCH /api/projects/{name}/config 的 cloud_patch 通道持久化"
+    },
+    {
+      "type": "feature",
+      "desc": "备份引擎 _run 统一读取 cfg.skip_existing：定时备份（scheduler.start_backup）与立即备份（POST /backup）共用同一入口，三家 provider 共用同一实现，天然一致；关闭时完全保持原覆盖式清空 + 全量上传，零行为变化"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 _cloud_file_index()：上传前一次性递归快照云端备份目标目录树，返回 {相对目录元组: 已有文件名集合}；只把 is_dir=False 当作同名文件、目录名下钻不参与判定，隐藏目录 .GameSaveCloudDisk 不下钻，max_dirs=300 防止请求风暴"
+    },
+    {
+      "type": "feature",
+      "desc": "按「文件实际上传到的目录 + 文件名」精确匹配跳过，避免不同子目录下同名文件互误跳过；云端同名项是文件夹时不算同名文件；跳过数量写入 job.skipped_files 与结果消息，待上传集合重新统计 total_files / total_bytes 保证进度条正确"
+    },
+    {
+      "type": "feature",
+      "desc": "容错：云端清单任一层读取失败或目录超限 → 自动关闭跳过并回退原覆盖式逻辑（清空 + 全量上传），日志明确说明「跳过同名不生效」，绝不在信息不完整时误跳过导致漏备；开启时单独清理隐藏时间戳目录旧 TST，仅删 TST_ 前缀项不触碰用户文件；全部同名时 0 上传仍照常写时间戳 / 快照 / 基线"
+    },
+    {
+      "type": "feature",
+      "desc": "前端备份设置卡片：「立即备份」按钮右侧新增暗色主题开关卡片（el-switch + 标题 + 简要说明 + 悬浮完整说明），默认关闭、开启时蓝色高亮；点击经 saveCloudCfg 持久化并给出操作提示；「备份方式」说明随开关状态动态切换，避免与覆盖上传文案自相矛盾；备份历史的 mode 在开启时记为「跳过同名」"
+    },
+    {
+      "type": "docs",
+      "desc": "docs/04-API接口说明文档.md 新增 8.17 节（开关字段与接口、语义与 rsync --ignore-existing 对照、云端索引与容错、结果反馈、验证）；README.md 顶部版本徽章与当前版本行同步 v1.39.0 并补功能条目；静态资源版本参数升级到 ?v=1.39.0"
+    }
+  ],
+  "files": [
+    "passion/app/core/project_store.py",
+    "passion/app/api/projects.py",
+    "passion/app/core/engine.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    "README.md",
+    ".versions/1.39.0.json"
+  ]
+}
