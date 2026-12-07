@@ -1,0 +1,52 @@
+{
+  "version": "1.39.1",
+  "date": "2026-12-07",
+  "title": "播放器红线专用矮轨道 / 点选与拖拽定位播放 / 添加跳过区域起点对齐红线并默认 30 秒",
+  "summary": "继续优化播放器对话框的时间轨道，把「红线定位 / 拖拽」与「跳过区域编辑」彻底分离成上下两根轨道。主轨道 ptrack-lane（32px）保留原有红色播放头显示，但只负责跳过区域的选中、边缘拖拽与整体平移，点击空白仅取消选中、不再定位播放；新增更矮的 ptrack-scrub（12px）专用轨道，专门负责当前播放位置的点选定位与按住拖拽，两轨道同为 ptrack-main 的 100% 宽子元素、共用 skipPct 基准，因此两根红线的屏幕 x 严格对齐，拖拽红线时不会再与区域编辑抢占指针。矮轨道支持鼠标点选即定位、点中后不松手按指针持续拖拽、松手精确落点；采用 Video.js SeekBar 式的快照 + window pointermove/up/cancel 状态机，红线视觉位置每次 pointermove 即时跟手，真实 seek 用 requestAnimationFrame 每帧最多一次节流，避免云盘直链 / 高码率视频被密集 seek 打爆；拖拽期间冻结 timeupdate 对 curTime 的回写并暂停自动跳过，彻底消除 seek 异步返回旧值造成的红线回弹，同时持续刷新自动跳过冷却，保证落点落在跳过区域内时不会被立刻弹走；手动定位一律钳在 duration-0.05 以内，避免 currentTime 精确等于 duration 触发 ended 而误把列表播放切到下一集。矮轨道配暗色主题蓝色凹槽、可抓握红色圆点、hover 幽灵填充与跟随指针的时间气泡，刻意不设 overflow:hidden 以免气泡被裁切。另一处核心优化：「添加跳过区域」的起点从轨道开头改为**红线当前播放位置**，默认长度由 10 秒改为 **30 秒**；与已有区域重叠时保持宽度不变向后顺延到最近空位，靠近片尾放不下时整体贴尾，实际落点偏离红线时 Toast 明确告知；短视频放不下 30 秒时留出大于贴尾容差的尾部余量，避免这个「自然覆盖到末尾」的区域被归一化误判成用户主动拖出的贴尾锚定区、进而把整集当作片尾直接切下一集。本版按用户要求只升第三位（v1.39.0 → v1.39.1）。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "双轨道职责分离：主轨道 ptrack-lane 保留红色播放头只读显示、只负责跳过区域编辑，skipTrackDown 改名 skipTrackClear 且点击空白仅取消选中不再 seek；新增矮轨道 ptrack-scrub（12px）专门负责红线点选定位与拖拽；两轨道同为 ptrack-main 的 100% 宽子元素、共用 skipPct 百分比基准，两根红线屏幕 x 严格对齐"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 scrub* 状态机：scrubDown 快照 rect/pointerId/duration 并注册 window pointermove/up/cancel；scrubMove 即时更新 curTime 跟手、scrubQueueSeek 用 requestAnimationFrame 每帧最多一次真实 seek（无 rAF 时降级 setTimeout 16ms）；scrubUp 取消未提交帧并以最后指针位置精确 seek，pointercancel 同样收尾；scrubCleanup 由 skipCleanupDrag 统一调用，切视频 / 关播放器 / 重选区域都能清理监听"
+    },
+    {
+      "type": "feature",
+      "desc": "拖拽红线不回弹、不误跳：playerOnTime 在 _scrub 期间不再用 video.currentTime 覆盖 curTime 且不跑 skipAutoCheck；skipAutoCheck 增加 _scrub 判断双保险；skipSeek 在拖拽全程持续刷新 _settleUntil 冷却，落点落在跳过区域内也不会被立刻弹走"
+    },
+    {
+      "type": "feature",
+      "desc": "末尾保护 SCRUB_END_GUARD=0.05：手动点选 / 拖拽 / skipSeek 一律把目标时间钳在 duration-0.05 内，避免 currentTime 精确等于 duration 触发 ended 导致列表播放误切下一集（与 Video.js SeekBar 一致的处理）"
+    },
+    {
+      "type": "feature",
+      "desc": "矮轨道交互与暗色主题视效：蓝色凹槽轨道 + 已播放填充 + 可抓握红色圆点 playhead，hover / dragging 时边框高亮、圆点放大、cursor 变 grab/grabbing；scrubHover / scrubLeave 提供跟随指针的时间气泡与幽灵填充，漂浮在轨道上方且 overflow:visible 不被裁切；刻度行提示明确区分「上轨＝跳过区域 / 下轨＝拖拽红线」"
+    },
+    {
+      "type": "feature",
+      "desc": "添加跳过区域起点改为红线当前播放位置（d.curTime），默认长度常量 SKIP_ADD_LEN=30（原固定 10 秒）；与已有区域重叠时保持 30 秒宽度向后顺延到最近空位，靠近片尾放不下时整体贴尾；实际落点偏离红线时在 Toast 中明确说明，配置恢复时缺失 end 的兜底也同步为 30 秒"
+    },
+    {
+      "type": "fix",
+      "desc": "短视频（时长小于 30 秒）新增区域按可用长度收缩时刻意留出大于 SKIP_TAIL_EPS 的尾部余量，避免归一化把区域误判为贴尾锚定（to_end），否则播放时整集会被当作「本集结束」直接切下一集；默认 10 秒改成 30 秒后该边界更容易触发"
+    },
+    {
+      "type": "refactor",
+      "desc": "删除 v1.38.0 移除 range 进度条后遗留的死方法 playerSeek；模板对拖拽 / hover 内部状态的判断统一收口为 scrubDragging / scrubHovering / scrubHoverPct 等方法，避免运行时模板直接访问下划线状态字段"
+    },
+    {
+      "type": "docs",
+      "desc": "docs/04-API接口说明文档.md 新增 8.18 节（双轨道职责、scrub 状态机与四个防坑设计、添加区域规则、验证结果）；README.md 顶部版本徽章与当前版本行同步 v1.39.1 并补功能条目；静态资源版本参数升级到 ?v=1.39.1"
+    }
+  ],
+  "files": [
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    "README.md",
+    ".versions/1.39.1.json"
+  ]
+}

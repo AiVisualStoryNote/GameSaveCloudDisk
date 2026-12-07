@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.39.0">
+  <link rel="stylesheet" href="/style.css?v=1.39.1">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -1674,11 +1674,11 @@
               <div class="player-decode-text">正在解析视频信息…</div>
             </template>
           </div>
-          <!-- v1.38.0 视频轨道：替换原来的 range 进度条，叠加可拖拽「跳过区域」 -->
+          <!-- v1.38.0 视频轨道替换 range 进度条；v1.39.1 拆成「主轨道编辑跳过区域 + 矮轨道拖拽红线」双轨道 -->
           <div class="player-track-panel" v-if="dlgPlayer.ready" @click.stop>
             <div class="ptrack-toolbar">
               <button type="button" class="pt-btn primary" :disabled="dlgPlayer.skip.regions.length >= 10 || !dlgPlayer.duration"
-                      @click="skipAddRegion" title="在视频轨道开头新增一个 10 秒的跳过区域（最多 10 个）">＋ 添加跳过区域</button>
+                      @click="skipAddRegion" title="在当前红线位置新增一个 30 秒的跳过区域（最多 10 个；位置冲突时自动顺延）">＋ 添加跳过区域</button>
               <button type="button" class="pt-btn" @click="skipOpenConfigs" title="选用已保存的跳过区域配置">选择已有配置</button>
               <button type="button" class="pt-btn" @click="skipOpenSave"
                       :title="dlgPlayer.skip.currentConfigId ? '更新当前配置，或另存为新配置' : '把当前轨道上的区域保存为一个新配置'">
@@ -1697,8 +1697,9 @@
             </div>
             <div class="ptrack-body">
               <div class="ptrack-main">
-                <div class="ptrack-lane" ref="skipTrack" @pointerdown="skipTrackDown"
-                     title="单击轨道可定位播放；拖拽彩色区域的左右边缘可调整起止，拖拽区域中间可整体移动">
+                <!-- 主轨道：只负责跳过区域编辑；红线保留为只读展示，点击空白仅取消选中 -->
+                <div class="ptrack-lane" ref="skipTrack" @pointerdown="skipTrackClear"
+                     title="跳过区域编辑轨道：点击空白取消选中；拖拽彩色区域的左右边缘调整起止、拖拽中间整体移动。红线定位与拖拽请用下方细轨道">
                   <div class="ptrack-ticks">
                     <span v-for="i in 9" :key="i" class="ptrack-tick" :style="{ left: (i * 10) + '%' }"></span>
                   </div>
@@ -1713,9 +1714,26 @@
                   </div>
                   <div class="ptrack-playhead" :style="{ left: skipPct(dlgPlayer.curTime) }"></div>
                 </div>
+                <!-- v1.39.1 矮轨道：专门点选 / 按住拖拽红线定位播放，与主轨道职责彻底分离。
+                     不设 overflow:hidden，保证时间气泡不会被裁掉（播放器进度条的经典坑）。 -->
+                <div class="ptrack-scrub" ref="scrubTrack"
+                     :class="{ dragging: scrubDragging(), hovering: scrubHovering() }"
+                     @pointerdown="scrubDown" @pointermove="scrubHover" @pointerleave="scrubLeave"
+                     title="播放位置轨道：单击定位播放，按住红线（或轨道任意处）不松手即可拖拽移动">
+                  <div class="pscr-ticks">
+                    <span v-for="i in 9" :key="i" class="pscr-tick" :style="{ left: (i * 10) + '%' }"></span>
+                  </div>
+                  <div class="pscr-played" :style="{ width: skipPct(dlgPlayer.curTime) }"></div>
+                  <div class="pscr-hover" v-if="scrubHovering() && !scrubDragging()"
+                       :style="{ width: scrubHoverPct() }"></div>
+                  <div class="pscr-playhead" :style="{ left: skipPct(dlgPlayer.curTime) }">
+                    <span class="pscr-thumb"></span>
+                  </div>
+                  <div class="pscr-bubble" v-if="scrubTipVisible()" :style="{ left: scrubTipPct() }">{{ skipFmt(scrubTipTime()) }}</div>
+                </div>
                 <div class="ptrack-scale">
                   <span>00:00</span>
-                  <span class="ptrack-hint">红线＝当前播放位置　·　彩色矩形＝跳过区域（最多 10 个，选中后按 Delete 删除）</span>
+                  <span class="ptrack-hint">上轨＝跳过区域（可拖拽编辑，最多 10 个，选中后按 Delete 删除）　·　下轨＝单击 / 拖拽红线定位播放</span>
                   <span>{{ fmtDur(dlgPlayer.duration) }}</span>
                 </div>
               </div>
@@ -2037,6 +2055,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.39.0"></script>
+  <script src="/app.js?v=1.39.1"></script>
 </body>
 </html>

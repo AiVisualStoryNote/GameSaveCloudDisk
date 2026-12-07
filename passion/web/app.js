@@ -94,6 +94,11 @@ const SKIP_MIN_LEN = 0.5;
 const SKIP_TAIL_EPS = 0.25;
 /* 自动跳过后的冷却（毫秒）：抵消 seek 后 timeupdate 残差，避免反复跳转死循环 */
 const SKIP_SETTLE_MS = 700;
+/* v1.39.1 新增跳过区域的默认长度（秒）：起点对齐红线当前位置，不再是固定 10 秒 */
+const SKIP_ADD_LEN = 30;
+/* 手动定位 / 拖拽红线时距视频末尾保留的余量（秒）：
+   currentTime 精确等于 duration 会立即触发 ended，导致列表播放误切下一集（Video.js 同样做了此保护） */
+const SCRUB_END_GUARD = 0.05;
 
 async function api(method, url, body) {
   const opt = { method, headers: { 'Content-Type': 'application/json' } };
@@ -339,7 +344,9 @@ const AppRoot = {
           currentConfigName: '',
           dirty: false,             // 相对 currentConfigId 是否已改动（用于提示）
           loaded: false,            // 全局配置是否已加载
-          _drag: null,              // 拖拽快照（不参与渲染）
+          _drag: null,              // 跳过区域拖拽快照（不参与渲染）
+          _scrub: null,             // v1.39.1 红线专用矮轨道的拖拽快照（不参与渲染）
+          _scrubHoverT: null,       // v1.39.1 矮轨道 hover 位置的时间预览（秒）
           _settleUntil: 0,          // 自动跳过冷却截止时间戳
           _appliedKey: '',          // 已套用配置的视频 key（切视频时重新套用）
           _endGuardAt: 0,           // 贴尾区域触发「本集结束」的防抖时间戳
@@ -2155,12 +2162,6 @@ const AppRoot = {
       if (!video) return;
       if (video.paused) video.play().catch(() => {}); else video.pause();
     },
-    playerSeek(e) {
-      const video = this.$refs.playerVideo;
-      const v = parseFloat(e.target.value);
-      if (video && isFinite(v)) video.currentTime = v;
-      this.dlgPlayer.curTime = v;
-    },
     playerVol(e) {
       const v = parseFloat(e.target.value);
       this.dlgPlayer.volume = v;
@@ -2171,8 +2172,13 @@ const AppRoot = {
       const video = this.$refs.playerVideo;
       if (!video) return;
       const d = this.dlgPlayer;
-      d.curTime = video.currentTime || 0;
       if (video.duration && isFinite(video.duration)) d.duration = video.duration;
+      /* v1.39.1：正在拖拽红线时，播放头位置由指针驱动、即时跟手。
+         seek 是异步的，timeupdate 会带回旧 currentTime；若此时仍回写 d.curTime，
+         红线会明显「回弹 / 抖动」，同时自动跳过会把刚定位的位置弹走。
+         因此拖拽期间完全冻结 timeupdate 对 curTime 的回写与自动跳过检查。 */
+      if (d.skip._scrub) return;
+      d.curTime = video.currentTime || 0;
       this.skipAutoCheck(d.curTime);   // v1.38.0：落入跳过区域则自动跳到末点；贴尾区域按本集结束处理
       // 每 15 秒节流保存一次进度：刷新 / 崩溃也不会丢失（关闭时还会再保存一次）
       const now = Date.now();
@@ -2345,24 +2351,137 @@ const AppRoot = {
       return (this.dlgPlayer.skip.regions || []).findIndex((r) => r.id === this.dlgPlayer.skip.selectedId);
     },
 
-    /* ---------- 轨道交互：快照式 pointer 拖拽，避免累积误差 / 鼠标移出丢失 ---------- */
-    skipTrackDown(ev) {
+    /* ---------- 主轨道（跳过区域编辑区） ----------
+       v1.39.1 职责分离：主轨道只负责跳过区域的选中 / 编辑，点击空白仅取消选中，
+       不再定位播放。红线定位与拖拽全部交给下方专用矮轨道，
+       这样拖红线与拖区域互不抢占指针、不会互相误触。 */
+    skipTrackClear(ev) {
       if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-      const d = this.dlgPlayer, lane = this.$refs.skipTrack;
+      this.dlgPlayer.skip.selectedId = '';
+    },
+
+    /* ---------- v1.39.1 矮轨道：红线 / 当前播放位置的点选定位 + 按住拖拽 ---------- */
+    /* 由指针 x 换算时间；末尾保留余量，避免 currentTime === duration 触发 ended 误切下一集 */
+    scrubTimeFromX(clientX, g) {
+      if (!g || !g.rectW || !g.dur) return 0;
+      const raw = (clientX - g.rectLeft) / g.rectW * g.dur;
+      return clampNum(raw, 0, Math.max(0, g.dur - SCRUB_END_GUARD));
+    },
+    /* 统一 seek 入口：视觉位置即时更新 + 真实 seek + 自动跳过冷却。
+       scrubbing=true 用较长冷却，且拖拽全程持续刷新，保证落点不被立刻弹走。 */
+    skipSeek(t, scrubbing) {
+      const video = this.$refs.playerVideo;
+      const d = this.dlgPlayer;
+      const dur = this.skipDur();
+      const ct = clampNum(Number(t) || 0, 0, Math.max(0, dur - SCRUB_END_GUARD));
+      d.curTime = ct;
+      if (video) { try { video.currentTime = ct; } catch (e) { /* 流不支持 seek */ } }
+      d.skip._settleUntil = Date.now() + (scrubbing ? SKIP_SETTLE_MS : 350);
+    },
+    /* rAF 节流：红线视觉位置每次 pointermove 都更新（跟手零延迟），
+       但真实 seek 每帧最多一次，避免云盘直链 / 高码率视频被密集 seek 请求打爆。 */
+    scrubQueueSeek(t) {
+      const g = this.dlgPlayer.skip._scrub;
+      if (!g) { this.skipSeek(t, false); return; }
+      g.pendingT = t;
+      if (g.rafCancel) return;
+      const fire = () => {
+        g.rafCancel = null;
+        const tt = g.pendingT;
+        g.pendingT = null;
+        if (tt != null) this.skipSeek(tt, true);
+      };
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        const id = window.requestAnimationFrame(fire);
+        g.rafCancel = () => window.cancelAnimationFrame(id);
+      } else {
+        const id = setTimeout(fire, 16);
+        g.rafCancel = () => clearTimeout(id);
+      }
+    },
+    scrubDown(ev) {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const d = this.dlgPlayer, s = d.skip;
+      const lane = this.$refs.scrubTrack;
       if (!lane || !d.duration) return;
       const rect = lane.getBoundingClientRect();
       if (rect.width <= 0) return;
-      const t = clampNum((ev.clientX - rect.left) / rect.width * d.duration, 0, d.duration);
-      d.skip.selectedId = '';
-      this.skipSeek(t);
+      this.scrubCleanup();
+      s._scrub = {
+        pointerId: ev.pointerId,
+        rectLeft: rect.left,
+        rectW: rect.width,
+        dur: d.duration,
+        pendingT: null,
+        rafCancel: null,
+      };
+      const t = this.scrubTimeFromX(ev.clientX, s._scrub);
+      d.curTime = t;                 // 点选即定位，红线立刻跟上，无需等 seek 完成
+      this.skipSeek(t, true);
+      // 监听挂在 window：指针移出矮轨道甚至移出播放器仍能继续拖拽（与区域拖拽一致）
+      this._scrubMoveHandler = (e) => this.scrubMove(e);
+      this._scrubUpHandler = (e) => this.scrubUp(e);
+      window.addEventListener('pointermove', this._scrubMoveHandler);
+      window.addEventListener('pointerup', this._scrubUpHandler);
+      window.addEventListener('pointercancel', this._scrubUpHandler);
     },
-    skipSeek(t) {
-      const video = this.$refs.playerVideo;
-      if (!video) return;
-      try { video.currentTime = t; } catch (e) { /* 流不支持 seek */ }
-      this.dlgPlayer.curTime = t;
-      // 手动定位后短暂冷却，避免 seek 触发的 timeupdate 立刻把播放头弹走
-      this.dlgPlayer.skip._settleUntil = Date.now() + 350;
+    scrubMove(ev) {
+      const s = this.dlgPlayer.skip, g = s._scrub;
+      if (!g) return;
+      if (g.pointerId != null && ev.pointerId != null && ev.pointerId !== g.pointerId) return;
+      const t = this.scrubTimeFromX(ev.clientX, g);
+      this.dlgPlayer.curTime = t;   // 视觉跟手：不依赖异步的 timeupdate
+      this.scrubQueueSeek(t);       // 真实 seek：rAF 节流
+    },
+    scrubUp(ev) {
+      const s = this.dlgPlayer.skip, g = s._scrub;
+      if (!g) return;
+      // 以最后一次指针位置做一次精确 seek，覆盖 rAF 尚未提交的那一帧
+      const t = g.pendingT != null ? g.pendingT : this.dlgPlayer.curTime;
+      this.skipSeek(t, true);
+      this.scrubCleanup();
+    },
+    scrubHover(ev) {
+      const s = this.dlgPlayer.skip;
+      if (s._scrub) return;                 // 拖拽中由 pointermove 驱动，忽略 hover
+      const lane = this.$refs.scrubTrack;
+      if (!lane || !this.dlgPlayer.duration) return;
+      const rect = lane.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      s._scrubHoverT = this.scrubTimeFromX(ev.clientX, {
+        rectLeft: rect.left, rectW: rect.width, dur: this.dlgPlayer.duration,
+      });
+    },
+    scrubLeave() {
+      if (!this.dlgPlayer.skip._scrub) this.dlgPlayer.skip._scrubHoverT = null;
+    },
+    /* 时间气泡：拖拽时取实时 curTime，否则取 hover 预览时间 */
+    scrubTipTime() {
+      const s = this.dlgPlayer.skip;
+      return s._scrub ? this.dlgPlayer.curTime : s._scrubHoverT;
+    },
+    scrubTipVisible() {
+      const s = this.dlgPlayer.skip;
+      return !!s._scrub || s._scrubHoverT != null;
+    },
+    scrubTipPct() { return this.skipPct(this.scrubTipTime() || 0); },
+    scrubDragging() { return !!this.dlgPlayer.skip._scrub; },
+    scrubHovering() { return this.dlgPlayer.skip._scrubHoverT != null; },
+    scrubHoverPct() { return this.skipPct(this.dlgPlayer.skip._scrubHoverT || 0); },
+    scrubCleanup() {
+      const s = this.dlgPlayer.skip;
+      const g = s._scrub;
+      if (g && g.rafCancel) { try { g.rafCancel(); } catch (e) { /* ignore */ } }
+      s._scrub = null;
+      s._scrubHoverT = null;
+      if (this._scrubMoveHandler) {
+        window.removeEventListener('pointermove', this._scrubMoveHandler);
+        window.removeEventListener('pointerup', this._scrubUpHandler);
+        window.removeEventListener('pointercancel', this._scrubUpHandler);
+        this._scrubMoveHandler = null;
+        this._scrubUpHandler = null;
+      }
     },
     skipRegionDown(ev, r, mode) {
       if (ev.pointerType === 'mouse' && ev.button !== 0) return;
@@ -2434,6 +2553,8 @@ const AppRoot = {
         window.removeEventListener('pointercancel', this._skipUpHandler);
         this._skipUpHandler = null;
       }
+      // v1.39.1：切视频 / 关播放器 / 重新选区域时，矮轨道的红线拖拽也必须一并收尾
+      this.scrubCleanup();
     },
 
     /* ---------- 区域增删改 ---------- */
@@ -2458,14 +2579,26 @@ const AppRoot = {
       if (s.regions.length >= 10) { ElMessage.warning('最多只能添加 10 个跳过区域'); return; }
       const dur = this.skipDur();
       if (!dur) { ElMessage.warning('视频时长尚未就绪，请稍候再试'); return; }
-      // 默认 10 秒；从轨道开头起寻找第一个不与已有区域重叠的位置，
-      // 这样连续添加多个区域时不会全部叠在开头看不出来（仍从开头开始排布）。
-      const want = Math.min(10, Math.max(SKIP_MIN_LEN, dur - 0.1));
-      let start = 0;
+      /* v1.39.1：默认长度 30 秒，起点优先对齐「红线当前播放位置」。
+         与已有区域重叠时向后顺延到最近空位（宽度保持 30 秒不变），
+         靠近片尾放不下时整体贴尾，保证区域始终完整落在 [0, duration] 内。 */
+      /* 短视频放不下 30 秒时按可用长度收缩，并刻意留出大于 SKIP_TAIL_EPS 的尾部余量：
+         否则归一化会把这个「自然覆盖到末尾」的区域误判成用户主动拖出的贴尾锚定区，
+         播放时会被当成「本集结束」直接切下一集（默认 30 秒后比原来 10 秒更容易触发）。 */
+      const want = Math.min(SKIP_ADD_LEN, Math.max(SKIP_MIN_LEN, dur - SKIP_TAIL_EPS - 0.05));
+      const anchor = clampNum(Number(d.curTime) || 0, 0, Math.max(0, dur - SKIP_MIN_LEN));
+      let start = anchor;
       const sorted = s.regions.slice().sort((a, b) => a.start - b.start);
-      for (const r of sorted) {
-        if (start + want <= (Number(r.start) || 0) - 0.05) break;
-        start = Math.max(start, (Number(r.end) || 0) + 0.1);
+      for (let pass = 0; pass <= sorted.length; pass++) {
+        let moved = false;
+        for (const r of sorted) {
+          const rs = Number(r.start) || 0, re = Number(r.end) || 0;
+          if (start < re + 0.05 && start + want > rs - 0.05) {
+            const next = Math.max(start, re + 0.1);
+            if (next > start + 0.001) { start = next; moved = true; }
+          }
+        }
+        if (!moved) break;
       }
       if (start + want > dur) start = Math.max(0, dur - want);
       const r = {
@@ -2478,7 +2611,11 @@ const AppRoot = {
       // 新增区域同样只在首次自动展开一次，用户手动隐藏后不再强制弹出
       if (!s.propsAutoShown) { s.propsAutoShown = true; s.propsVisible = true; }
       s.dirty = true;
-      ElMessage.success('已新增一个 ' + want.toFixed(0) + ' 秒的跳过区域（可拖拽边缘调整）');
+      // 实际落点偏离红线时（避让已有区域 / 靠近片尾）明确告知，避免「点了没反应」的错觉
+      const atRed = Math.abs(round2(r.start) - round2(anchor)) < 0.2;
+      ElMessage.success(atRed
+        ? '已在当前红线位置新增一个 ' + want.toFixed(0) + ' 秒的跳过区域（可拖拽边缘调整）'
+        : '已新增一个 ' + want.toFixed(0) + ' 秒的跳过区域，起点 ' + this.skipFmt(r.start) + '（已避开已有区域 / 贴近片尾）');
     },
     skipDeleteSelected() {
       const s = this.dlgPlayer.skip;
@@ -2546,7 +2683,7 @@ const AppRoot = {
           const tail = Math.max(SKIP_MIN_LEN, Number(r.tail_offset) || (dur - start));
           start = Math.max(0, dur - tail);
         } else {
-          end = clampNum(Number(r.end) || (start + 10), start + SKIP_MIN_LEN, dur || (start + 10));
+          end = clampNum(Number(r.end) || (start + SKIP_ADD_LEN), start + SKIP_MIN_LEN, dur || (start + SKIP_ADD_LEN));
         }
         if (end - start < SKIP_MIN_LEN) continue;
         out.push({
@@ -2721,6 +2858,7 @@ const AppRoot = {
       const d = this.dlgPlayer, s = d.skip;
       if (!d.visible || !d.ready || !this.skipDur() || !s.regions.length) return;
       if (s._drag) return;                       // 正在拖拽编辑区域时不自动跳
+      if (s._scrub) return;                      // v1.39.1：正在拖拽红线时也不自动跳（双保险）
       if (this.dlgSkipConfigs.visible || this.dlgSkipSave.visible || this.dlgTag.visible) return;
       if (Date.now() < (s._settleUntil || 0)) return;   // seek 后的冷却期
       const seg = this.skipMerged().find((x) => t >= x.start - 0.05 && t < x.end - 0.05);

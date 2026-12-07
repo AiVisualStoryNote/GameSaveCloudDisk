@@ -1358,3 +1358,61 @@ HTTP 403
 - 备份引擎真实逻辑单测 **23 passed, 0 failed**：默认关闭覆盖式、开启不清空且精确跳过、不同子目录同名不误跳过、云端同名是目录不跳过、列目录失败安全回退、全部同名 0 上传、隐藏时间戳目录不下钻；
 - 配置接口冒烟 **ALL_PASSED**：老项目默认关闭、三家独立持久化与回读、未声明字段被丢弃、测试后配置完全恢复原值；
 - Chrome headless CDP 真实浏览器 **16 passed, 0 failed**：开关位于「立即备份」右侧、默认关闭、说明文案、真实 DOM 点击开启 / 关闭并落盘、高亮样式、备份方式文案动态切换、三家页签均渲染、控制台无 JS 异常。
+
+### 8.18 播放器双轨道：红线专用拖拽轨道（v1.39.1）
+
+> 本节为**纯前端交互**优化，不新增任何后端接口；`GET /api/app/skip-configs*` 等既有接口与全局跳过区域配置数据格式保持不变。本地 / 百度 / 夸克 / 迅雷三家播放器共用同一个 `dlgPlayer` 单例，因此改一处即四端统一生效。
+
+#### 8.18.1 双轨道职责分离
+
+v1.38.0 的 `ptrack-lane` 同时承担三件事（红线显示、点击 seek、跳过区域编辑），拖拽红线与拖拽区域共用一套指针事件，容易互相误触。v1.39.1 拆成上下两根轨道：
+
+| | 主轨道 `.ptrack-lane`（32px） | 矮轨道 `.ptrack-scrub`（12px，新增） |
+| :--- | :--- | :--- |
+| 职责 | **跳过区域编辑**：选中、左右边缘拖拽改起止、中间整体平移、Delete 删除 | **红线 / 当前播放位置**：点选定位、按住拖拽 |
+| 红线 | `.ptrack-playhead` 红色竖线 + 菱形，**只读展示**，保留 v1.38.0 观感 | `.pscr-playhead` + `.pscr-thumb` 可抓握红色圆点，可交互 |
+| 点击空白 | `skipTrackClear()`：仅清空 `selectedId`，**不再 seek** | `scrubDown()`：立即定位播放并进入拖拽态 |
+| 拖拽 | `skipRegionDown()` 三态快照状态机（不变） | `scrub*` 独立状态机 |
+
+两根轨道都是 `.ptrack-main` 的 100% 宽子元素、共用 `skipPct(curTime)` 百分比基准且 border 宽度一致，因此**同一播放位置下两根红线的屏幕 x 严格对齐**（浏览器实测偏差 < 1.5px）。右侧属性面板仍跨两行、可显示 / 隐藏。
+
+#### 8.18.2 scrub 状态机与「丝滑」实现
+
+| 方法 | 作用 |
+| :--- | :--- |
+| `scrubDown(ev)` | 校验左键 / `duration`；快照 `{pointerId, rectLeft, rectW, dur}`，立即 `d.curTime = t` 并 `skipSeek(t, true)`；在 `window` 上注册 `pointermove` / `pointerup` / `pointercancel` |
+| `scrubMove(ev)` | 按 `pointerId` 过滤；`scrubTimeFromX()` 换算时间，**每次移动都即时更新 `d.curTime`**（红线跟手零延迟），真实 seek 交给 `scrubQueueSeek()` |
+| `scrubQueueSeek(t)` | `requestAnimationFrame` 节流：每帧最多一次 `skipSeek`，避免云盘直链 / 高码率视频被密集 seek 打爆；无 rAF 环境降级为 `setTimeout(…, 16)` |
+| `scrubUp(ev)` | 取消尚未提交的帧，以最后一次指针位置做一次精确 seek，然后 `scrubCleanup()` |
+| `scrubHover` / `scrubLeave` | hover 位置换算为 `_scrubHoverT`，驱动时间气泡与幽灵填充；拖拽中忽略 hover |
+| `scrubCleanup()` | 取消 rAF、清空 `_scrub` / `_scrubHoverT`、移除全部 window 监听；由 `skipCleanupDrag()` 统一调用，切视频 / 关播放器 / 重选区域时一并收尾 |
+
+参考 Video.js `SeekBar`（`mousedown` → scrubbing → `mousemove` 按 `距离 × duration` 换算 → `mouseup` 结束）与主流播放器的拖拽实践，针对本项目的**自动跳过机制**补了四个防坑设计：
+
+1. **拖拽期冻结 `timeupdate` 回写**：`playerOnTime()` 在 `_scrub` 存在时既不覆盖 `d.curTime`，也不调用 `skipAutoCheck()`。seek 是异步的，`timeupdate` 会带回旧 `currentTime`，若照常回写会造成红线「回弹 / 抖动」的视觉欺骗。`skipAutoCheck()` 内另有 `_scrub` 判断双保险。
+2. **持续刷新自动跳过冷却**：`skipSeek(t, true)` 每次把 `_settleUntil` 推到 `now + SKIP_SETTLE_MS(700)`，松手时再设一次。用户把红线拖进某个跳过区域后，不会被立刻弹到该区域末点；冷却结束后若仍在区域内才按既有规则跳过。
+3. **末尾保护 `SCRUB_END_GUARD = 0.05`**：所有手动定位钳在 `[0, duration - 0.05]`。`currentTime` 精确等于 `duration` 会立即触发 `ended`，在「列表播放」下会误切下一集（Video.js 同样做了 `newTime === duration → -0.1` 的保护）。
+4. **气泡不被裁切**：矮轨道刻意 `overflow: visible`（主轨道仍为 hidden），时间气泡 `bottom: calc(100% + 6px)` 向上浮出、`z-index: 20`。这是播放器进度条 tooltip 的经典 bug。
+
+#### 8.18.3 「添加跳过区域」规则变化
+
+| 项 | v1.38.0 | v1.39.1 |
+| :--- | :--- | :--- |
+| 起点 | 固定从轨道开头 `0` 起找空位 | **红线当前位置 `d.curTime`** |
+| 默认长度 | 10 秒 | **30 秒**（`SKIP_ADD_LEN`），短片按可用长度收缩 |
+| 冲突处理 | 从开头向后顺延 | 以红线为锚点向后顺延到最近空位，**宽度保持 30 秒**；靠近片尾放不下时整体贴尾 |
+| 反馈 | 固定文案 | 落点等于红线时提示「已在当前红线位置新增 30 秒…」；因避让 / 贴尾而偏离时提示实际起点 |
+
+短视频（时长 < 30 秒）收缩时**刻意留出大于 `SKIP_TAIL_EPS(0.25)` 的尾部余量**（`want = min(30, max(0.5, dur - 0.3))`）。否则 `skipNormalizeRegions()` 会把这个「自然覆盖到末尾」的区域判定为 `to_end: true` 的贴尾锚定区，播放时按「本集结束」处理、直接切下一集；默认长度从 10 秒改为 30 秒后该边界明显更容易触发。配置恢复时 `skipRegionsFromConfig()` 缺失 `end` 的兜底值同步改为 30 秒。
+
+#### 8.18.4 样式与主题
+
+矮轨道用蓝色凹槽（`#1b2838 → #101a27`、亮蓝边框、内阴影）与主轨道的中性深灰明确区分；红色圆点 `radial-gradient` + 光晕，hover 放大 1.2 倍、dragging 放大 1.35 倍并转红色描边；`cursor` 依次 `pointer → grab → grabbing`。已播放填充、hover 幽灵填充、时间气泡均为暗色主题配色。影院模式 UI 淡出时整块 `player-track-panel`（含双轨道）同步淡出，无需额外处理。
+
+#### 8.18.5 验证
+
+- `node --check`、`py_compile`、Vue 3.4.38 运行时模板真实编译（无 warning，30 个 `skip*` / `scrub*` 方法引用全部有定义）；
+- 状态机逻辑单测 **75 passed, 0 failed**：30 秒默认长度 / 起点对齐红线 / 重叠顺延 / 贴尾 / 短片 / 上限、主轨道点击不 seek、点选定位与末尾保护、rAF 节流（连续 move 只入队一帧）、松手精确 seek、拖拽期冻结回写、hover 气泡、清理链路、自动跳过回归；
+- v1.38.0 原有逻辑回归 **50 passed, 0 failed**（定位到播放宽度不变、三态拖拽、区间合并、贴尾切集、配置跨片长映射等）；
+- Chrome headless CDP 真实浏览器 **49 passed, 0 failed**：双轨道 DOM / 尺寸 / 等宽对齐 / overflow visible、工具栏与提示文案、真实 DOM 点击添加区域、主轨道点击空白不 seek、真实鼠标点选与多步拖拽、dragging 视觉态、拖拽中 `timeupdate` 不回弹、末尾保护不触发 ended、hover 气泡与幽灵填充、红线 x 对齐、主轨道区域拖拽与自动跳过回归、控制台无 JS 异常；
+- 真实渲染截图目视检查：矮轨道清晰可辨、与橙色跳过区域明确区分，气泡完整不裁切，配色与暗色主题一致。
