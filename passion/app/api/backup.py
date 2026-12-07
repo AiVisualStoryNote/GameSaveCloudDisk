@@ -4,7 +4,7 @@ import time
 from fastapi import APIRouter, HTTPException
 
 from .. import config
-from ..core import project_store
+from ..core import history_cleanup, project_store
 from ..core.downloader.engine import downloader as downloader_mod
 from ..core.engine import engine
 from ..core.project_store import ProjectError
@@ -205,3 +205,37 @@ def patch_history(name: str, body: dict):
         return {"ok": True, "entry": entry}
     except ProjectError as e:
         _err(e)
+
+
+@router.post("/projects/{name}/backup/history/delete")
+def delete_history(name: str, body: dict):
+    """批量删除备份历史：先删本地快照文件夹，再删对应的本地历史记录。
+
+    body: {cloud, items: [{time, snapshot}, ...]}；启动后台任务并立即返回 job_id。
+    项目有备份/恢复/下载任务进行中时拒绝（409），避免与快照写入互相踩踏。
+    """
+    cloud = str(body.get("cloud") or "")
+    if cloud not in config.CLOUD_IDS:
+        raise HTTPException(status_code=400, detail={"code": "API_ERROR", "message": "cloud 参数必须为 " + " / ".join(config.CLOUD_IDS)})
+    try:
+        project_store.project_path(name)  # 项目不存在 → 404
+    except ProjectError as e:
+        _err(e)
+    if engine.active_for(name) or downloader_mod.any_running_for_project(name):
+        raise HTTPException(status_code=409, detail={"code": "BUSY", "message": "该项目有备份/恢复/下载任务进行中，请等待完成后再删除备份历史"})
+    try:
+        job_id = history_cleanup.start_delete(name, cloud, body.get("items"))
+        return {"job_id": job_id}
+    except history_cleanup.CleanupBusy as e:
+        raise HTTPException(status_code=409, detail={"code": "BUSY", "message": e.message})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail={"code": "API_ERROR", "message": str(e)})
+
+
+@router.get("/backup/history/delete/status")
+def delete_history_status(job_id: str):
+    """查询批量删除任务进度 / 日志 / 结果。"""
+    job = history_cleanup.delete_status(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "删除任务不存在或已失效"})
+    return job

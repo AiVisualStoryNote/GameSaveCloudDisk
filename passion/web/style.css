@@ -550,6 +550,44 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .hist-ops { display: flex; align-items: center; gap: 6px; }
 .hist-ops .el-button + .el-button { margin-left: 0; }
 
+/* ===== 备份历史批量删除（暗色主题：低饱和危险色 + 冷灰底） ===== */
+/* 表格上方工具栏：红描边按钮 + 淡红玻璃底，危险操作醒目但不刺眼 */
+.hist-toolbar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 10px; padding: 8px 10px;
+  border: 1px solid rgba(229, 88, 109, .28); border-radius: 9px;
+  background: linear-gradient(90deg, rgba(229, 88, 109, .07), rgba(229, 88, 109, .02));
+}
+.hist-toolbar .el-button--danger.el-button--plain { font-weight: 600; }
+.hist-toolbar .el-button--danger.el-button--plain:hover {
+  background: rgba(229, 88, 109, .18); border-color: rgba(229, 88, 109, .7);
+}
+.hist-toolbar .dlg-footer-hint { flex: 1 1 320px; min-width: 220px; font-size: 11.5px; }
+
+/* 二次确认弹窗：记录清单可滚动，危险说明用主题红 */
+.hist-del-confirm-box { --el-dialog-bg-color: var(--card); }
+.hist-del-confirm { font-size: 13px; color: var(--text); line-height: 1.8; }
+.hist-del-confirm .hdc-lead { font-weight: 600; margin-bottom: 8px; }
+.hist-del-confirm .hdc-list {
+  max-height: 150px; overflow: auto; white-space: pre-line; word-break: break-all;
+  padding: 8px 10px; margin-bottom: 12px;
+  border: 1px solid var(--border-soft); border-radius: 7px;
+  background: rgba(0, 0, 0, .22); color: var(--text-dim); font-size: 12px; line-height: 1.7;
+}
+.hist-del-confirm .hdc-warn-title { color: var(--danger); font-weight: 600; margin-bottom: 3px; }
+.hist-del-confirm .hdc-warn { color: var(--text-dim); font-size: 12.5px; line-height: 1.95; }
+
+/* 删除进度对话框：阶段摘要 + 分级日志颜色 */
+.hist-del-dlg .el-dialog__header { border-bottom: 1px solid var(--border-soft); }
+.hist-del-progress { padding: 2px 0; }
+.hist-del-dlg .el-progress-bar__outer { background: rgba(255, 255, 255, .08); }
+.hist-del-stage { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--text-dim); }
+.hist-del-stage b { color: var(--danger); }
+.hist-del-dlg .export-log-box { height: 260px; }
+.hist-del-dlg .log-ok { color: var(--success); }
+.hist-del-dlg .log-warn { color: var(--warn); }
+.hist-del-dlg .log-err { color: var(--danger); font-weight: 600; }
+
 /* 覆盖性恢复操作的按钮配色（暗色主题定制，替换默认 warning 黄底白字）：
    同步文件=透明底+绿描边+亮绿粗体字（绿色为行动色，与 primary 蓝区分且醒目）；
    还原=半透明琥珀底+亮琥珀粗体字+实描边（表格行内高频，醒目不喧宾夺主） */

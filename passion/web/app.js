@@ -232,7 +232,13 @@ const AppRoot = {
       histDraft: { baidu: { start: null, end: null, alias: '' }, quark: { start: null, end: null, alias: '' }, xunlei: { start: null, end: null, alias: '' } },      // 时间范围 + 别名草稿（点查询才生效）
       histApplied: { baidu: { start: null, end: null, alias: '' }, quark: { start: null, end: null, alias: '' }, xunlei: { start: null, end: null, alias: '' } },    // 已应用的筛选条件
       histPageNo: { baidu: 1, quark: 1, xunlei: 1 },      // 备份历史当前页码（每页签独立）
+      histSel: { baidu: [], quark: [], xunlei: [] },      // 备份历史当前页勾选行（每页签独立；翻页/筛选/刷新后清空）
       HIST_PAGE_SIZE: 20,
+      /* 批量删除备份历史：二次确认 + 后台任务进度/日志对话框 */
+      dlgHistDel: {
+        visible: false, jobId: '', status: '', progress: 0, logs: [],
+        error: '', result: null, cloud: '', count: 0, _timer: null,
+      },
       appVersion: '—',
       dlgDonate: { visible: false, mode: 'normal' },   // mode: consent=首次强制同意 / normal=常规查看
       donateQrUrl: '',
@@ -466,6 +472,7 @@ const AppRoot = {
     async loadProject() {
       if (!this.selectedName) return;
       const j = await api('GET', '/api/projects/' + encodeURIComponent(this.selectedName));
+      this.histSel = { baidu: [], quark: [], xunlei: [] };   // 项目数据刷新后旧勾选失效
       this.projectDetail = j.project;
       this.consistency = { baidu: null, quark: null, xunlei: null };
       const c = this.activeCloud;
@@ -4168,11 +4175,13 @@ const AppRoot = {
       const d = this.histDraft[c] || {};
       this.histApplied[c] = { start: d.start || null, end: d.end || null, alias: (d.alias || '').trim() };
       this.histPageNo[c] = 1;
+      this.histSel[c] = [];   // 筛选变化后勾选集失效，避免误删不在当前页的记录
     },
     histResetQuery(c) {
       this.histDraft[c] = { start: null, end: null, alias: '' };
       this.histApplied[c] = { start: null, end: null, alias: '' };
       this.histPageNo[c] = 1;
+      this.histSel[c] = [];
     },
     histFiltered(c) {
       // 开始/结束都空 → 全部；仅开始 → >= 开始（含当天）；仅结束 → <= 结束（含当天）
@@ -4238,6 +4247,95 @@ const AppRoot = {
         ElMessage({ type: 'error', message: (e && e.message) || '操作失败，请重试', duration: 10000 });
         this.loadProject();
       }
+    },
+
+    /* ---------- 备份历史批量删除（三网盘统一：勾选 → 二次确认 → 进度/日志） ---------- */
+    async histDeleteSelected(c) {
+      const sel = (this.histSel[c] || []).slice();
+      if (!sel.length) { ElMessage.warning('请先勾选要删除的备份历史记录'); return; }
+      const cloudName = this.cloudNames[c] || c;
+      const sample = sel.slice(0, 6).map((r) =>
+        '· ' + (r.time || '—') + (r.snapshot ? '（本地快照 ' + r.snapshot + '）' : '（无本地快照）')
+      ).join('\n');
+      const more = sel.length > 6 ? '\n· …… 以及另外 ' + (sel.length - 6) + ' 条' : '';
+      const snapCnt = sel.filter((r) => !!r.snapshot).length;
+      const body = h('div', { class: 'hist-del-confirm' }, [
+        h('div', { class: 'hdc-lead' }, `即将从 ${cloudName} 的备份历史中删除 ${sel.length} 条记录：`),
+        h('div', { class: 'hdc-list' }, sample + more),
+        h('div', { class: 'hdc-warn-title' }, '删除顺序与影响（不可撤销）：'),
+        h('div', { class: 'hdc-warn' }, [
+          h('div', '1. 先删除每条记录对应的本地快照文件夹（整个文件夹及其全部子文件、子文件夹）'
+            + (snapCnt ? `，共 ${snapCnt} 个文件夹` : '；本次勾选记录均无本地快照')),
+          h('div', `2. 文件夹处理成功后，再删除这 ${sel.length} 条备份历史记录`),
+          h('div', '3. 删除后无法再还原到这些备份点；云端已上传的文件不受影响'),
+          h('div', '4. 若文件被游戏占用导致本地文件夹删除失败，该条记录会保留，可关闭程序后重试'),
+        ]),
+      ]);
+      try {
+        await ElMessageBox.confirm(body, '批量删除备份历史', {
+          confirmButtonText: `确认删除 ${sel.length} 条`, cancelButtonText: '取消',
+          type: 'warning', customClass: 'hist-del-confirm-box', confirmButtonClass: 'el-button--danger',
+        });
+      } catch (_) { return; }
+
+      const d = this.dlgHistDel;
+      clearTimeout(d._timer);
+      d.visible = true; d.jobId = ''; d.status = 'running'; d.progress = 0;
+      d.logs = []; d.error = ''; d.result = null; d.cloud = c; d.count = sel.length;
+      d.logs.push('[' + new Date().toLocaleTimeString('zh-CN', { hour12: false }) + '] 已确认，正在提交批量删除任务…');
+      try {
+        const j = await api('POST', '/api/projects/' + encodeURIComponent(this.selectedName) + '/backup/history/delete', {
+          cloud: c,
+          items: sel.map((r) => ({ time: r.time, snapshot: r.snapshot || null })),
+        });
+        d.jobId = j.job_id;
+        this.histDeletePoll();
+      } catch (e) {
+        d.status = 'failed'; d.error = e.message || '任务启动失败';
+        d.logs.push('任务启动失败：' + d.error);
+      }
+    },
+    async histDeletePoll() {
+      const d = this.dlgHistDel;
+      if (!d.jobId || !d.visible) return;
+      try {
+        const j = await api('GET', '/api/backup/history/delete/status?job_id=' + encodeURIComponent(d.jobId));
+        d.status = j.status || 'running';
+        d.progress = j.progress || 0;
+        d.logs = (j.logs || []).slice(-200);
+        d.error = j.error || '';
+        d.result = j.result || null;
+        if (d.status === 'success' || d.status === 'partial' || d.status === 'failed') {
+          const r = d.result || {};
+          if (d.status === 'failed') {
+            ElMessage.error('删除失败：' + (d.error || '请查看日志'));
+          } else {
+            ElMessage.success(
+              `删除完成：已删除 ${r.deleted || 0} 条记录、${r.folders_deleted || 0} 个本地快照文件夹`
+              + (r.failed ? `；${r.failed} 条失败（记录已保留，可重试）` : '')
+            );
+          }
+          this.histSel[d.cloud] = [];
+          this.loadProject();
+        }
+      } catch (e) {
+        d.status = 'failed'; d.error = e.message || '读取删除进度失败';
+      }
+      this.$nextTick(() => {
+        const box = this.$refs.histDelLogBox;
+        if (box) box.scrollTop = box.scrollHeight;
+      });
+      if (d.status === 'running' && d.visible) d._timer = setTimeout(() => this.histDeletePoll(), 600);
+    },
+    histDelLogClass(line) {
+      if (/失败|错误|拒绝|异常/.test(line)) return 'log-err';
+      if (/保留|跳过|不存在|警告/.test(line)) return 'log-warn';
+      if (/已删除|全部完成|部分完成/.test(line)) return 'log-ok';
+      return '';
+    },
+    histDeleteClose() {
+      clearTimeout(this.dlgHistDel._timer);
+      this.dlgHistDel.visible = false;
     },
 
     /* ---------- 自动更新（GitHub Release 检查 / 下载 / 部署） ---------- */

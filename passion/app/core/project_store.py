@@ -671,3 +671,45 @@ def update_history_entry(
                 save(name, data)
                 return dict(h)
         raise ProjectError("未找到该条历史记录（列表可能已刷新变化），请稍后重试", status=404, code="NOT_FOUND")
+
+
+def snapshot_ref_count(name: str, label: str) -> int:
+    """统计项目中引用该快照的历史记录条数（跨全部网盘）。
+
+    删除本地快照文件夹前的安全检查：只有引用数为 1（即待删的这条）时才允许
+    删除文件夹，避免两个网盘页签在极短时间内生成相同时间戳标签时误删仍被
+    另一条记录引用的存档。
+    """
+    count = 0
+    data = load(name)
+    for cfg in data.get("clouds", {}).values():
+        for h in cfg.get("history", []) or []:
+            if h.get("snapshot") == label:
+                count += 1
+    return count
+
+
+def remove_history_entry(
+    name: str, cloud: str, time_key: str, snapshot: Optional[str] = None
+) -> bool:
+    """删除某条备份历史记录（time + snapshot 组合定位，与更新接口一致）。
+
+    返回是否真的删除了记录；未找到返回 False（列表已刷新/并发删除），由调用方
+    记录日志并继续处理其余条目，不中断批量任务。
+    """
+    with _LOCK:
+        data = load(name)
+        cfg = data["clouds"].get(cloud)
+        if cfg is None:
+            raise ProjectError(f"未知网盘 {cloud}")
+        hist = cfg.get("history", []) or []
+        for i, h in enumerate(hist):
+            if h.get("time") == time_key and h.get("snapshot") == snapshot:
+                hist.pop(i)
+                cfg["history"] = hist
+                # 同步修正「最近备份」摘要，避免指向已删除的记录
+                cfg["last_backup_at"] = hist[0].get("time") if hist else None
+                cfg["last_backup_status"] = hist[0].get("result") if hist else None
+                save(name, data)
+                return True
+        return False

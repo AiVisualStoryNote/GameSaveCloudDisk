@@ -377,7 +377,15 @@
                   <el-button v-if="histApplied[c].start || histApplied[c].end || histApplied[c].alias" size="small" @click="histResetQuery(c)">重置</el-button>
                   <span class="dlg-footer-hint">开始/结束均为空时查询全部；仅填开始 → 该日期起；仅填结束 → 截止该日期；别名模糊匹配</span>
                 </div>
-                <el-table :data="histPage(c)" size="small" empty-text="暂无备份记录">
+                <div class="hist-toolbar">
+                  <el-button size="small" type="danger" plain :disabled="!histSel[c].length" @click="histDeleteSelected(c)">
+                    <el-icon><Delete /></el-icon>&nbsp;删除所选（{{ histSel[c].length }}）
+                  </el-button>
+                  <span class="dlg-footer-hint">勾选后批量删除：先删除对应的本地快照文件夹（含全部子文件），再删除备份历史记录；「全选」仅作用于当前页，翻页后勾选自动清空</span>
+                </div>
+                <el-table :data="histPage(c)" size="small" empty-text="暂无备份记录"
+                          @selection-change="v => histSel[c] = v">
+                  <el-table-column type="selection" width="42" />
                   <el-table-column label="收藏" width="56" align="center">
                     <template #default="{ row }">
                       <el-tooltip :content="row.favorite ? '已收藏：不会被自动清理，点击取消' : '收藏这条记录：永不被自动清理'" placement="top">
@@ -419,7 +427,7 @@
                 <div v-if="histFiltered(c).length" class="hist-pager">
                   <el-pagination small background layout="total, prev, pager, next, jumper"
                                 :total="histFiltered(c).length" :page-size="HIST_PAGE_SIZE"
-                                :current-page="histPageNo[c]" @current-change="v => histPageNo[c] = v" />
+                                :current-page="histPageNo[c]" @current-change="v => { histPageNo[c] = v; histSel[c] = []; }" />
                 </div>
               </div>
             </template>
@@ -620,6 +628,35 @@
           <el-button type="danger" :disabled="!dlgRestore.info" @click="confirmRestoreSnapshot">确认还原（覆盖同步目录）</el-button>
         </template>
         <el-button v-else disabled>还原中…</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 备份历史批量删除进度 / 日志（三网盘统一） ============ -->
+    <el-dialog v-model="dlgHistDel.visible"
+               :title="dlgHistDel.status === 'running' ? '正在删除备份历史…' : (dlgHistDel.status === 'success' ? '删除完成' : (dlgHistDel.status === 'partial' ? '部分完成' : '删除失败'))"
+               width="680px" align-center :close-on-click-modal="false" :show-close="false" class="hist-del-dlg">
+      <div class="hist-del-progress">
+        <el-progress :percentage="dlgHistDel.progress" :stroke-width="14"
+                     :status="dlgHistDel.status === 'failed' ? 'exception' : (dlgHistDel.status === 'success' ? 'success' : '')" />
+        <div class="export-progress-meta">
+          <span>{{ dlgHistDel.status === 'running' ? '正在删除本地快照文件夹与历史记录，请勿关闭程序…' : (dlgHistDel.status === 'success' ? '全部记录与本地快照已清理' : (dlgHistDel.status === 'partial' ? '部分记录已删除，失败记录已保留' : '删除未完成')) }}</span>
+          <b>{{ dlgHistDel.progress }}%</b>
+        </div>
+        <div class="hist-del-stage">
+          <el-tag size="small" type="danger" effect="plain">{{ cloudNames[dlgHistDel.cloud] || '备份历史' }}</el-tag>
+          <span>共 {{ dlgHistDel.count }} 条 · 已删除本地快照文件夹 <b>{{ (dlgHistDel.result && dlgHistDel.result.folders_deleted) || 0 }}</b> 个</span>
+        </div>
+        <div class="export-log-box" ref="histDelLogBox">
+          <div v-for="(line, i) in dlgHistDel.logs" :key="i" class="export-log-line" :class="histDelLogClass(line)">{{ line }}</div>
+          <div v-if="!dlgHistDel.logs.length" class="export-log-empty">正在准备删除任务…</div>
+        </div>
+        <div v-if="dlgHistDel.error" class="export-error">{{ dlgHistDel.error }}</div>
+      </div>
+      <template #footer>
+        <div class="export-footer">
+          <div class="flex-sp"></div>
+          <el-button type="primary" :disabled="dlgHistDel.status === 'running'" @click="histDeleteClose">关闭</el-button>
+        </div>
       </template>
     </el-dialog>
 
