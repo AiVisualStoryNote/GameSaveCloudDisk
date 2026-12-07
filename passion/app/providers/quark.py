@@ -523,7 +523,11 @@ class QuarkProvider(CloudProvider):
         raise ProviderError("夸克网盘删除任务确认超时，已中止上传", "API_ERROR")
 
     def delete_dir(self, handle: str) -> None:
-        """删除网盘文件夹（含其全部内容，移入回收站）；拒绝删除网盘根目录。"""
+        """删除网盘节点（文件或文件夹，文件夹含其全部内容，移入回收站）；拒绝删除网盘根目录。
+
+        /file/delete 的 filelist 接受文件 fid 与文件夹 fid（可混删），
+        因此同一实现天然支持删除文件。
+        """
         fid = handle or ROOT_FID
         if fid == ROOT_FID:
             raise ProviderError("不能删除网盘根目录", "API_ERROR")

@@ -1,11 +1,11 @@
-<!doctype html>
+﻿<!doctype html>
 <html class="dark" lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.39.2">
+  <link rel="stylesheet" href="/style.css?v=1.40.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -813,8 +813,8 @@
         <el-button size="small" type="success" plain @click="cloudMkdirProject" :disabled="!selectedName">
           <el-icon><FolderAdd /></el-icon>&nbsp;新建项目同名文件夹
         </el-button>
-        <el-button size="small" type="danger" plain :disabled="!dlgCloud.selected || !dlgCloud.selected.is_dir" :loading="dlgCloud.deleting" @click="cloudDelete">
-          <el-icon><Delete /></el-icon>&nbsp;删除文件夹
+        <el-button size="small" type="danger" plain :disabled="!dlgCloud.selected || dlgCloud.deleting" :loading="dlgCloud.deleting" @click="cloudDelete">
+          <el-icon><Delete /></el-icon>&nbsp;删除
         </el-button>
         <div class="flex-sp"></div>
         <el-input v-model="dlgCloud.keyword" size="small" style="width:220px" placeholder="搜索当前目录" clearable @keyup.enter="cloudLoad" @clear="cloudLoad">
@@ -2093,6 +2093,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.39.2"></script>
+  <script src="/app.js?v=1.40.0"></script>
 </body>
 </html>

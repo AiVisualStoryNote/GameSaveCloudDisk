@@ -602,6 +602,11 @@ class XunleiProvider(CloudProvider):
         return [n["name"] for n in matched]
 
     def delete_dir(self, handle: str) -> None:
+        """删除网盘节点（文件或文件夹，文件夹含其全部内容）；拒绝删除网盘根目录。
+
+        /files:batchDelete 的 ids 接受文件 id 与文件夹 id（可混删），
+        因此同一实现天然支持删除文件。
+        """
         fid = handle or ROOT_HANDLE
         if fid == ROOT_HANDLE:
             raise ProviderError("不能删除网盘根目录", "API_ERROR")

@@ -88,7 +88,7 @@ class CloudProvider(ABC):
 
     @abstractmethod
     def delete_dir(self, handle: str) -> None:
-        """删除网盘文件夹（含其全部内容）；根目录必须拒绝删除。"""
+        """删除网盘节点（文件或文件夹，文件夹含其全部内容）；根目录必须拒绝删除。"""
 
     @abstractmethod
     def upload_file(

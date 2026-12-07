@@ -1,0 +1,35 @@
+{
+  "version": "1.40.0",
+  "date": "2026-12-07",
+  "title": "网盘浏览删除按钮支持文件与文件夹",
+  "summary": "备份目标文件夹对话框（浏览网盘并选择）的「删除文件夹」按钮统一改为「删除」：选中文件夹删除文件夹（含其全部内容），选中文件直接删除该文件，三个网盘（百度/夸克/迅雷）统一同一套按钮与确认逻辑。删除前弹出二次确认对话框，标题与警示文案按选中类型动态显示（文件 / 文件夹及其全部内容），若删除目标是当前项目的备份目标目录会额外醒目警示。后端三网盘删除接口本就支持文件与文件夹混删（百度 filemanager 按路径、夸克 /file/delete 按 fid、迅雷 /files:batchDelete 按 id），本次打通前端限制并同步 Provider/API 能力描述。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "备份目标文件夹对话框「删除文件夹」按钮统一改为「删除」，支持删除网盘文件与文件夹：选中文件行即可删除该文件，选中文件夹行删除文件夹及其全部内容，百度 / 夸克 / 迅雷三网盘同一套交互"
+    },
+    {
+      "type": "feature",
+      "desc": "删除前二次确认对话框按选中类型动态显示：标题「删除网盘文件 / 删除网盘文件夹」，文案区分「删除文件「名称」」与「删除文件夹「名称」及其全部内容」；目标是当前项目备份目标目录时额外醒目警示；确认按钮「确认删除」、取消按钮不变"
+    },
+    {
+      "type": "refactor",
+      "desc": "移除前端「仅支持删除文件夹」的拦截与按钮 is_dir 禁用条件（未选中仍禁用）；删除成功提示按类型动态（文件已删除 / 文件夹已删除）并自动刷新目录列表"
+    },
+    {
+      "type": "docs",
+      "desc": "Provider 抽象与三网盘实现、/api/cloud/{cloud}/delete 端点的能力描述同步更新为「删除节点（文件或文件夹）」，注明各网盘删除接口均支持文件与文件夹混删（百度 filemanager 按完整路径、夸克 /file/delete 按 fid、迅雷 /files:batchDelete 按 id）"
+    }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/app/api/cloud.py",
+    "passion/app/providers/base.py",
+    "passion/app/providers/baidu.py",
+    "passion/app/providers/quark.py",
+    "passion/app/providers/xunlei.py",
+    ".versions/1.40.0.json",
+    "README.md"
+  ]
+}

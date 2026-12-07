@@ -285,7 +285,11 @@ class BaiduProvider(CloudProvider):
         return deleted
 
     def delete_dir(self, handle: str) -> None:
-        """删除网盘文件夹（含其全部内容）；拒绝删除网盘根目录。"""
+        """删除网盘节点（文件或文件夹，文件夹含其全部内容）；拒绝删除网盘根目录。
+
+        百度 filemanager delete 的 filelist 接受文件与目录的完整路径（可混删），
+        因此同一实现天然支持删除文件。
+        """
         path = self._norm_dir(handle)
         if path == "/":
             raise ProviderError("不能删除网盘根目录", "API_ERROR")

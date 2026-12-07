@@ -4031,21 +4031,21 @@ const AppRoot = {
       } catch (e) { ElMessage.error(e.message); }
     },
     async cloudDelete() {
-      // 删除选中的网盘文件夹（含其全部内容）：二次确认，目标是当前备份目录时额外警示
+      // 删除选中的网盘文件或文件夹（文件夹含其全部内容）：二次确认，目标是当前备份目录时额外警示
       const d = this.dlgCloud;
       const sel = d.selected;
-      if (!sel) { ElMessage.warning('请先单击选中一个文件夹'); return; }
-      if (!sel.is_dir) { ElMessage.warning('仅支持删除文件夹，文件请到网盘官方客户端管理'); return; }
-      const isTarget = !!(this.cfg && (this.cfg.target_dir === sel.id || this.cfg.target_dir === sel.path));
-      const tip = `即将从${this.cloudNames[d.cloud]}删除文件夹「${sel.name}」及其全部内容，删除后无法恢复。确认删除？`
+      if (!sel) { ElMessage.warning('请先单击选中一个文件或文件夹'); return; }
+      const kind = sel.is_dir ? '文件夹' : '文件';
+      const isTarget = !!(sel.is_dir && this.cfg && (this.cfg.target_dir === sel.id || this.cfg.target_dir === sel.path));
+      const tip = `即将从${this.cloudNames[d.cloud]}删除${kind}「${sel.name}」${sel.is_dir ? '及其全部内容' : ''}，删除后无法恢复。确认删除？`
         + (isTarget ? '\n注意：该文件夹是当前项目的备份目标目录！' : '');
       try {
-        await ElMessageBox.confirm(tip, '删除网盘文件夹', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'error' });
+        await ElMessageBox.confirm(tip, `删除网盘${kind}`, { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'error' });
       } catch (_) { return; }
       d.deleting = true;
       try {
         await api('POST', `/api/cloud/${d.cloud}/delete`, { handle: sel.id });
-        ElMessage.success(`文件夹已删除：${sel.name}`);
+        ElMessage.success(`${kind}已删除：${sel.name}`);
         this.cloudLoad();
       } catch (e) { ElMessage.error(e.message); }
       finally { d.deleting = false; }
@@ -4485,7 +4485,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.32.0 加载：导入全程 loading 与进度日志 / 备份目标对话框打开即 loading');
+console.log('[GSCD] app.js v1.40.0 加载：网盘浏览对话框删除按钮支持文件与文件夹');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

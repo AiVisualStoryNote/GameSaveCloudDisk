@@ -72,9 +72,10 @@ def mkdir(cloud: str, body: dict):
 
 @router.post("/delete")
 def delete_node(cloud: str, body: dict):
-    """删除网盘文件夹（含其全部内容）。
+    """删除网盘节点（文件或文件夹，文件夹含其全部内容）。
 
-    handle 为节点自身标识（百度=网盘绝对路径 / 夸克=fid）；根目录由 Provider 拒绝。
+    handle 为节点自身标识（百度=网盘绝对路径 / 夸克、迅雷=节点 id）；根目录由 Provider 拒绝。
+    三个网盘的删除接口均支持文件与文件夹 id（路径）混删，前端按选中类型直接透传。
     """
     try:
         handle = (body.get("handle") or "").strip()
