@@ -198,3 +198,68 @@ def secret_transfer_status():
     from ..core import secret_transfer
 
     return secret_transfer.debug_status()
+
+
+# ---------------------------------------------------------------------------
+# 播放器跳过区域全局配置（v1.38.0）
+# ---------------------------------------------------------------------------
+
+
+@router.get("/app/skip-configs")
+def skip_configs_list():
+    """全局跳过区域配置清单 + 当前「使用中」配置 id。"""
+    from ..core import player_skip
+
+    return player_skip.list_state()
+
+
+@router.post("/app/skip-configs")
+def skip_configs_create(body: dict):
+    """新建配置（名称唯一）；默认同时设为「使用中」。"""
+    from ..core import player_skip
+
+    try:
+        return player_skip.create_config(
+            str(body.get("name") or ""),
+            body.get("regions") or [],
+            activate=bool(body.get("activate", True)),
+        )
+    except player_skip.SkipConfigError as e:
+        raise HTTPException(status_code=400, detail={"code": "SKIP_CONFIG_ERROR", "message": str(e)})
+
+
+@router.put("/app/skip-configs/{config_id}")
+def skip_configs_update(config_id: str, body: dict):
+    """更新既有配置的区域（可选改名，改名同样做名称唯一校验）。"""
+    from ..core import player_skip
+
+    try:
+        name = body.get("name")
+        return player_skip.update_config(
+            config_id, body.get("regions") or [],
+            name=str(name) if name is not None else None,
+        )
+    except player_skip.SkipConfigError as e:
+        raise HTTPException(status_code=400, detail={"code": "SKIP_CONFIG_ERROR", "message": str(e)})
+
+
+@router.delete("/app/skip-configs/{config_id}")
+def skip_configs_delete(config_id: str):
+    """删除配置（若正使用中则同步清空使用中状态）。"""
+    from ..core import player_skip
+
+    try:
+        return player_skip.delete_config(config_id)
+    except player_skip.SkipConfigError as e:
+        raise HTTPException(status_code=400, detail={"code": "SKIP_CONFIG_ERROR", "message": str(e)})
+
+
+@router.post("/app/skip-configs/active")
+def skip_configs_set_active(body: dict):
+    """设置「使用中」配置；传空 id 表示取消自动套用。"""
+    from ..core import player_skip
+
+    try:
+        return player_skip.set_active(str(body.get("id") or ""))
+    except player_skip.SkipConfigError as e:
+        raise HTTPException(status_code=400, detail={"code": "SKIP_CONFIG_ERROR", "message": str(e)})

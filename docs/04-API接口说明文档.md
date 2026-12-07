@@ -1247,3 +1247,53 @@ HTTP 403
 | `.pending_post_update` | 自动更新部署前写入，服务重启后消费 |
 | `.secret_transfer_notices.json` | 一次性 Toast 通知队列（取走即清空） |
 
+
+### 8.16 播放器视频轨道与跳过区域（v1.38.0）
+
+> 本地、百度、夸克、迅雷四处的播放器共用同一个 `dlgPlayer` 单例（通过 `source` 切换来源），因此视频轨道 / 跳过区域只需实现一处，三家逻辑天然一致。原 `<input type="range" class="pl-seek">` 进度条被自绘 `player-track-panel` 替代：刻度、已播放填充、**红色播放头**（`:style="{ left: skipPct(dlgPlayer.curTime) }"`）与叠加的跳过区域矩形。
+
+#### 8.16.1 新增接口
+
+全部挂在 `api/misc.py` 的 `misc.router` 上（已在 `main.py` 注册），无需新增 router。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/app/skip-configs` | 返回 `{"active_id": "...", "configs": [...]}`：全局配置清单 + 当前「使用中」配置 id，供播放器打开时初始化 |
+| `POST /api/app/skip-configs` | 新建配置。body `{"name": "...", "regions": [...], "activate": true}`；**名称唯一**（去首尾空白 + 大小写不敏感）、最长 24 字，默认同时设为「使用中」。返回 `{"config": {...}, "active_id": "..."}` |
+| `PUT /api/app/skip-configs/{config_id}` | 更新既有配置的区域（可选 `name` 改名，改名同样做唯一校验）。body `{"regions": [...], "name": "..."}` |
+| `DELETE /api/app/skip-configs/{config_id}` | 删除配置；若删除的是「使用中」配置，同步清空 `active_id` |
+| `POST /api/app/skip-configs/active` | 设置 / 取消「使用中」。body `{"id": "..."}`，传空字符串 `{"id": ""}` 表示取消自动套用 |
+
+业务错误统一返回 `400`，响应体为 `{"detail": {"code": "SKIP_CONFIG_ERROR", "message": "面向用户的中文提示"}}`。配置条数上限 60、单条配置区域上限 10、单个时间点上限 86400 秒；所有区域写入前按起点排序并校验 `end > start`。
+
+#### 8.16.2 数据模型与状态文件
+
+| 字段 | 含义 |
+| --- | --- |
+| `id` | 区域 / 配置唯一 id（前端 `sk_`、后端 `skc_` 前缀） |
+| `start` / `end` | 绝对秒数，浮点，保留 2 位小数 |
+| `to_end` | 末点是否**锚定视频末尾**（拖动右边缘到距末尾 ≤0.25 秒即自动置位） |
+| `tail_offset` | `to_end` 区域「距视频末尾多少秒开始」，使片尾跳过区在片长不同的视频上保持相同尾部跨度 |
+| `active_id` | 全局「使用中」配置 id；打开任意视频 `loadedmetadata` 后自动套用，切换视频重新套用 |
+
+状态文件：`save_proj/data/player_skip_configs.json`（用户数据，随 `save_proj/` 被 `.gitignore` 忽略，**绝不入代码库**）。写入用临时文件原子替换 + `threading.RLock` 保护；`active_id` 指向不存在的配置时自动归零，兼容手工改坏的数据。
+
+#### 8.16.3 前端状态机要点
+
+- **拖拽**：`skipRegionDown()` 在按下瞬间记录 `{mode, startX, rectW, dur, origStart, origEnd, pointerId}` 快照，`skipDragMove()` 用 `(clientX - startX) / rectW * dur` 换算 delta，绝不在上一次结果上累加，避免浮点漂移与「越拖越偏」；`mode = start | end | move` 三态分别只改起点 / 只改末点 / 整体平移（宽度严格保持 `origEnd - origStart`）。最短宽度 `SKIP_MIN_LEN = 0.5` 秒。
+- **定位到播放**：`skipLocate('start' | 'end')` 把起点或末点对齐红线，另一侧按原宽度跟随平移；触边时整体反向平移，保证 `start < end` 且完整落在 `[0, duration]`。贴尾锚定区域无法右移时保持贴尾并给出明确提示，不静默无反应。
+- **自动跳过**：`skipMerged()` 合并重叠 / 相邻区间（否则跳到 A 的末点仍落在 B 里会连锁反复 seek）；`timeupdate` 命中区间即 `video.currentTime = end + 0.02`，配合 `SKIP_SETTLE_MS = 700` 冷却；拖拽编辑中、配置 / 标签对话框打开时暂停自动跳过。
+- **开头区域**：`skipOnMetaReady()` 在 `loadedmetadata` 后（且在恢复上次播放进度之后）检查当前时间，若落在开头区域则直接从末点起播。
+- **贴尾结束**：`skipHandleTailEnd()` 暂停视频、1500ms 防抖后复用 `playerOnEnded()`，从而自动套用列表播放 / 列表循环 / 单视频循环逻辑切到下一个视频；`playerStartCurrent()` 切换视频时清零 `_endGuardAt` 与 `_settleUntil`，避免上一集防抖拖住下一集。
+- **属性面板**：首次选中自动展开一次（`propsAutoShown`），用户手动隐藏后不再强制弹出；`dirty` 标记相对当前配置的未保存改动，工具栏显示「有未保存的修改」。
+
+#### 8.16.4 配置流程
+
+1. 「保存配置」→ 输入**唯一名称** → `POST /api/app/skip-configs`（默认设为使用中）→ 按钮变为「更新配置」；
+2. 「选择已有配置」→ 列表选用 / 取消使用中 / 二次确认删除 → `POST /active` 或 `DELETE`；
+3. 已选用配置后点「更新配置」→ 弹窗二选一：「保存为新配置」（需输入不重复的新名称）或「更新原有配置」（`PUT` 写回）；
+4. 选用后播放其他视频，`loadedmetadata` 自动套用：普通区域按绝对秒数映射，贴尾区域 `end = 新视频时长`、`start = 新视频时长 - tail_offset`。
+
+#### 8.16.5 验证
+
+后端 `py_compile` + 5 个接口 CRUD / 校验冒烟全通过；前端 `node --check`、Vue 3.4.38 运行时模板真实编译、50 条状态机断言、Chrome headless CDP 真实浏览器 40 条交互断言（轨道渲染、鼠标拖拽左右边缘与整体平移、Delete 键、属性面板显示 / 隐藏、定位到播放、保存 / 选用 / 更新配置、自动跳过、贴尾结束、控制台无 JS 异常）全部通过。测试配置均在使用后清理，不污染用户数据。

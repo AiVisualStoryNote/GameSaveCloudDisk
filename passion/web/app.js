@@ -84,6 +84,17 @@ function cmpStamp(a, b) {
   if (a === b) return 0;
   return a > b ? 1 : -1;
 }
+/* v1.38.0 视频轨道纯计算工具（只在 methods 内部调用，不进模板） */
+function clampNum(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function round2(v) { return Math.round((Number(v) || 0) * 100) / 100; }
+function skipNewId() { return 'sk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7); }
+/* 跳过区域最短时长（秒）：防止拖拽把区域压成 0 或反转 */
+const SKIP_MIN_LEN = 0.5;
+/* 判定「末点已贴到视频末尾」的容差（秒） */
+const SKIP_TAIL_EPS = 0.25;
+/* 自动跳过后的冷却（毫秒）：抵消 seek 后 timeupdate 残差，避免反复跳转死循环 */
+const SKIP_SETTLE_MS = 700;
+
 async function api(method, url, body) {
   const opt = { method, headers: { 'Content-Type': 'application/json' } };
   if (body !== undefined) opt.body = JSON.stringify(body);
@@ -316,6 +327,31 @@ const AppRoot = {
         _restore: null,             // 上次播放记录恢复状态（运行时，不持久化）
         _pendingTime: 0,            // 待恢复的播放进度（秒），loadedmetadata 时 seek
         _lastSaveAt: 0,             // 播放进度节流保存时间戳
+        /* v1.38.0 视频轨道 / 跳过区域（播放器内运行时状态，配置本身落后端全局库） */
+        skip: {
+          regions: [],              // [{id, start, end, to_end, tail_offset}] 当前视频生效的跳过区域
+          selectedId: '',           // 当前选中的区域 id（Delete 删除 / 属性面板显示）
+          propsVisible: false,      // 右侧属性面板默认隐藏，避免遮挡视频
+          propsAutoShown: false,    // 只在首次选中时自动展开一次，之后完全尊重用户显示/隐藏
+          configs: [],              // 全局配置清单（GET /api/app/skip-configs 缓存）
+          activeId: '',             // 全局「使用中」配置 id
+          currentConfigId: '',      // 当前轨道关联的配置 id（决定「保存 / 更新配置」按钮）
+          currentConfigName: '',
+          dirty: false,             // 相对 currentConfigId 是否已改动（用于提示）
+          loaded: false,            // 全局配置是否已加载
+          _drag: null,              // 拖拽快照（不参与渲染）
+          _settleUntil: 0,          // 自动跳过冷却截止时间戳
+          _appliedKey: '',          // 已套用配置的视频 key（切视频时重新套用）
+          _endGuardAt: 0,           // 贴尾区域触发「本集结束」的防抖时间戳
+          _lastSkipAt: 0,           // 上次自动跳过时间（诊断用）
+        },
+      },
+      /* v1.38.0 跳过区域配置对话框 */
+      dlgSkipConfigs: {
+        visible: false, list: [], selectedId: '', activeId: '', busy: false, deleteTarget: null,
+      },
+      dlgSkipSave: {
+        visible: false, mode: 'save', name: '', error: '', busy: false,
       },
       dlgTag: {
         visible: false, cloud: null, record: null, currentTitle: '',
@@ -1584,6 +1620,14 @@ const AppRoot = {
       d.listVisible = true; d.rate = 1;   // 每次打开播放器：列表默认展开、倍速归 1x
       d.cinema = false; d.cinemaFallback = false; d.uiVisible = true; d._cinemaExitAt = 0;
       d._restore = null; d._pendingTime = 0; d._lastSaveAt = Date.now();
+      /* v1.38.0 视频轨道：每次打开重置运行时状态，属性面板默认隐藏避免遮挡视频；
+         全局「使用中」配置在 loadedmetadata 后按当前视频时长自动套用。 */
+      this.skipCleanupDrag();
+      d.skip.regions = []; d.skip.selectedId = ''; d.skip.propsVisible = false;
+      d.skip.propsAutoShown = false;   // 每次打开播放器重新允许「首次选中自动展开一次」
+      d.skip.currentConfigId = ''; d.skip.currentConfigName = ''; d.skip.dirty = false;
+      d.skip._settleUntil = 0; d.skip._appliedKey = ''; d.skip._endGuardAt = 0;
+      this.dlgSkipConfigs.visible = false; this.dlgSkipSave.visible = false;
       // 读取持久化的播放器状态（排序 / 播放模式 / 自定义顺序 / 上次播放记录）
       const st = (this.dl.settings[cloud] || {}).player || null;
       d.sort = (st && st.sort) || 'name';
@@ -1608,6 +1652,7 @@ const AppRoot = {
       d.current = null; d.list = [];
       this.playerBindKeys(true);
       this.playerBindCinema(true);
+      await this.skipLoadConfigs();   // v1.38.0：先加载全局配置，供首个视频 loadedmetadata 时套用
       await this.playerLoadSource();
     },
     /* 切换来源 / 目录前先停掉当前视频，避免旧流继续占用连接 */
@@ -1820,9 +1865,23 @@ const AppRoot = {
           const t = ev.target;
           const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
           if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
-          // 标签对话框打开时只接管 Esc（关闭对话框），其余按键留给对话框
-          if (this.dlgTag.visible) {
-            if (ev.key === 'Escape') { ev.preventDefault(); this.dlgTag.visible = false; }
+          // 标签 / 跳过区域配置对话框打开时只接管 Esc（关闭对话框），其余按键留给对话框
+          const inModal = this.dlgTag.visible || this.dlgSkipConfigs.visible || this.dlgSkipSave.visible;
+          if (inModal) {
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
+              this.dlgTag.visible = false;
+              this.dlgSkipConfigs.visible = false;
+              this.dlgSkipSave.visible = false;
+            }
+            return;
+          }
+          // v1.38.0：选中跳过区域后按 Delete / Backspace 删除（输入框聚焦时上面已 return）
+          if (ev.key === 'Delete' || ev.key === 'Backspace') {
+            if (this.dlgPlayer.skip.selectedId) {
+              ev.preventDefault();
+              this.skipDeleteSelected();
+            }
             return;
           }
           if (ev.key === 'Escape') {
@@ -2044,6 +2103,11 @@ const AppRoot = {
       d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
       d.curTime = 0; d.duration = 0; d._autoTranscodeTried = false;
       clearTimeout(d._timer);
+      this.skipCleanupDrag();   // v1.38.0：切换视频时终止尚未结束的轨道拖拽
+      // v1.38.0：防抖 / 冷却都是「单个视频内」的状态，切到下一集必须清零，
+      // 否则上一个视频的贴尾结束防抖会拖住下一个视频的开头 / 贴尾跳过约 1.5 秒。
+      d.skip._endGuardAt = 0;
+      d.skip._settleUntil = 0;
       // 云盘来源走后端直链代理 / ffmpeg 转码流，无需本地编码探测
       if (d.source !== 'local') { d.ready = true; this.playerAttach(); return; }
       await this.playerStatusPoll();
@@ -2109,6 +2173,7 @@ const AppRoot = {
       const d = this.dlgPlayer;
       d.curTime = video.currentTime || 0;
       if (video.duration && isFinite(video.duration)) d.duration = video.duration;
+      this.skipAutoCheck(d.curTime);   // v1.38.0：落入跳过区域则自动跳到末点；贴尾区域按本集结束处理
       // 每 15 秒节流保存一次进度：刷新 / 崩溃也不会丢失（关闭时还会再保存一次）
       const now = Date.now();
       if (now - (d._lastSaveAt || 0) >= 15000) {
@@ -2128,6 +2193,7 @@ const AppRoot = {
         }
       }
       d._pendingTime = 0;
+      this.skipOnMetaReady();   // v1.38.0：套用使用中配置 + 开头跳过区域直接从末点起播
     },
     playerOnError() {
       const d = this.dlgPlayer;
@@ -2239,11 +2305,465 @@ const AppRoot = {
       this.playerStopVideo();
       this.playerBindKeys(false);
       this.playerBindCinema(false);   // 清理全屏监听与空闲计时器，恢复 UI 状态
+      this.skipCleanupDrag();         // v1.38.0：清理轨道拖拽的 window 监听
       d.visible = false;
       d._restore = null; d._pendingTime = 0;
       this.dlgTag.visible = false;
       this.dlgTag.deleteTarget = null;
+      this.dlgSkipConfigs.visible = false;
+      this.dlgSkipSave.visible = false;
       if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) { /* ignore */ } }
+    },
+
+    /* ==================== v1.38.0 视频轨道 / 跳过区域 ==================== */
+
+    /* ---------- 纯展示辅助 ---------- */
+    skipDur() { return this.dlgPlayer.duration || 0; },
+    skipPct(t) {
+      const dur = this.skipDur();
+      if (!dur) return '0%';
+      return (clampNum(Number(t) || 0, 0, dur) / dur * 100).toFixed(3) + '%';
+    },
+    skipWidthPct(r) {
+      const dur = this.skipDur();
+      if (!dur) return '0%';
+      const end = r.to_end ? dur : (Number(r.end) || 0);
+      return Math.max(0, (end - (Number(r.start) || 0)) / dur * 100).toFixed(3) + '%';
+    },
+    skipFmt(sec) {
+      const v = Math.max(0, Number(sec) || 0);
+      const h = Math.floor(v / 3600), m = Math.floor((v % 3600) / 60), s = v % 60;
+      const ss = s.toFixed(1).padStart(4, '0');
+      const mm = String(m).padStart(2, '0');
+      return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+    },
+    skipSelected() {
+      const s = this.dlgPlayer.skip;
+      return (s.regions || []).find((r) => r.id === s.selectedId) || null;
+    },
+    skipSelectedIndex() {
+      return (this.dlgPlayer.skip.regions || []).findIndex((r) => r.id === this.dlgPlayer.skip.selectedId);
+    },
+
+    /* ---------- 轨道交互：快照式 pointer 拖拽，避免累积误差 / 鼠标移出丢失 ---------- */
+    skipTrackDown(ev) {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      const d = this.dlgPlayer, lane = this.$refs.skipTrack;
+      if (!lane || !d.duration) return;
+      const rect = lane.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const t = clampNum((ev.clientX - rect.left) / rect.width * d.duration, 0, d.duration);
+      d.skip.selectedId = '';
+      this.skipSeek(t);
+    },
+    skipSeek(t) {
+      const video = this.$refs.playerVideo;
+      if (!video) return;
+      try { video.currentTime = t; } catch (e) { /* 流不支持 seek */ }
+      this.dlgPlayer.curTime = t;
+      // 手动定位后短暂冷却，避免 seek 触发的 timeupdate 立刻把播放头弹走
+      this.dlgPlayer.skip._settleUntil = Date.now() + 350;
+    },
+    skipRegionDown(ev, r, mode) {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const d = this.dlgPlayer, s = d.skip;
+      s.selectedId = r.id;
+      // 首次选中自动展开属性面板一次；用户手动关闭后不再自动弹出，完全尊重显示 / 隐藏
+      if (!s.propsAutoShown) { s.propsAutoShown = true; s.propsVisible = true; }
+      const lane = this.$refs.skipTrack;
+      if (!lane || !d.duration) return;
+      const rect = lane.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      this.skipCleanupDrag();
+      // 快照：记录按下瞬间的坐标、原始起止与轨道宽度，move 时用 delta 换算，
+      // 而不是在上一次结果上累加，彻底避免浮点漂移与「越拖越偏」的 bug。
+      s._drag = {
+        mode,                          // 'start' | 'end' | 'move'
+        id: r.id,
+        startX: ev.clientX,
+        rectW: rect.width,
+        dur: d.duration,
+        origStart: Number(r.start) || 0,
+        origEnd: r.to_end ? d.duration : (Number(r.end) || 0),
+        pointerId: ev.pointerId,
+      };
+      this._skipMoveHandler = (e) => this.skipDragMove(e);
+      this._skipUpHandler = (e) => this.skipDragEnd(e);
+      window.addEventListener('pointermove', this._skipMoveHandler);
+      window.addEventListener('pointerup', this._skipUpHandler);
+      window.addEventListener('pointercancel', this._skipUpHandler);
+    },
+    skipDragMove(ev) {
+      const s = this.dlgPlayer.skip, g = s._drag;
+      if (!g) return;
+      if (g.pointerId != null && ev.pointerId != null && ev.pointerId !== g.pointerId) return;
+      const r = s.regions.find((x) => x.id === g.id);
+      if (!r) return;
+      const delta = (ev.clientX - g.startX) / g.rectW * g.dur;
+      if (g.mode === 'start') {
+        // 拖左边缘：只改起点，末点不动；起点不得越过「末点 - 最短时长」
+        r.start = round2(clampNum(g.origStart + delta, 0, g.origEnd - SKIP_MIN_LEN));
+      } else if (g.mode === 'end') {
+        // 拖右边缘：只改末点，起点不动；不得小于「起点 + 最短时长」、不得超出时长
+        r.end = round2(clampNum(g.origEnd + delta, g.origStart + SKIP_MIN_LEN, g.dur));
+      } else {
+        // 拖区域中间：整体平移，宽度严格保持快照值不变
+        const w = g.origEnd - g.origStart;
+        const ns = clampNum(g.origStart + delta, 0, Math.max(0, g.dur - w));
+        r.start = round2(ns);
+        r.end = round2(ns + w);
+      }
+      this.skipRecalcTail(r);
+      s.dirty = true;
+    },
+    skipDragEnd(ev) {
+      const s = this.dlgPlayer.skip;
+      if (!s._drag) return;
+      this.skipCleanupDrag();
+      this.skipNormalizeRegions();
+    },
+    skipCleanupDrag() {
+      this.dlgPlayer.skip._drag = null;
+      if (this._skipMoveHandler) {
+        window.removeEventListener('pointermove', this._skipMoveHandler);
+        this._skipMoveHandler = null;
+      }
+      if (this._skipUpHandler) {
+        window.removeEventListener('pointerup', this._skipUpHandler);
+        window.removeEventListener('pointercancel', this._skipUpHandler);
+        this._skipUpHandler = null;
+      }
+    },
+
+    /* ---------- 区域增删改 ---------- */
+    skipRecalcTail(r) {
+      const dur = this.skipDur();
+      r.to_end = dur > 0 && (Number(r.end) || 0) >= dur - SKIP_TAIL_EPS;
+      r.tail_offset = r.to_end ? round2(Math.max(SKIP_MIN_LEN, dur - (Number(r.start) || 0))) : 0;
+    },
+    skipNormalizeRegions() {
+      const s = this.dlgPlayer.skip, dur = this.skipDur();
+      for (const r of s.regions) {
+        r.start = round2(clampNum(Number(r.start) || 0, 0, Math.max(0, dur - SKIP_MIN_LEN)));
+        const minEnd = r.start + SKIP_MIN_LEN;
+        r.end = round2(clampNum(Number(r.end) || minEnd, minEnd, dur || Math.max(minEnd, Number(r.end) || minEnd)));
+        this.skipRecalcTail(r);
+        if (r.to_end && dur > 0) r.end = round2(dur);   // 贴尾锚定：末点精确吸附到视频末尾
+      }
+      s.regions.sort((a, b) => a.start - b.start);
+    },
+    skipAddRegion() {
+      const d = this.dlgPlayer, s = d.skip;
+      if (s.regions.length >= 10) { ElMessage.warning('最多只能添加 10 个跳过区域'); return; }
+      const dur = this.skipDur();
+      if (!dur) { ElMessage.warning('视频时长尚未就绪，请稍候再试'); return; }
+      // 默认 10 秒；从轨道开头起寻找第一个不与已有区域重叠的位置，
+      // 这样连续添加多个区域时不会全部叠在开头看不出来（仍从开头开始排布）。
+      const want = Math.min(10, Math.max(SKIP_MIN_LEN, dur - 0.1));
+      let start = 0;
+      const sorted = s.regions.slice().sort((a, b) => a.start - b.start);
+      for (const r of sorted) {
+        if (start + want <= (Number(r.start) || 0) - 0.05) break;
+        start = Math.max(start, (Number(r.end) || 0) + 0.1);
+      }
+      if (start + want > dur) start = Math.max(0, dur - want);
+      const r = {
+        id: skipNewId(), start: round2(start), end: round2(Math.min(dur, start + want)),
+        to_end: false, tail_offset: 0,
+      };
+      s.regions.push(r);
+      this.skipNormalizeRegions();
+      s.selectedId = r.id;
+      // 新增区域同样只在首次自动展开一次，用户手动隐藏后不再强制弹出
+      if (!s.propsAutoShown) { s.propsAutoShown = true; s.propsVisible = true; }
+      s.dirty = true;
+      ElMessage.success('已新增一个 ' + want.toFixed(0) + ' 秒的跳过区域（可拖拽边缘调整）');
+    },
+    skipDeleteSelected() {
+      const s = this.dlgPlayer.skip;
+      if (!s.selectedId) return;
+      const i = s.regions.findIndex((r) => r.id === s.selectedId);
+      if (i < 0) return;
+      s.regions.splice(i, 1);
+      s.selectedId = '';
+      s.dirty = true;
+      ElMessage.success('已删除该跳过区域');
+    },
+    skipLocate(which) {
+      const d = this.dlgPlayer, s = d.skip;
+      const r = this.skipSelected();
+      if (!r) return;
+      const dur = this.skipDur();
+      if (!dur) { ElMessage.warning('视频时长尚未就绪'); return; }
+      // 核心语义：宽度保持不变的整体平移。
+      // 「起点定位到播放」→ 起点对齐红线、末点跟着平移；
+      // 「末点定位到播放」→ 末点对齐红线、起点跟着平移。
+      // 红线无论在区域左侧还是右边缘，都只做平移，绝不出现宽度反转 / 起止倒置。
+      const w = Math.max(SKIP_MIN_LEN, round2((Number(r.end) || 0) - (Number(r.start) || 0)));
+      const t = clampNum(d.curTime || 0, 0, dur);
+      const wasTail = !!r.to_end;
+      let start, end;
+      if (which === 'start') { start = t; end = t + w; }
+      else { end = t; start = t - w; }
+      // 触边时整体反向平移（宽度不变），保证区域始终完整落在 [0, duration] 内
+      if (start < 0) { start = 0; end = w; }
+      if (end > dur) { end = dur; start = Math.max(0, dur - w); }
+      r.start = round2(start);
+      r.end = round2(end);
+      this.skipNormalizeRegions();
+      s.dirty = true;
+      // 贴尾区域末点锚定在视频末尾，向右平移必然越界；此时保持贴尾并明确告知，
+      // 避免用户点了按钮却「看起来没反应」，同时绝不破坏宽度 / 起止顺序。
+      if (wasTail && which === 'start' && round2(r.start) !== round2(t) && r.to_end) {
+        ElMessage.info('该区域末点已锚定到视频末尾，向右平移会越界；已保持贴尾。可先向左拖动右边缘解除锚定');
+        return;
+      }
+      ElMessage.success(which === 'start'
+        ? '起点已定位到当前播放位置（宽度保持不变整体平移）'
+        : '末点已定位到当前播放位置（宽度保持不变整体平移）');
+    },
+
+    /* ---------- 全局配置：加载 / 选用 / 保存 / 更新 / 删除 ---------- */
+    async skipLoadConfigs() {
+      try {
+        const j = await api('GET', '/api/app/skip-configs');
+        const s = this.dlgPlayer.skip;
+        s.configs = j.configs || [];
+        s.activeId = j.active_id || '';
+        s.loaded = true;
+      } catch (e) { /* 静默：配置读取失败不影响播放器本身 */ }
+    },
+    skipRegionsFromConfig(cfg, dur) {
+      const out = [];
+      for (const r of (cfg.regions || [])) {
+        let start = clampNum(Number(r.start) || 0, 0, Math.max(0, dur - SKIP_MIN_LEN));
+        let end;
+        if (r.to_end) {
+          // 贴尾锚定：末点吸附到新视频末尾，起点按「距末尾秒数」回推，
+          // 这样片尾跳过区在片长不同的视频上仍保持相同尾部跨度。
+          end = dur;
+          const tail = Math.max(SKIP_MIN_LEN, Number(r.tail_offset) || (dur - start));
+          start = Math.max(0, dur - tail);
+        } else {
+          end = clampNum(Number(r.end) || (start + 10), start + SKIP_MIN_LEN, dur || (start + 10));
+        }
+        if (end - start < SKIP_MIN_LEN) continue;
+        out.push({
+          id: r.id || skipNewId(), start: round2(start), end: round2(end),
+          to_end: !!r.to_end, tail_offset: r.to_end ? round2(dur - start) : 0,
+        });
+        if (out.length >= 10) break;
+      }
+      return out;
+    },
+    skipApplyActiveConfig() {
+      const d = this.dlgPlayer, s = d.skip;
+      const cfg = (s.configs || []).find((c) => c.id === s.activeId);
+      if (!cfg) { s.currentConfigId = ''; s.currentConfigName = ''; s.regions = []; return; }
+      s.currentConfigId = cfg.id;
+      s.currentConfigName = cfg.name;
+      s.regions = this.skipRegionsFromConfig(cfg, this.skipDur());
+      s.selectedId = '';
+      s.dirty = false;
+    },
+    skipSerializeRegions() {
+      const d = this.dlgPlayer, dur = this.skipDur();
+      return (d.skip.regions || []).map((r) => ({
+        id: r.id,
+        start: round2(r.start),
+        end: round2(r.to_end && dur ? dur : r.end),
+        to_end: !!r.to_end,
+        tail_offset: r.to_end ? round2(Math.max(SKIP_MIN_LEN, dur - r.start)) : 0,
+      }));
+    },
+    async skipOpenConfigs() {
+      await this.skipLoadConfigs();
+      const c = this.dlgSkipConfigs, s = this.dlgPlayer.skip;
+      c.visible = true; c.busy = false; c.deleteTarget = null;
+      c.list = (s.configs || []).slice();
+      c.activeId = s.activeId || '';
+      c.selectedId = s.activeId || (c.list[0] ? c.list[0].id : '');
+    },
+    async skipApplyConfig() {
+      const c = this.dlgSkipConfigs, d = this.dlgPlayer, s = d.skip;
+      const cfg = c.list.find((x) => x.id === c.selectedId);
+      if (!cfg) return;
+      c.busy = true;
+      try {
+        const j = await api('POST', '/api/app/skip-configs/active', { id: cfg.id });
+        s.activeId = j.active_id;
+        c.activeId = j.active_id;
+        s.currentConfigId = cfg.id;
+        s.currentConfigName = cfg.name;
+        s.regions = this.skipRegionsFromConfig(cfg, this.skipDur());
+        s.selectedId = '';
+        s.dirty = false;
+        s._settleUntil = Date.now() + SKIP_SETTLE_MS;
+        c.visible = false;
+        ElMessage.success('已选用配置「' + cfg.name + '」，之后播放其他视频也会自动套用');
+      } catch (e) {
+        ElMessage.error(e.message || '选用配置失败');
+      } finally { c.busy = false; }
+    },
+    async skipCancelActive() {
+      const c = this.dlgSkipConfigs, s = this.dlgPlayer.skip;
+      c.busy = true;
+      try {
+        const j = await api('POST', '/api/app/skip-configs/active', { id: '' });
+        s.activeId = j.active_id;
+        c.activeId = j.active_id;
+        ElMessage.success('已取消使用中配置（当前轨道上的区域仍保留）');
+      } catch (e) {
+        ElMessage.error(e.message || '取消使用中失败');
+      } finally { c.busy = false; }
+    },
+    skipAskDelete(c) {
+      this.dlgSkipConfigs.deleteTarget = c;
+      this.dlgSkipConfigs.selectedId = c.id;
+    },
+    async skipDeleteConfig() {
+      const c = this.dlgSkipConfigs, s = this.dlgPlayer.skip;
+      const t = c.deleteTarget;
+      if (!t) return;
+      c.busy = true;
+      try {
+        await api('DELETE', '/api/app/skip-configs/' + encodeURIComponent(t.id));
+        await this.skipLoadConfigs();
+        c.list = (s.configs || []).slice();
+        c.activeId = s.activeId || '';
+        if (c.selectedId === t.id) c.selectedId = '';
+        if (s.currentConfigId === t.id) { s.currentConfigId = ''; s.currentConfigName = ''; }
+        c.deleteTarget = null;
+        ElMessage.success('已删除配置「' + t.name + '」');
+      } catch (e) {
+        ElMessage.error(e.message || '删除配置失败');
+      } finally { c.busy = false; }
+    },
+    async skipOpenSave() {
+      const s = this.dlgPlayer.skip, d = this.dlgSkipSave;
+      await this.skipLoadConfigs();
+      if (!s.regions.length) { ElMessage.warning('轨道上还没有跳过区域，请先添加'); return; }
+      d.visible = true; d.busy = false; d.error = ''; d.name = '';
+      // 已选用某配置 → 按钮是「更新配置」，弹窗让用户二选一
+      d.mode = s.currentConfigId ? 'choice' : 'save';
+    },
+    skipChooseSaveAs() {
+      const d = this.dlgSkipSave;
+      d.mode = 'save-as'; d.name = ''; d.error = '';
+    },
+    skipNameExists(name) {
+      const folded = String(name || '').trim().toLowerCase();
+      return (this.dlgPlayer.skip.configs || []).some(
+        (c) => String(c.name || '').trim().toLowerCase() === folded);
+    },
+    async skipDoSave() {
+      const d = this.dlgSkipSave, s = this.dlgPlayer.skip;
+      const name = String(d.name || '').trim();
+      if (!name) { d.error = '请输入配置名称'; return; }
+      if (this.skipNameExists(name)) { d.error = '配置名称已存在，请换一个不重复的名称'; return; }
+      d.busy = true; d.error = '';
+      try {
+        const j = await api('POST', '/api/app/skip-configs', {
+          name, regions: this.skipSerializeRegions(), activate: true,
+        });
+        await this.skipLoadConfigs();
+        s.activeId = j.active_id || j.config.id;
+        s.currentConfigId = j.config.id;
+        s.currentConfigName = j.config.name;
+        s.dirty = false;
+        d.visible = false;
+        ElMessage.success('已保存配置「' + j.config.name + '」并设为使用中');
+      } catch (e) {
+        d.error = e.message || '保存失败，请重试';
+      } finally { d.busy = false; }
+    },
+    async skipDoUpdate() {
+      const d = this.dlgSkipSave, s = this.dlgPlayer.skip;
+      if (!s.currentConfigId) return;
+      d.busy = true;
+      try {
+        const j = await api('PUT', '/api/app/skip-configs/' + encodeURIComponent(s.currentConfigId), {
+          regions: this.skipSerializeRegions(),
+        });
+        await this.skipLoadConfigs();
+        s.currentConfigName = j.config.name;
+        s.dirty = false;
+        d.visible = false;
+        ElMessage.success('已更新配置「' + j.config.name + '」');
+      } catch (e) {
+        ElMessage.error(e.message || '更新配置失败');
+      } finally { d.busy = false; }
+    },
+
+    /* ---------- 播放时自动跳过 ---------- */
+    skipMerged() {
+      const d = this.dlgPlayer, dur = this.skipDur();
+      const arr = (d.skip.regions || []).map((r) => ({
+        start: clampNum(Number(r.start) || 0, 0, dur),
+        end: clampNum(r.to_end ? dur : (Number(r.end) || 0), 0, dur),
+        toEnd: !!r.to_end,
+      })).filter((x) => x.end > x.start).sort((a, b) => a.start - b.start);
+      // 合并重叠 / 相邻区间：否则跳到 A 的末点若仍落在 B 里，会连锁反复跳转
+      const out = [];
+      for (const x of arr) {
+        const last = out[out.length - 1];
+        if (last && x.start <= last.end + 0.05) {
+          last.end = Math.max(last.end, x.end);
+          last.toEnd = last.toEnd || x.toEnd;
+        } else {
+          out.push({ start: x.start, end: x.end, toEnd: x.toEnd });
+        }
+      }
+      return out;
+    },
+    skipAutoCheck(t) {
+      const d = this.dlgPlayer, s = d.skip;
+      if (!d.visible || !d.ready || !this.skipDur() || !s.regions.length) return;
+      if (s._drag) return;                       // 正在拖拽编辑区域时不自动跳
+      if (this.dlgSkipConfigs.visible || this.dlgSkipSave.visible || this.dlgTag.visible) return;
+      if (Date.now() < (s._settleUntil || 0)) return;   // seek 后的冷却期
+      const seg = this.skipMerged().find((x) => t >= x.start - 0.05 && t < x.end - 0.05);
+      if (!seg) return;
+      if (seg.toEnd) { this.skipHandleTailEnd(); return; }
+      s._settleUntil = Date.now() + SKIP_SETTLE_MS;
+      s._lastSkipAt = Date.now();
+      const video = this.$refs.playerVideo;
+      const target = Math.min(seg.end + 0.02, this.skipDur());
+      if (video) { try { video.currentTime = target; } catch (e) { /* 流不支持 seek */ } }
+      d.curTime = target;
+    },
+    skipHandleTailEnd() {
+      const d = this.dlgPlayer, s = d.skip;
+      const now = Date.now();
+      if (now - (s._endGuardAt || 0) < 1500) return;   // 防抖：避免 ended 与跳过重复触发
+      s._endGuardAt = now;
+      s._settleUntil = now + SKIP_SETTLE_MS;
+      const video = this.$refs.playerVideo;
+      if (video) { try { video.pause(); } catch (e) { /* ignore */ } }
+      // 贴尾跳过区 = 本集播放结束：列表播放 / 列表循环自动切下一个，单视频循环重播
+      this.playerOnEnded();
+    },
+    skipOnMetaReady() {
+      const d = this.dlgPlayer, s = d.skip;
+      const dur = this.skipDur();
+      if (!dur) return;
+      // 切换到新视频时重新套用「使用中」配置；同一视频重开（兼容转码）则保留手动编辑
+      const key = d.current ? this.playerKeyOf(d.current) : '';
+      if (s._appliedKey !== key) {
+        s._appliedKey = key;
+        this.skipApplyActiveConfig();
+      }
+      // 开头就有跳过区域：直接从该区域末点开始播放（含恢复进度落在区域内的情况）
+      const video = this.$refs.playerVideo;
+      const t = d.curTime || (video && video.currentTime) || 0;
+      const seg = this.skipMerged().find((x) => t >= x.start - 0.05 && t < x.end - 0.05);
+      if (!seg) return;
+      if (seg.toEnd) { this.skipHandleTailEnd(); return; }
+      const target = Math.min(seg.end + 0.02, dur);
+      if (video) { try { video.currentTime = target; } catch (e) { /* ignore */ } }
+      d.curTime = target;
+      s._settleUntil = Date.now() + SKIP_SETTLE_MS;
     },
 
     /* ---------- 播放列表标签（书签） ---------- */

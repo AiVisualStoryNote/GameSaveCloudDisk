@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.37.0">
+  <link rel="stylesheet" href="/style.css?v=1.38.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -1663,6 +1663,74 @@
               <div class="player-decode-text">正在解析视频信息…</div>
             </template>
           </div>
+          <!-- v1.38.0 视频轨道：替换原来的 range 进度条，叠加可拖拽「跳过区域」 -->
+          <div class="player-track-panel" v-if="dlgPlayer.ready" @click.stop>
+            <div class="ptrack-toolbar">
+              <button type="button" class="pt-btn primary" :disabled="dlgPlayer.skip.regions.length >= 10 || !dlgPlayer.duration"
+                      @click="skipAddRegion" title="在视频轨道开头新增一个 10 秒的跳过区域（最多 10 个）">＋ 添加跳过区域</button>
+              <button type="button" class="pt-btn" @click="skipOpenConfigs" title="选用已保存的跳过区域配置">选择已有配置</button>
+              <button type="button" class="pt-btn" @click="skipOpenSave"
+                      :title="dlgPlayer.skip.currentConfigId ? '更新当前配置，或另存为新配置' : '把当前轨道上的区域保存为一个新配置'">
+                {{ dlgPlayer.skip.currentConfigId ? '更新配置' : '保存配置' }}
+              </button>
+              <button type="button" class="pt-btn" @click="dlgPlayer.skip.propsVisible = !dlgPlayer.skip.propsVisible">
+                {{ dlgPlayer.skip.propsVisible ? '隐藏属性面板' : '显示属性面板' }}
+              </button>
+              <span class="pt-toolbar-sp"></span>
+              <span class="pt-cfg-chip" v-if="dlgPlayer.skip.currentConfigName" :title="'当前配置：' + dlgPlayer.skip.currentConfigName">
+                当前配置：{{ dlgPlayer.skip.currentConfigName }}</span>
+              <span class="pt-dirty-chip" v-if="dlgPlayer.skip.currentConfigId && dlgPlayer.skip.dirty"
+                    title="当前轨道的区域已改动，但尚未写回配置；点「更新配置」保存">● 有未保存的修改</span>
+              <span class="pt-count" :class="{ warn: dlgPlayer.skip.regions.length >= 10 }">
+                跳过区域 {{ dlgPlayer.skip.regions.length }}/10</span>
+            </div>
+            <div class="ptrack-body">
+              <div class="ptrack-main">
+                <div class="ptrack-lane" ref="skipTrack" @pointerdown="skipTrackDown"
+                     title="单击轨道可定位播放；拖拽彩色区域的左右边缘可调整起止，拖拽区域中间可整体移动">
+                  <div class="ptrack-ticks">
+                    <span v-for="i in 9" :key="i" class="ptrack-tick" :style="{ left: (i * 10) + '%' }"></span>
+                  </div>
+                  <div class="ptrack-played" :style="{ width: skipPct(dlgPlayer.curTime) }"></div>
+                  <div v-for="(r, i) in dlgPlayer.skip.regions" :key="r.id"
+                       class="ptrack-region" :class="{ active: dlgPlayer.skip.selectedId === r.id, tail: r.to_end }"
+                       :style="{ left: skipPct(r.start), width: skipWidthPct(r) }"
+                       @pointerdown.stop="skipRegionDown($event, r, 'move')">
+                    <span class="ptrack-handle left" title="拖拽调整起点" @pointerdown.stop="skipRegionDown($event, r, 'start')"></span>
+                    <span class="ptrack-region-label">{{ i + 1 }}</span>
+                    <span class="ptrack-handle right" title="拖拽调整末点" @pointerdown.stop="skipRegionDown($event, r, 'end')"></span>
+                  </div>
+                  <div class="ptrack-playhead" :style="{ left: skipPct(dlgPlayer.curTime) }"></div>
+                </div>
+                <div class="ptrack-scale">
+                  <span>00:00</span>
+                  <span class="ptrack-hint">红线＝当前播放位置　·　彩色矩形＝跳过区域（最多 10 个，选中后按 Delete 删除）</span>
+                  <span>{{ fmtDur(dlgPlayer.duration) }}</span>
+                </div>
+              </div>
+              <!-- 属性面板：整条轨道的右侧，可显示 / 隐藏，避免长期遮挡视频 -->
+              <div class="ptrack-props" v-show="dlgPlayer.skip.propsVisible">
+                <div class="ptp-head">
+                  <span>跳过区域属性</span>
+                  <button type="button" class="ptp-x" title="隐藏属性面板" @click="dlgPlayer.skip.propsVisible = false">✕</button>
+                </div>
+                <template v-if="skipSelected()">
+                  <div class="ptp-row"><span>区域</span><b>第 {{ skipSelectedIndex() + 1 }} 个</b></div>
+                  <div class="ptp-row"><span>起点</span><b class="mono">{{ skipFmt(skipSelected().start) }}</b></div>
+                  <div class="ptp-row"><span>末点</span><b class="mono">{{ skipSelected().to_end ? '视频末尾' : skipFmt(skipSelected().end) }}</b></div>
+                  <div class="ptp-row"><span>时长</span><b class="mono">{{ skipFmt(skipSelected().end - skipSelected().start) }}</b></div>
+                  <div class="ptp-label">定位到当前播放位置 {{ skipFmt(dlgPlayer.curTime) }}（宽度保持不变整体平移）</div>
+                  <div class="ptp-btns">
+                    <button type="button" class="pt-btn sm" @click="skipLocate('start')">起点定位到播放</button>
+                    <button type="button" class="pt-btn sm" @click="skipLocate('end')">末点定位到播放</button>
+                  </div>
+                  <div class="ptp-tip">提示：选中区域后按 <b>Delete</b> 键也可删除</div>
+                  <button type="button" class="pt-btn sm danger ptp-del" @click="skipDeleteSelected">删除该区域</button>
+                </template>
+                <div v-else class="ptp-empty">点击轨道上的彩色跳过区域，查看并编辑它的起点 / 末点</div>
+              </div>
+            </div>
+          </div>
           <div class="player-controls" v-if="dlgPlayer.ready" @click.stop>
             <el-button link class="pl-btn" title="上一个" @click="playerPrev"><el-icon><ArrowLeftBold /></el-icon></el-button>
             <el-button link class="pl-btn pl-play" title="播放 / 暂停（空格）" @click="playerToggle">
@@ -1670,8 +1738,7 @@
             </el-button>
             <el-button link class="pl-btn" title="下一个" @click="playerNextManual"><el-icon><ArrowRightBold /></el-icon></el-button>
             <span class="pl-time">{{ fmtDur(dlgPlayer.curTime) }} / {{ fmtDur(dlgPlayer.duration) }}</span>
-            <input type="range" class="pl-seek" min="0" :max="dlgPlayer.duration || 0" step="0.1"
-                   :value="dlgPlayer.curTime" @input="playerSeek($event)" />
+            <span class="pl-spacer"></span>
             <el-icon class="pl-vol-icon"><Microphone /></el-icon>
             <input type="range" class="pl-vol" min="0" max="1" step="0.05" :value="dlgPlayer.volume" @input="playerVol($event)" />
             <select class="pl-rate" :value="dlgPlayer.rate" title="播放倍率" @change="playerSetRate($event)">
@@ -1871,6 +1938,86 @@
           </div>
         </div>
       </div>
+
+      <!-- v1.38.0 跳过区域：选择已有配置 -->
+      <div class="sk-mask" v-if="dlgSkipConfigs.visible" @click.self="dlgSkipConfigs.visible = false">
+        <div class="sk-modal">
+          <div class="sk-head">
+            <span class="sk-title">选择已有跳过区域配置</span>
+            <button type="button" class="sk-x" @click="dlgSkipConfigs.visible = false">✕</button>
+          </div>
+          <div class="sk-sub">配置全局共享：所有项目、本地与三家网盘播放器共用同一份。选用后播放其他视频会自动套用该配置的跳过区域。</div>
+          <div class="sk-list">
+            <div v-for="c in dlgSkipConfigs.list" :key="c.id" class="sk-item"
+                 :class="{ active: dlgSkipConfigs.selectedId === c.id, using: c.id === dlgSkipConfigs.activeId }"
+                 @click="dlgSkipConfigs.selectedId = c.id">
+              <span class="sk-dot"></span>
+              <span class="sk-item-name">{{ c.name }}</span>
+              <span class="sk-item-meta">{{ (c.regions || []).length }} 个区域</span>
+              <span v-if="c.id === dlgSkipConfigs.activeId" class="sk-using">使用中</span>
+              <button type="button" class="sk-del" title="删除该配置" @click.stop="skipAskDelete(c)">
+                <el-icon><Delete /></el-icon>
+              </button>
+            </div>
+            <div v-if="!dlgSkipConfigs.list.length" class="sk-empty">暂无保存的配置，可先在轨道上添加区域后点「保存配置」</div>
+          </div>
+          <div v-if="dlgSkipConfigs.deleteTarget" class="sk-confirm">
+            <span>确认删除配置「{{ dlgSkipConfigs.deleteTarget.name }}」？删除后正在使用它的播放器将不再自动跳过。</span>
+            <button type="button" class="pt-btn sm" @click="dlgSkipConfigs.deleteTarget = null">取消</button>
+            <button type="button" class="pt-btn sm danger" :disabled="dlgSkipConfigs.busy" @click="skipDeleteConfig">确认删除</button>
+          </div>
+          <div class="sk-foot">
+            <button type="button" class="pt-btn sm" :disabled="!dlgSkipConfigs.activeId || dlgSkipConfigs.busy"
+                    @click="skipCancelActive">取消使用中</button>
+            <div class="flex-sp"></div>
+            <button type="button" class="pt-btn sm" @click="dlgSkipConfigs.visible = false">取消</button>
+            <button type="button" class="pt-btn sm primary" :disabled="!dlgSkipConfigs.selectedId || dlgSkipConfigs.busy"
+                    @click="skipApplyConfig">选用此配置</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- v1.38.0 跳过区域：保存配置 / 更新配置（二选一） -->
+      <div class="sk-mask" v-if="dlgSkipSave.visible" @click.self="dlgSkipSave.visible = false">
+        <div class="sk-modal">
+          <div class="sk-head">
+            <span class="sk-title">{{ dlgSkipSave.mode === 'choice' ? '更新配置' : (dlgSkipSave.mode === 'save-as' ? '保存为新配置' : '保存跳过区域配置') }}</span>
+            <button type="button" class="sk-x" @click="dlgSkipSave.visible = false">✕</button>
+          </div>
+          <template v-if="dlgSkipSave.mode === 'choice'">
+            <div class="sk-sub">当前配置「{{ dlgPlayer.skip.currentConfigName }}」的区域已被修改，请选择保存方式。</div>
+            <div class="sk-choices">
+              <button type="button" class="sk-choice" @click="skipChooseSaveAs">
+                <b>保存为新配置</b>
+                <span>保留原配置不变，另存一份新名称（名称不可与已有配置重复）</span>
+              </button>
+              <button type="button" class="sk-choice" :disabled="dlgSkipSave.busy" @click="skipDoUpdate">
+                <b>更新原有配置</b>
+                <span>把当前轨道上的 {{ dlgPlayer.skip.regions.length }} 个区域写回「{{ dlgPlayer.skip.currentConfigName }}」</span>
+              </button>
+            </div>
+          </template>
+          <template v-else>
+            <div class="sk-sub">把当前视频轨道上的 {{ dlgPlayer.skip.regions.length }} 个跳过区域保存为全局配置，保存后自动设为「使用中」。</div>
+            <div class="sk-form">
+              <label>配置名称</label>
+              <input v-model="dlgSkipSave.name" class="sk-input" maxlength="24"
+                     placeholder="输入唯一的配置名称，例如：跳过片头片尾"
+                     @keyup.enter="skipDoSave" @input="dlgSkipSave.error = ''" />
+              <div v-if="dlgSkipSave.error" class="sk-error">{{ dlgSkipSave.error }}</div>
+              <div class="sk-tip">名称不能与已有配置重复（不区分大小写），最多 24 个字符。</div>
+            </div>
+          </template>
+          <div class="sk-foot">
+            <div class="flex-sp"></div>
+            <button type="button" class="pt-btn sm" @click="dlgSkipSave.visible = false">取消</button>
+            <button v-if="dlgSkipSave.mode !== 'choice'" type="button" class="pt-btn sm primary"
+                    :disabled="dlgSkipSave.busy" @click="skipDoSave">
+              {{ dlgSkipSave.busy ? '保存中…' : '确定保存' }}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   </el-container>
   </script>
@@ -1879,6 +2026,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.37.0"></script>
+  <script src="/app.js?v=1.38.0"></script>
 </body>
 </html>

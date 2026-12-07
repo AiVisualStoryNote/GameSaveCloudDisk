@@ -714,6 +714,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .pl-play { font-size: 24px; color: var(--primary) !important; }
 .pl-time { font-size: 12px; color: #cfd8e3; font-family: Consolas, monospace; white-space: nowrap; }
 .pl-seek { flex: 1; height: 4px; accent-color: var(--primary); cursor: pointer; }
+.pl-spacer { flex: 1; }
 .pl-vol { width: 90px; height: 4px; accent-color: var(--primary); cursor: pointer; }
 .player-side { width: 320px; flex-shrink: 0; background: var(--panel); border: 1px solid var(--border-soft); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
 .player-side-head { padding: 10px 12px 6px; }
@@ -1227,3 +1228,179 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
   background: linear-gradient(90deg, var(--primary-deep), var(--primary));
   transition: width .35s ease;
 }
+
+/* ==========================================================================
+   v1.38.0 视频轨道（替换 range 进度条）+ 跳过区域 + 属性面板 + 配置对话框
+   轨道绝对定位在控制条上方，不挤压视频画面；属性面板在轨道右侧、默认隐藏。
+   ========================================================================== */
+.player-track-panel {
+  position: absolute; left: 14px; right: 14px; bottom: 52px; z-index: 5;
+  background: rgba(10, 15, 22, .86); border: 1px solid rgba(74, 158, 255, .26);
+  border-radius: 10px; padding: 8px 10px 7px; backdrop-filter: blur(6px);
+  box-shadow: 0 6px 26px rgba(0, 0, 0, .45);
+}
+.ptrack-toolbar { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; flex-wrap: wrap; }
+.pt-toolbar-sp { flex: 1; }
+.pt-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  height: 26px; padding: 0 11px; border-radius: 6px; cursor: pointer;
+  font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  color: var(--text-dim); background: var(--card); border: 1px solid var(--border);
+  transition: color .16s, border-color .16s, background .16s;
+}
+.pt-btn:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); background: rgba(74, 158, 255, .1); }
+.pt-btn:disabled { opacity: .45; cursor: not-allowed; }
+.pt-btn.primary { color: #fff; background: var(--primary); border-color: var(--primary); }
+.pt-btn.primary:hover:not(:disabled) { background: var(--primary-deep); color: #fff; }
+.pt-btn.sm { height: 25px; padding: 0 9px; font-size: 11px; }
+.pt-btn.danger { color: #ff96a6; border-color: rgba(229, 88, 109, .5); background: rgba(229, 88, 109, .1); }
+.pt-btn.danger:hover:not(:disabled) { color: #fff; background: var(--danger); border-color: var(--danger); }
+.pt-count { font-size: 11px; color: var(--text-faint); font-family: Consolas, monospace; }
+.pt-count.warn { color: var(--warn); }
+.pt-cfg-chip {
+  max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; color: #c9b8ff; background: rgba(139, 124, 255, .12);
+  border: 1px solid rgba(139, 124, 255, .34); border-radius: 5px; padding: 2px 7px;
+}
+.pt-dirty-chip {
+  font-size: 11px; color: #ffcf8b; background: rgba(255, 159, 102, .12);
+  border: 1px solid rgba(255, 159, 102, .42); border-radius: 5px; padding: 2px 7px; white-space: nowrap;
+}
+
+.ptrack-body { display: flex; align-items: stretch; gap: 10px; }
+.ptrack-main { flex: 1; min-width: 0; }
+/* 轨道本体：32px 高，带内阴影与刻度；pointer 事件用于点击 seek 与区域拖拽 */
+.ptrack-lane {
+  position: relative; height: 32px; border-radius: 6px; cursor: crosshair;
+  background: linear-gradient(180deg, #101a26, #0b121b);
+  border: 1px solid var(--border); overflow: hidden; touch-action: none;
+  user-select: none; -webkit-user-select: none;
+}
+.ptrack-ticks { position: absolute; inset: 0; pointer-events: none; }
+.ptrack-tick { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255, 255, 255, .06); }
+.ptrack-played {
+  position: absolute; left: 0; top: 0; bottom: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(74, 158, 255, .34), rgba(74, 158, 255, .16));
+  border-right: 1px solid rgba(74, 158, 255, .55);
+}
+/* 跳过区域矩形：明显的半透明橙红底 + 亮色描边 + 左右加粗把手 */
+.ptrack-region {
+  position: absolute; top: 2px; bottom: 2px; min-width: 14px; border-radius: 4px;
+  background: rgba(255, 138, 76, .30);
+  border: 1.5px solid rgba(255, 159, 102, .92);
+  box-shadow: inset 0 0 0 1px rgba(255, 214, 170, .18), 0 0 8px rgba(255, 138, 76, .22);
+  cursor: grab; z-index: 2;
+}
+.ptrack-region:hover { background: rgba(255, 138, 76, .40); }
+.ptrack-region.active {
+  background: rgba(255, 176, 92, .48); border-color: #ffd9a8;
+  box-shadow: inset 0 0 0 1px rgba(255, 240, 210, .5), 0 0 0 2px rgba(255, 176, 92, .45), 0 0 14px rgba(255, 176, 92, .5);
+  z-index: 3;
+}
+.ptrack-region.tail { border-style: dashed; }
+.ptrack-region:active { cursor: grabbing; }
+.ptrack-handle {
+  position: absolute; top: -2px; bottom: -2px; width: 9px; z-index: 4;
+  background: linear-gradient(180deg, #ffd9a8, #ff9d5c);
+  border: 1px solid #fff0dc; border-radius: 3px; cursor: ew-resize;
+  box-shadow: 0 0 6px rgba(255, 159, 102, .65);
+}
+.ptrack-handle::after {
+  content: ''; position: absolute; left: 50%; top: 25%; bottom: 25%;
+  width: 2px; transform: translateX(-50%); background: rgba(120, 60, 20, .55); border-radius: 2px;
+}
+.ptrack-handle.left { left: -5px; }
+.ptrack-handle.right { right: -5px; }
+.ptrack-handle:hover { background: #fff3df; }
+.ptrack-region-label {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  font-size: 10px; font-weight: 800; color: #fff5e8; text-shadow: 0 1px 3px rgba(0, 0, 0, .9);
+  pointer-events: none; white-space: nowrap;
+}
+/* 红线播放头：2px 亮红竖线 + 顶部菱形，始终在区域之上 */
+.ptrack-playhead {
+  position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px;
+  background: #ff4d4f; box-shadow: 0 0 6px rgba(255, 77, 79, .9); z-index: 6; pointer-events: none;
+}
+.ptrack-playhead::before {
+  /* 菱形标记放在轨道内部：轨道 overflow:hidden，放到 -3px 会被裁掉看不见 */
+  content: ''; position: absolute; left: 50%; top: 2px; transform: translateX(-50%) rotate(45deg);
+  width: 7px; height: 7px; background: #ff4d4f; border: 1px solid #ffd6d6; border-radius: 1px;
+}
+.ptrack-scale { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 10px; color: var(--text-faint); font-family: Consolas, monospace; }
+.ptrack-hint { flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 属性面板：轨道右侧，可显示 / 隐藏 */
+.ptrack-props {
+  width: 236px; flex-shrink: 0; border-radius: 8px; padding: 8px 10px;
+  background: rgba(16, 24, 34, .92); border: 1px solid var(--border-soft);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03);
+}
+.ptp-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+.ptp-x { background: transparent; border: none; color: var(--text-faint); cursor: pointer; font-size: 13px; }
+.ptp-x:hover { color: var(--danger); }
+.ptp-row { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-dim); padding: 2px 0; }
+.ptp-row b { color: var(--text); font-weight: 600; }
+.ptp-row b.mono, .mono { font-family: Consolas, monospace; color: #ffd9a8 !important; }
+.ptp-label { font-size: 10.5px; color: var(--text-faint); margin: 7px 0 5px; line-height: 1.5; }
+.ptp-btns { display: flex; gap: 6px; }
+.ptp-btns .pt-btn { flex: 1; padding: 0 4px; }
+.ptp-tip { font-size: 10px; color: var(--text-faint); margin-top: 7px; line-height: 1.5; }
+.ptp-tip b { color: var(--warn); }
+.ptp-del { width: 100%; margin-top: 6px; }
+.ptp-empty { font-size: 11px; color: var(--text-faint); line-height: 1.7; padding: 12px 2px; }
+
+/* 影院模式 UI 隐藏时，轨道面板与控制条同步淡出 */
+.player-overlay.is-cinema.ui-hidden .player-track-panel { opacity: 0; pointer-events: none; transition: opacity .28s ease; }
+.player-overlay.is-cinema .player-track-panel { bottom: 56px; }
+
+/* 配置对话框：自绘遮罩，层级高于播放器内一切元素 */
+.sk-mask { position: absolute; inset: 0; z-index: 40; background: rgba(4, 7, 11, .76); display: flex; align-items: center; justify-content: center; }
+.sk-modal {
+  width: 480px; max-width: 92vw; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: 0 20px 60px rgba(0, 0, 0, .6); padding: 16px 18px 14px;
+  display: flex; flex-direction: column;
+}
+.sk-head { display: flex; align-items: center; justify-content: space-between; }
+.sk-title { font-size: 15px; font-weight: 700; color: var(--text); }
+.sk-x { background: transparent; border: none; color: var(--text-faint); font-size: 15px; cursor: pointer; }
+.sk-x:hover { color: var(--danger); }
+.sk-sub { font-size: 11.5px; color: var(--text-dim); line-height: 1.7; margin: 8px 0 10px; }
+.sk-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--border-soft); border-radius: 8px; padding: 5px; }
+.sk-list::-webkit-scrollbar { width: 7px; }
+.sk-list::-webkit-scrollbar-thumb { background: #2c3a4d; border-radius: 8px; }
+.sk-item { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 7px; cursor: pointer; border: 1px solid transparent; }
+.sk-item:hover { background: rgba(74, 158, 255, .1); }
+.sk-item.active { background: rgba(74, 158, 255, .16); border-color: rgba(74, 158, 255, .5); }
+.sk-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); flex-shrink: 0; }
+.sk-item.active .sk-dot { background: var(--primary); }
+.sk-item-name { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-item.active .sk-item-name { color: var(--primary); font-weight: 600; }
+.sk-item-meta { font-size: 10.5px; color: var(--text-faint); font-family: Consolas, monospace; }
+.sk-using { font-size: 10px; color: #8ce0b4; background: rgba(63, 178, 127, .14); border: 1px solid rgba(63, 178, 127, .4); border-radius: 5px; padding: 1px 6px; }
+.sk-del { background: transparent; border: none; color: var(--text-faint); cursor: pointer; font-size: 13px; display: flex; }
+.sk-del:hover { color: var(--danger); }
+.sk-empty { text-align: center; color: var(--text-faint); font-size: 12px; padding: 22px 8px; line-height: 1.7; }
+.sk-confirm { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 9px 10px; border-radius: 8px; background: rgba(229, 88, 109, .08); border: 1px solid rgba(229, 88, 109, .4); }
+.sk-confirm span { flex: 1; font-size: 11.5px; color: #ffb3be; line-height: 1.6; }
+.sk-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+.sk-choices { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 6px; }
+.sk-choice {
+  display: flex; flex-direction: column; gap: 5px; text-align: left; cursor: pointer;
+  padding: 12px 14px; border-radius: 9px; color: var(--text);
+  background: var(--card); border: 1px solid var(--border); transition: border-color .16s, background .16s;
+}
+.sk-choice:hover:not(:disabled) { border-color: var(--primary); background: rgba(74, 158, 255, .09); }
+.sk-choice:disabled { opacity: .5; cursor: not-allowed; }
+.sk-choice b { font-size: 13px; color: var(--primary); }
+.sk-choice span { font-size: 11px; color: var(--text-dim); line-height: 1.6; }
+.sk-form { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
+.sk-form label { font-size: 11.5px; font-weight: 600; color: var(--text-dim); }
+.sk-input {
+  height: 34px; padding: 0 10px; border-radius: 7px; outline: none;
+  font-family: inherit; font-size: 13px; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); transition: border-color .16s, box-shadow .16s;
+}
+.sk-input:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(74, 158, 255, .16); }
+.sk-error { font-size: 11.5px; color: #ff96a6; }
+.sk-tip { font-size: 10.5px; color: var(--text-faint); line-height: 1.6; }
