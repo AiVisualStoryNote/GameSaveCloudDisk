@@ -28,6 +28,7 @@ class CloudPatch(BaseModel):
     mode: str | None = None
     interval: str | None = None
     skip_existing: bool | None = None  # v1.39.0：跳过已有同名文件（Pydantic 未声明字段会被静默丢弃）
+    backup_mode: str | None = None  # v1.41.0：备份模式 mirror=强制一致 / fill=填补（Pydantic 未声明字段会被静默丢弃）
 
 
 class ConfigPatch(BaseModel):

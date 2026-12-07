@@ -39,6 +39,7 @@ def _cloud_default() -> dict:
         "target_dir_label": None,
         "mode": "overwrite",  # 仅覆盖模式（历史遗留字段，旧项目可能为 append，执行时一律按覆盖处理）
         "skip_existing": False,  # v1.39.0：跳过已有同名文件（默认关闭，用户手动开启）
+        "backup_mode": "mirror",  # v1.41.0：备份模式 mirror=强制一致（默认）/ fill=填补（保留云端已有）
         "interval": "05:00",
         "run_state": "stopped",
         "run_started_at": None,
@@ -570,6 +571,8 @@ def load(name: str) -> dict:
                 # 不改动已有数据；前端与引擎都能稳定拿到布尔值。
                 if isinstance(clouds[cid], dict):
                     clouds[cid].setdefault("skip_existing", False)
+                    # v1.41.0：老项目没有「备份模式」字段，内存中补默认强制一致（与覆盖式历史行为一致）
+                    clouds[cid].setdefault("backup_mode", "mirror")
         else:
             data["clouds"] = {cid: _cloud_default() for cid in config.CLOUD_IDS}
         return data
@@ -597,7 +600,7 @@ def cloud_cfg(name: str, cloud: str) -> dict:
 
 def update_cloud_cfg(name: str, cloud: str, patch: dict) -> dict:
     """合并更新某网盘配置，返回更新后的配置（mode 为历史遗留字段，不再允许修改）。"""
-    allowed = {"enabled", "credential_alias", "target_dir", "target_dir_label", "interval", "skip_existing"}
+    allowed = {"enabled", "credential_alias", "target_dir", "target_dir_label", "interval", "skip_existing", "backup_mode"}
     with _LOCK:
         data = load(name)
         cfg = data["clouds"].get(cloud)
@@ -605,6 +608,9 @@ def update_cloud_cfg(name: str, cloud: str, patch: dict) -> dict:
             raise ProjectError(f"未知网盘 {cloud}")
         for k, v in patch.items():
             if k in allowed:
+                # backup_mode 仅接受合法值，非法值一律回落强制一致
+                if k == "backup_mode" and str(v) not in ("mirror", "fill"):
+                    continue
                 cfg[k] = v
         save(name, data)
         return dict(cfg)

@@ -4485,7 +4485,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.40.0 加载：网盘浏览对话框删除按钮支持文件与文件夹');
+console.log('[GSCD] app.js v1.41.0 加载：备份模式下拉框（强制一致 / 填补）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

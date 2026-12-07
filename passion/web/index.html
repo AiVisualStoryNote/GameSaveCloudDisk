@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.40.0">
+  <link rel="stylesheet" href="/style.css?v=1.41.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -295,8 +295,25 @@
                 <div class="card-title"><el-icon><Operation /></el-icon>备份设置</div>
                 <div class="row">
                   <span class="lbl">备份方式</span>
-                  <span v-if="!projectDetail.clouds[c].skip_existing" class="dlg-footer-hint">覆盖上传：每次备份会把网盘备份目标目录内的同名旧内容<b style="color:#e6a23c">删除移除</b>后再上传本地最新文件；旧版本可在「备份历史」中一键还原</span>
-                  <span v-else class="dlg-footer-hint">跳过同名：本次备份<b style="color:#4a9eff">不再清空</b>网盘备份目标目录，仅上传云端缺少的文件；云端已有文件会原样保留、不会被更新</span>
+                  <el-select v-model="projectDetail.clouds[c].backup_mode" style="width:220px"
+                             @change="v => saveCloudCfg(c, { backup_mode: v })">
+                    <el-option value="mirror" label="强制一致（镜像同步，默认）">
+                      <div style="line-height:1.5;padding:4px 0">
+                        <div>强制一致（镜像同步）</div>
+                        <div style="font-size:12px;color:#8a94a6">清空网盘目标目录后全量上传，云端与本地完全一致（默认）</div>
+                      </div>
+                    </el-option>
+                    <el-option value="fill" label="填补（保留已有文件）">
+                      <div style="line-height:1.5;padding:4px 0">
+                        <div>填补（保留已有文件）</div>
+                        <div style="font-size:12px;color:#8a94a6">不清空网盘目录，保留全部已有内容，仅追加 / 覆盖本地文件</div>
+                      </div>
+                    </el-option>
+                  </el-select>
+                  <span v-if="projectDetail.clouds[c].backup_mode !== 'fill' && !projectDetail.clouds[c].skip_existing" class="dlg-footer-hint">强制一致：每次备份把网盘备份目标目录<b style="color:#e6a23c">全部清空</b>后上传本地最新文件，云端与本地目录完全一致；旧版本可在「备份历史」一键还原</span>
+                  <span v-else-if="projectDetail.clouds[c].backup_mode !== 'fill' && projectDetail.clouds[c].skip_existing" class="dlg-footer-hint">强制一致 + 跳过同名：云端与本地<b style="color:#4a9eff">同名的文件 / 文件夹保留不动</b>，仅删除云端多余内容（本地已不存在的），再补传本地新增文件</span>
+                  <span v-else-if="!projectDetail.clouds[c].skip_existing" class="dlg-footer-hint">填补模式：不清空网盘目录，保留全部已有内容，本地文件全量上传（同名以本地新版本覆盖）</span>
+                  <span v-else class="dlg-footer-hint">填补模式 + 跳过同名：不清空、不覆盖，云端已有文件<b style="color:#4a9eff">原样保留</b>，仅追加本地新增文件</span>
                 </div>
                 <div class="row">
                   <span class="lbl">定时间隔</span>
@@ -311,14 +328,14 @@
                   <el-button type="primary" @click="backupNow(c)" :disabled="!!jobFor(c)">
                     <el-icon><UploadFilled /></el-icon>&nbsp;立即备份
                   </el-button>
-                  <!-- v1.39.0 跳过已有同名文件：默认关闭，三家网盘与定时/立即备份统一生效 -->
+                  <!-- v1.39.0 跳过已有同名文件：默认关闭，三家网盘与定时/立即备份统一生效；v1.41.0 与备份模式联动 -->
                   <div class="skip-existing-box" :class="{ 'is-on': !!projectDetail.clouds[c].skip_existing }"
-                       title="开启后不再清空网盘备份目标目录：目标目录中已存在的同名文件会自动跳过，只上传云端缺少的文件。定时备份与立即备份均生效。注意：云端已有文件不会被更新，本地已删除的文件也不会从云端移除。">
+                       title="开启后云端同名文件不再重新上传。配合「备份方式」生效：强制一致模式下仅清理云端多余内容（同名保留）；填补模式下完全不清空、仅追加新增文件。定时备份与立即备份均生效。">
                     <el-switch v-model="projectDetail.clouds[c].skip_existing"
                                @change="v => onSkipExistingChange(c, !!v)" />
                     <span class="skip-existing-text">
                       <span class="skip-existing-title">跳过已有同名文件</span>
-                      <span class="skip-existing-hint">开启后不清空网盘目录，同名文件直接跳过、只补传缺少的文件（定时 / 立即备份均生效）</span>
+                      <span class="skip-existing-hint">开启后云端同名文件跳过不重传（与「备份方式」联动，定时 / 立即备份均生效）</span>
                     </span>
                   </div>
                   <span v-if="jobFor(c)" class="progress-inline">
@@ -2093,6 +2110,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.40.0"></script>
+  <script src="/app.js?v=1.41.0"></script>
 </body>
 </html>

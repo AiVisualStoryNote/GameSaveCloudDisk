@@ -314,20 +314,47 @@ class BackupEngine:
                 self.log(job, f"警告：云端已有文件清单读取失败（{e}），本次按原覆盖逻辑备份，跳过同名不生效")
         job["skip_existing"] = skip_existing
 
-        # 覆盖：网盘备份目标目录「直接」承载本地同步目录的内容（不再创建同名外壳）。
-        # 旧逻辑是删掉 target/sync_path.name/ 整个外壳再重建；现在改为清空目标目录
-        # 内的全部子项（含一致性时间戳目录，稍后由 _ensure_stamp_dir 重建），
-        # 保证覆盖后云端与本地逐项一致。删除范围仍由各 Provider 的
-        # delete_same_names 限制在目标目录内，绝不越界。
-        if not skip_existing:
+        # ---------- v1.41.0 备份模式：mirror=强制一致（默认）/ fill=填补，三网盘与定时/立即备份统一 ----------
+        # 强制一致：每次备份让网盘备份目标目录与本地同步目录保持一致——
+        #   · 跳过同名关：清空目标目录全部内容后全量上传（与 v1.40 及之前的覆盖式行为一致）
+        #   · 跳过同名开：云端与本地「同名」的顶层条目保留不动（不删、不重传），仅删除
+        #     云端多余项（本地已不存在的顶层文件/文件夹），再补传本地新增文件
+        # 填补：绝不删除网盘目录任何已有内容，仅追加 / 覆盖上传本地文件——
+        #   · 跳过同名关：全量上传，同名文件以本地新版本覆盖，本地已删除的文件在云端保留
+        #   · 跳过同名开：云端已有同名文件原样保留，仅追加本地新增文件
+        mode = str(cfg.get("backup_mode", "mirror") or "mirror").strip().lower()
+        if mode not in ("mirror", "fill"):
+            mode = "mirror"
+        job["backup_mode"] = mode
+        root_name = sync_path.name
+
+        if mode == "mirror" and not skip_existing:
+            # 强制一致 + 覆盖重下：清空目标目录内全部子项（含一致性时间戳目录，
+            # 稍后由 _ensure_stamp_dir 重建），保证云端与本地逐项一致。
+            # 删除范围由各 Provider 的 delete_same_names 限制在目标目录内，绝不越界。
             existing = provider.list_dir(target_handle) or []
             existing_names = [str(n["name"]) for n in existing if n.get("name")]
             deleted = provider.delete_same_names(target_handle, existing_names)
             if deleted:
-                self.log(job, f"已清空网盘备份目标目录内 {len(deleted)} 项（覆盖模式，仅限该目录内）")
+                self.log(job, f"已清空网盘备份目标目录内 {len(deleted)} 项（强制一致模式，仅限该目录内）")
             else:
                 self.log(job, "网盘备份目标目录为空，无需清理")
-        root_name = sync_path.name
+        elif mode == "mirror" and skip_existing:
+            # 强制一致 + 跳过同名：云端顶层与本地同名的条目保留（不删不重传），
+            # 仅删除云端「多余」的顶层条目（本地同步目录顶层不存在的名字）。
+            local_top = {sync_path.name} if sync_path.is_file() else {p.name for p in sync_path.iterdir()}
+            existing = provider.list_dir(target_handle) or []
+            all_names = [str(n["name"]) for n in existing if n.get("name")]
+            kept = sum(1 for n in all_names if n in local_top)
+            stale_names = [n for n in all_names if n not in local_top]
+            deleted = provider.delete_same_names(target_handle, stale_names) if stale_names else []
+            if deleted:
+                self.log(job, f"强制一致（跳过同名）：已删除云端多余 {len(deleted)} 项，同名保留 {kept} 项（仅限目标目录内）")
+            else:
+                self.log(job, f"强制一致（跳过同名）：云端无多余项，同名保留 {kept} 项")
+        else:
+            # 填补模式：保留网盘目录全部已有内容，仅追加 / 覆盖上传本地文件
+            self.log(job, "填补模式：保留网盘备份目标目录全部已有内容，仅追加 / 覆盖上传本地文件")
 
         # 统计文件量（v1.39.0：先收集全部本地文件，再按云端同名清单过滤出待上传集合）
         all_files = []
@@ -584,6 +611,25 @@ class BackupEngine:
             o = baseline[k]
             if v["size"] != (o or {}).get("size") or v["mtime"] != (o or {}).get("mtime"):
                 return False
+        # v1.41.0 强制一致模式：即使时间戳与基线一致，还需确认云端目标目录顶层
+        # 没有「本地不存在」的多余项（例如用户在网盘侧手动放置的文件会破坏镜像）。
+        # 发现多余项 → 视为不一致，照常备份（由模式分支负责清理）。
+        # 强制一致+覆盖重下还要求云端顶层不缺项；跳过同名模式下缺项会由上传补齐，无需拦截。
+        mode = str(cfg.get("backup_mode", "mirror") or "mirror").strip().lower()
+        if mode == "mirror":
+            skip_existing = bool(cfg.get("skip_existing"))
+            local_top = ({sync_path.name} if data.get("is_file")
+                         else {p.name for p in sync_path.iterdir()})
+            cloud_names = {str(n["name"]) for n in provider.list_dir(target_handle) if n.get("name")}
+            extra = cloud_names - local_top
+            if extra:
+                self.log(job, f"预检：云端存在 {len(extra)} 个本地没有的多余项（如 {sorted(extra)[0]}），执行强制一致清理")
+                return False
+            if not skip_existing:
+                missing = local_top - cloud_names
+                if missing:
+                    self.log(job, f"预检：云端缺少 {len(missing)} 个本地顶层项（如 {sorted(missing)[0]}），照常备份")
+                    return False
         return True
 
     def _run_download(self, job: dict):
@@ -973,7 +1019,8 @@ class BackupEngine:
                     "time": job["started_at"],
                     "source": {"manual": "手动", "scheduled": "定时", "restore": "恢复"}.get(job["source"], job["source"]),
                     "mode": ("跳过同名" if job.get("skip_existing")
-                             else ("下载恢复" if job.get("direction") == "download" else "覆盖")),
+                             else ("下载恢复" if job.get("direction") == "download"
+                                   else ("强制一致" if job.get("backup_mode", "mirror") == "mirror" else "填补"))),
                     "result": {
                         "success": "成功",
                         "partial": "部分成功",
