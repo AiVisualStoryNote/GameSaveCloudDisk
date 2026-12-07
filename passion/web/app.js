@@ -376,6 +376,23 @@ const AppRoot = {
     };
   },
   computed: {
+    /* 稳定缓存每个网盘当前页数据，避免勾选触发重渲染时新数组导致表格清空选择 */
+    histPageRows() {
+      return {
+        baidu: this.histPageBaidu,
+        quark: this.histPageQuark,
+        xunlei: this.histPageXunlei,
+      };
+    },
+    histPageBaidu() {
+      return this.histPage('baidu');
+    },
+    histPageQuark() {
+      return this.histPage('quark');
+    },
+    histPageXunlei() {
+      return this.histPage('xunlei');
+    },
     /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */
     dlTaskRunning() {
       const t = this.dlgDlTask.task;
@@ -4583,7 +4600,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.42.0 加载：备份历史批量删除（三网盘统一勾选 / 进度日志）');
+console.log('[GSCD] app.js v1.42.2 加载：备份历史批量删除（三网盘统一勾选 / 进度日志）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

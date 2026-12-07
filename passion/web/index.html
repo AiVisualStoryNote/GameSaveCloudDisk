@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.42.1">
+  <link rel="stylesheet" href="/style.css?v=1.42.2">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -383,7 +383,7 @@
                   </el-button>
                   <span class="dlg-footer-hint">勾选后批量删除：先删除对应的本地快照文件夹（含全部子文件），再删除备份历史记录；「全选」仅作用于当前页，翻页后勾选自动清空</span>
                 </div>
-                <el-table :data="histPage(c)" size="small" empty-text="暂无备份记录"
+                <el-table :data="histPageRows[c]" size="small" empty-text="暂无备份记录"
                           @selection-change="v => histSel[c] = v">
                   <el-table-column type="selection" width="42" />
                   <el-table-column label="收藏" width="56" align="center">
@@ -2147,6 +2147,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.42.1"></script>
+  <script src="/app.js?v=1.42.2"></script>
 </body>
 </html>
