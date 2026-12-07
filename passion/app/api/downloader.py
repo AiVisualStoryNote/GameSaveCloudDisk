@@ -44,7 +44,7 @@ def platforms_meta(name: str, cloud: str):
     """平台清单 + 各平台字段定义（凭证编辑表单渲染用）。"""
     return {
         "platforms": [
-            {"id": p, "label": PLATFORM_LABELS[p], "fields": FIELD_DEFINITIONS[p]}
+            {"id": p, "label": PLATFORM_LABELS.get(p, p), "fields": FIELD_DEFINITIONS.get(p, [])}
             for p in PLATFORMS
         ],
         "ffmpeg_available": bool(ffmpeg_path()),
@@ -255,6 +255,85 @@ def delete_directory(name: str, cloud: str, body: dict):
 # ============ 下载任务 ============
 
 
+def _plugin_fields(name: str, cloud: str, platform: str) -> dict:
+    """给插件钩子用的凭证字段（不需要 Cookie 的插件忽略即可）。"""
+    try:
+        rec = dl_store.get_active_cookie(name, cloud, platform)
+        if rec:
+            return dict(rec.get("fields") or {})
+    except Exception:  # noqa: BLE001 - 凭证不可读不应阻断插件解析
+        pass
+    return {}
+
+
+def _pluginize(start_url: str, items, fields: dict):
+    """v1.36.0：把命中插件的「页面地址」转成插件返回的真实媒体直链。
+
+    - 单视频模式（items=None）：插件给出直链时构造单条 items，交给引擎按直链下载；
+      传给引擎的 start_url 仍是用户粘贴的页面地址，历史记录不受影响。
+    - 列表 / 剧集模式：并发转换（插件解析多为网络请求，串行会明显拖慢「开始下载」）；
+      已是直链或插件不接管时原样保留。
+    - 插件异常 / 返回空一律静默跳过，交给 yt-dlp 原有兜底，绝不阻断下载。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ..core import plugins as plugin_hub
+
+    def _looks_media(u: str) -> bool:
+        low = u.lower()
+        return any(k in low for k in (".m3u8", ".mp4", ".mkv", ".m3u", ".ts?"))
+
+    def _resolve(u: str) -> str:
+        if not u.startswith(("http://", "https://")) or _looks_media(u):
+            return ""
+        try:
+            info = plugin_hub.dispatch("resolve_media", u, fields)
+        except Exception:  # noqa: BLE001
+            return ""
+        if isinstance(info, dict) and info.get("direct_url"):
+            direct = str(info["direct_url"])[:2000]
+            return "" if direct == u else direct
+        return ""
+
+    if items is None:
+        direct = _resolve(start_url)
+        if direct:
+            return [{"url": direct, "title": start_url}]
+        return None
+
+    candidates = []
+    for it in items:
+        if isinstance(it, dict):
+            u = str(it.get("url") or "")
+            if u.startswith(("http://", "https://")) and not _looks_media(u):
+                candidates.append(u)
+    resolved: dict[str, str] = {}
+    unique = list(dict.fromkeys(candidates))
+    if unique:
+        workers = min(8, len(unique))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gscd-plugin") as pool:
+            futures = {pool.submit(_resolve, u): u for u in unique}
+            for future, u in futures.items():
+                try:
+                    resolved[u] = future.result()
+                except Exception:  # noqa: BLE001
+                    resolved[u] = ""
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            out.append(it)
+            continue
+        u = str(it.get("url") or "")
+        direct = resolved.get(u, "")
+        if direct:
+            new_it = dict(it)
+            new_it["url"] = direct
+            out.append(new_it)
+        else:
+            out.append(it)
+    return out
+
+
 @router.post("/start")
 def start_download(name: str, cloud: str, body: dict):
     _require(name, cloud)
@@ -272,9 +351,12 @@ def start_download(name: str, cloud: str, body: dict):
         items = body.get("items")
         if items is not None and not isinstance(items, list):
             items = None
+        platform = str(body.get("platform") or "auto")
+        # v1.36.0：插件站点在真正下载前把页面地址解析为可下载直链（去广告 / 免登录公开流）
+        items = _pluginize(url, items, _plugin_fields(name, cloud, platform))
         job_id = dl_engine.start(
             name, cloud, url,
-            platform=str(body.get("platform") or "auto"),
+            platform=platform,
             skip_existing=bool(body.get("skip_existing")),
             cloud_upload=bool(body.get("cloud_upload")),
             items=items,
@@ -385,6 +467,13 @@ def video_info(name: str, cloud: str, body: dict):
     platform = str(body.get("platform") or "auto")
     if platform not in PLATFORMS:
         platform = detect_platform(url) or ""
+    # v1.36.0：插件站点优先用插件解析（预览对话框直接展示插件返回的标题 / 直链）；
+    # 插件不接管时 dispatch 返回 None，以下 yt-dlp 原有链路原样执行。
+    from ..core import plugins as plugin_hub
+
+    plugin_info = plugin_hub.dispatch("resolve_media", url, _plugin_fields(name, cloud, platform))
+    if plugin_info:
+        return {"info": plugin_info}
     cookiefile = None
     try:
         import yt_dlp

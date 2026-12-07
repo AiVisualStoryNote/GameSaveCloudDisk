@@ -156,6 +156,15 @@ const AppRoot = {
       activeCloud: 'baidu',
       cloudIds: ['baidu', 'quark', 'xunlei'],
       cloudNames: { baidu: '百度网盘', quark: '夸克网盘', xunlei: '迅雷云盘' },
+      /* v1.36.0 插件扩展：空插件目录时保持全空，界面不出现任何扩展说明 */
+      pluginPlatforms: [],
+      pluginHosts: {},
+      /* 网盘 Web 地址（Cookie 管理对话框「网盘地址」链接） */
+      cloudWebUrls: {
+        baidu: 'https://pan.baidu.com/disk/main#/index?category=all',
+        quark: 'https://pan.quark.cn/list#/list/all',
+        xunlei: 'https://pan.xunlei.com/',
+      },
       caps: {},                     // cloud -> capabilities
       cookies: { baidu: null, quark: null, xunlei: null },     // {list, current}
       accounts: { baidu: null, quark: null, xunlei: null },
@@ -179,7 +188,9 @@ const AppRoot = {
         error: '', result: null, _timer: null,
       },
       dlgCloud: { visible: false, cloud: null, stack: [], nodes: [], loading: false, keyword: '', selected: null, deleting: false },
+      cloudQuota: { loading: false, total: 0, used: 0, ok: false },  // v1.36.0 备份目标对话框顶部容量
       dlgCookieMgr: { visible: false, cloud: null, list: [], current: null, checking: null },
+      dlgCloudHelp: { visible: false, cloud: null },                    // v1.36.0 凭证获取说明
       dlgCookieEditor: { visible: false, cloud: null, editing: null, alias: '', raw: '', saving: false },
       consistency: { baidu: null, quark: null, xunlei: null },
       dlgSync: { visible: false, busy: false, direction: '', cloud: '' },
@@ -192,9 +203,12 @@ const AppRoot = {
       histPageNo: { baidu: 1, quark: 1, xunlei: 1 },      // 备份历史当前页码（每页签独立）
       HIST_PAGE_SIZE: 20,
       appVersion: '—',
-      dlgDonate: { visible: false },
+      dlgDonate: { visible: false, mode: 'normal' },   // mode: consent=首次强制同意 / normal=常规查看
       donateQrUrl: '',
       donateQrFailed: false,
+      /* v1.36.0 免责声明与首次同意状态 */
+      disclaimer: { agreed: false, rejected: false, text: '' },
+      dlgDisclaimerBlock: { visible: false },          // 点「不同意」后的全屏锁定遮罩
       /* 自动更新 */
       MANUAL_URL: 'https://www.winvpet.top/shop/tools?category=%E5%B8%B8%E7%94%A8%E5%B7%A5%E5%85%B7',
       updateInfo: { has_update: false, latest_version: '', can_auto_update: false, notes: '' },
@@ -555,19 +569,20 @@ const AppRoot = {
     detectDlPlatform(url) {
       let host = '';
       try { host = (new URL(url).hostname || '').toLowerCase().replace(/\.$/, ''); } catch (e) { return null; }
-      const hosts = {
+      const hosts = Object.assign({
         'bilibili.com': 'bilibili', 'b23.tv': 'bilibili',
         'douyin.com': 'douyin', 'iesdouyin.com': 'douyin',
         'xiaohongshu.com': 'xiaohongshu', 'xhslink.com': 'xiaohongshu',
         'youtube.com': 'youtube', 'youtu.be': 'youtube',
-      };
+      }, this.pluginHosts || {});
       for (const [domain, platform] of Object.entries(hosts)) {
         if (host === domain || host.endsWith('.' + domain)) return platform;
       }
       return null;
     },
     dlPlatformLabel(id) {
-      const p = this.dlPlatforms.find((x) => x.id === id);
+      const p = this.dlPlatforms.find((x) => x.id === id)
+        || (this.pluginPlatforms || []).find((x) => x.id === id);
       return p ? p.label : '';
     },
     /* 下载器校验：字段级错误状态（红框），修正后即时清除 */
@@ -801,6 +816,26 @@ const AppRoot = {
           d.lineName = r.lines[0].name;
           d.lineTitle = r.title || '选择线路';
           d.loading = false;
+          return;
+        }
+        // v1.36.0：插件站点无「线路」时直接返回 stage=content（季 / 选集清单），
+        // 不再回退到普通解析链路，否则会丢失多季 tab 与季 / 集信息。
+        if (r.stage === 'content') {
+          d.stage = 'content'; d.vodMode = true;
+          d.title = r.title || '';
+          d.seasons = r.seasons || [];
+          d.seasonChecked = {};
+          d.seasons.forEach((s) => { d.seasonChecked[s.key] = true; });
+          d.activeSeason = d.seasons.length ? d.seasons[0].key : '';
+          d.items = r.videos || [];
+          const checked = {};
+          d.items.forEach((it) => { checked[it.url] = true; });
+          d.checked = checked; d.bulk = 'all'; d.rendered = Math.min(50, d.items.length) || 50;
+          d.hasMore = false; d.context = null; d.kind = 'vod_series';
+          d.info = d.mode === 'single' ? (r.info || null) : null;
+          d.loading = false;
+          if (d.mode === 'single' && !d.info) d.error = '未能解析出视频信息';
+          else if (d.mode !== 'single' && !d.items.length) d.error = '未解析到任何选集';
           return;
         }
         d.stage = 'fallback'; d.vodMode = false;
@@ -2315,13 +2350,77 @@ const AppRoot = {
         await this.loadProject();
       } catch (e) { ElMessage.error(e.message); }
     },
+    /* v1.36.0：插件声明的界面扩展。空插件目录时 meta 全空，界面保持内置默认，
+       不显示任何「插件 / 扩展」说明或空状态。 */
+    applyPluginMeta(m) {
+      const ps = (m && m.platforms) || [];
+      const cs = (m && m.clouds) || [];
+      this.pluginPlatforms = ps.map((p) => ({ id: p.id, label: p.label, requires_cookie: !!p.requires_cookie }));
+      const hosts = {};
+      ps.forEach((p) => (p.hosts || []).forEach((h) => { hosts[h] = p.id; }));
+      this.pluginHosts = hosts;
+      // 预留槽位：插件声明新网盘 provider 时自动追加页签与按页签分片状态
+      cs.forEach((c) => {
+        if (!c.id || this.cloudIds.indexOf(c.id) >= 0) return;
+        this.cloudIds.push(c.id);
+        this.cloudNames[c.id] = c.name || c.id;
+        if (c.web_url) this.cloudWebUrls[c.id] = c.web_url;
+        this.cookies[c.id] = null; this.accounts[c.id] = null; this.accountError[c.id] = null;
+        this.schedBusy[c.id] = false; this.intervalDraft[c.id] = '';
+        this.credOpen[c.id] = true;
+        this.histDraft[c.id] = { start: null, end: null, alias: '' };
+        this.histApplied[c.id] = { start: null, end: null, alias: '' };
+        this.histPageNo[c.id] = 1;
+        this.consistency[c.id] = null; this.consistencyChecking[c.id] = false;
+        this.dl.urlDraft[c.id] = ''; this.dl.platformSel[c.id] = 'auto';
+        this.dl.settings[c.id] = { skip_existing: false, cloud_upload: false, sub_dir: null };
+        this.dl.listMode[c.id] = false; this.dl.listKind[c.id] = 'normal';
+        this.dl.concurrency[c.id] = 1; this.dl.validation[c.id] = {};
+        this.dlStarting[c.id] = false;
+      });
+    },
+    /* v1.36.0：Cookie 管理「网盘地址」旁的灰色信息图标 → 弹出凭证获取说明（点击，非悬浮） */
+    openCloudHelp(cloud) { this.dlgCloudHelp.cloud = cloud; this.dlgCloudHelp.visible = true; },
+    cloudHelpTitle() {
+      return (this.cloudNames[this.dlgCloudHelp.cloud] || '网盘') + ' · 凭证获取说明';
+    },
+    cloudQuotaPercent() {
+      const q = this.cloudQuota || {};
+      if (!q.total) return 0;
+      return Math.min(100, Math.max(0, Math.round((q.used / q.total) * 100)));
+    },
     openDonate() {
       this.donateQrFailed = false;
       this.donateQrUrl = '/api/donate/qr?t=' + Date.now();
+      this.dlgDonate.mode = 'normal';       // 常规查看：免责声明下方展示「用户已同意」
       this.dlgDonate.visible = true;
     },
     onDonateClosed() {
       api('POST', '/api/app/first-run').catch(() => {});
+    },
+    /* v1.36.0 免责声明首次同意：必须点「同意并使用」才能使用工具 */
+    async consentAgree() {
+      try {
+        await api('POST', '/api/app/disclaimer/agree');
+        this.disclaimer.agreed = true;
+        this.disclaimer.rejected = false;
+        this.dlgDisclaimerBlock.visible = false;
+        this.dlgDonate.visible = false;
+        ElMessage.success('已确认免责声明，开始使用吧');
+      } catch (e) { ElMessage.error(e.message); }
+    },
+    async consentReject() {
+      try { await api('POST', '/api/app/disclaimer/reject'); } catch (e) { /* 请求失败也要锁定界面 */ }
+      this.disclaimer.agreed = false;
+      this.disclaimer.rejected = true;
+      this.dlgDonate.visible = false;
+      this.dlgDisclaimerBlock.visible = true;   // 全屏提示：必须同意才能使用
+    },
+    consentReopen() {
+      this.dlgDisclaimerBlock.visible = false;
+      this.donateQrUrl = '/api/donate/qr?t=' + Date.now();
+      this.dlgDonate.mode = 'consent';
+      this.dlgDonate.visible = true;
     },
     fmtInterval(v) {
       // 统一显示为 时:分:秒；兼容存量两段格式（05:00 -> 00:05:00）
@@ -2891,6 +2990,26 @@ const AppRoot = {
         this.expList(d.path);
       } catch (e) { if (e !== 'cancel' && e.message) ElMessage.error(e.message); }
     },
+    /* v1.36.0：在当前目录下创建与当前项目完全同名的文件夹（与备份目标对话框同名按钮一致） */
+    async expMkdirProject() {
+      const d = this.dlgExplorer;
+      if (!d.path) { ElMessage.warning('请先进入一个目录'); return; }
+      const name = this.selectedName;
+      if (!name) { ElMessage.warning('请先选择项目'); return; }
+      try {
+        await api('POST', '/api/local/mkdir', { parent: d.path, name });
+        ElMessage.success(`文件夹「${name}」已创建`);
+        this.expList(d.path);
+      } catch (e) {
+        // 本地已存在同名文件夹：直接复用，不算失败
+        if (e.message && e.message.indexOf('已存在') >= 0) {
+          ElMessage.info(`文件夹「${name}」已存在，可直接选用`);
+          this.expList(d.path);
+        } else if (e !== 'cancel' && e.message) {
+          ElMessage.error(e.message);
+        }
+      }
+    },
     async expDelete() {
       const d = this.dlgExplorer;
       if (!d.selected) { ElMessage.warning('请先选中文件或文件夹'); return; }
@@ -3128,6 +3247,15 @@ const AppRoot = {
       d.nodes = [];        // 清空上次列表，避免打开瞬间闪出旧目录内容
       d.loading = true;    // ★ 打开前先置位：对话框渲染的第一帧就是 loading
       d.visible = true;
+      // v1.36.0：Cookie 有效时在对话框顶部显示网盘容量（复用现有 account 能力）；
+      // 读取失败或平台不提供容量（如迅雷 total=0）时静默不显示，不影响浏览。
+      this.cloudQuota = { loading: true, total: 0, used: 0, ok: false };
+      api('GET', `/api/cloud/${cloud}/account`).then((j) => {
+        const a = j.account || {};
+        const total = Number(a.total) || 0;
+        const used = Number(a.used) || 0;
+        this.cloudQuota = { loading: false, total, used, ok: total > 0 };
+      }).catch(() => { this.cloudQuota = { loading: false, total: 0, used: 0, ok: false }; });
       try {
         // loadCaps / 自动定位 / 首屏列目录全部处于 loading 覆盖之下，
         // 不再出现"先显示无 loading、过一会儿才切 loading"的跳变。
@@ -3597,10 +3725,17 @@ const AppRoot = {
     api('GET', '/api/version').then((j) => { this.appVersion = j.version; }).catch(() => {});
     // 启动即检查 GitHub 最新版本（静默）：有新版本时版本号旁显示"可更新"标签
     this.checkUpdate(true);
-    // 首次运行：无使用标记时自动弹出"支持开发者"对话框，关闭后写入标记不再弹
-    api('GET', '/api/app/first-run').then((j) => {
-      if (j.first_run) {
+    // v1.36.0：读取插件声明的界面扩展；空插件目录时界面零变化
+    api('GET', '/api/plugins/meta').then((j) => this.applyPluginMeta(j)).catch(() => {});
+    // v1.36.0 首次使用：必须点「同意并使用」接受免责声明后才能使用工具。
+    // 曾点过「不同意」的用户重启后同样再次要求同意；未同意前业务 API 由后端锁定。
+    api('GET', '/api/app/disclaimer').then((j) => {
+      this.disclaimer.agreed = !!j.agreed;
+      this.disclaimer.rejected = !!j.rejected;
+      this.disclaimer.text = j.text || '';
+      if (!j.agreed) {
         this.donateQrUrl = '/api/donate/qr?t=' + Date.now();
+        this.dlgDonate.mode = 'consent';
         this.dlgDonate.visible = true;
       }
     }).catch(() => {});

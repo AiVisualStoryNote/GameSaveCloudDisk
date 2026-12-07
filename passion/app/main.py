@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config
-from .api import backup, cloud, cookies, data, downloader, explorer, misc, projects, update
+from .api import backup, cloud, cookies, data, downloader, explorer, misc, plugins, projects, update
 from .core.data_transfer import DataError, cleanup_staging as data_transfer_cleanup
 from .core.project_store import ProjectError
 from .core.scheduler import scheduler
@@ -24,12 +24,26 @@ app.include_router(backup.router, prefix="/api")
 app.include_router(downloader.router, prefix="/api")
 app.include_router(data.router, prefix="/api")
 app.include_router(misc.router, prefix="/api")
+app.include_router(plugins.router, prefix="/api")
 app.include_router(update.router, prefix="/api")
 
 
 @app.middleware("http")
 async def no_cache_middleware(request: Request, call_next):
-    """静态资源强制协商缓存：无此头时浏览器按启发式缓存旧 JS，前端修复不生效。"""
+    """静态资源强制协商缓存：无此头时浏览器按启发式缓存旧 JS，前端修复不生效。
+
+    v1.36.0：免责声明被拒绝时锁定全部业务 API（保留 /api/app/disclaimer 以便重新同意），
+    确保「必须同意才能使用」，即便服务进程尚未退出也无法继续操作。
+    """
+    path = request.url.path
+    if misc.is_rejected() and path.startswith("/api/") and not misc.is_disclaimer_path(path):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "code": "DISCLAIMER_REJECTED",
+                "message": "您未同意《免责声明》，本地服务已停止。必须同意《免责声明》才能使用本工具。",
+            },
+        )
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-cache"
     return response
@@ -54,6 +68,15 @@ async def data_error_handler(request: Request, exc: DataError):
 @app.on_event("startup")
 def on_startup():
     config.ensure_dirs()
+    # v1.36.0：加载 plugins/ 下的站点插件，把声明式能力合并进平台 / 网盘槽位。
+    # 目录为空或插件损坏时 install() 返回空摘要，主程序行为与旧版完全一致。
+    try:
+        from .core import plugins as plugin_hub
+        summary = plugin_hub.install()
+        if summary.get("platforms") or summary.get("clouds"):
+            print(f"[启动] 已加载插件平台：{', '.join(summary['platforms'])}")
+    except Exception as exc:  # noqa: BLE001 - 插件体系故障绝不能阻断服务启动
+        print(f"[启动] 插件加载跳过：{exc}")
     data_transfer_cleanup()
     # 凭据库已随模块导入加载；恢复运行中的调度任务
     result = scheduler.boot_restore()

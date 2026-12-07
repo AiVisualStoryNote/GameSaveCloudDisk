@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.35.0">
+  <link rel="stylesheet" href="/style.css?v=1.36.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -141,6 +141,7 @@
                       <el-option label="小红书" value="xiaohongshu" />
                       <el-option label="YouTube" value="youtube" />
                       <el-option label="通用（无需凭证）" value="general" />
+                      <el-option v-for="p in pluginPlatforms" :key="p.id" :label="p.label" :value="p.id" />
                     </el-select>
                     <span class="dlg-footer-hint dl-detect-hint">{{ dlDetectHint(c) }}</span>
                   </div>
@@ -440,8 +441,12 @@
       </template>
     </el-dialog>
 
-    <!-- ============ 支持开发者对话框 ============ -->
-    <el-dialog v-model="dlgDonate.visible" title="支持开发者" width="400px" align-center class="donate-dialog" @closed="onDonateClosed">
+    <!-- ============ 支持开发者 / 首次免责声明同意对话框 ============ -->
+    <el-dialog v-model="dlgDonate.visible" title="支持开发者" width="480px" align-center class="donate-dialog"
+               :close-on-click-modal="dlgDonate.mode !== 'consent'"
+               :close-on-press-escape="dlgDonate.mode !== 'consent'"
+               :show-close="dlgDonate.mode !== 'consent'"
+               @closed="onDonateClosed">
       <div class="donate-body">
         <div class="donate-heart">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
@@ -453,11 +458,39 @@
           <div v-else-if="donateQrFailed" class="donate-qr-fail">二维码图片加载失败</div>
         </div>
         <div class="donate-platform"><el-icon><Coin /></el-icon>微信平台</div>
+
+        <!-- v1.36.0 免责声明：独立框、冷灰字体，与上方支持语明显区分 -->
+        <div class="disclaimer-box">
+          <div class="disclaimer-title"><el-icon><Warning /></el-icon>免责声明</div>
+          <div class="disclaimer-text">{{ disclaimer.text }}</div>
+          <div v-if="disclaimer.agreed && dlgDonate.mode === 'normal'" class="disclaimer-agreed">
+            <el-icon><CircleCheckFilled /></el-icon>用户已同意
+          </div>
+        </div>
       </div>
       <template #footer>
-        <el-button @click="dlgDonate.visible = false">关闭</el-button>
+        <template v-if="dlgDonate.mode === 'consent'">
+          <span class="disclaimer-consent-hint">请阅读上方免责声明后选择</span>
+          <el-button type="danger" plain @click="consentReject">不同意</el-button>
+          <el-button type="primary" @click="consentAgree">同意并使用</el-button>
+        </template>
+        <el-button v-else @click="dlgDonate.visible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <!-- ============ 不同意免责声明后的全屏锁定遮罩（Teleport 到 body，避开 #app 堆叠上下文） ============ -->
+    <Teleport to="body">
+      <div v-if="dlgDisclaimerBlock.visible" class="disclaimer-block-mask">
+        <div class="disclaimer-block-card">
+          <div class="disclaimer-block-icon"><el-icon><Lock /></el-icon></div>
+          <h3>必须同意《免责声明》才能使用本工具</h3>
+          <p>您已选择「不同意」，本地服务已停止，所有功能均已锁定。</p>
+          <p>本工具及其源码仅供个人学习与技术研究使用；继续使用前，必须完整阅读并同意《免责声明》。</p>
+          <el-button type="primary" @click="consentReopen">重新阅读并同意</el-button>
+          <p class="disclaimer-block-foot">也可以关闭本程序后重新启动，启动时将再次要求同意。</p>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- ============ 同步文件对话框（一致性不一致时选择方向） ============ -->
     <el-dialog v-model="dlgSync.visible" :title="'同步文件 · ' + (dlgSync.cloud ? cloudNames[dlgSync.cloud] : '')" width="560px" align-center>
@@ -568,6 +601,10 @@
         <el-button size="small" :disabled="!dlgExplorer.path" @click="expUp"><el-icon><Back /></el-icon></el-button>
         <el-button size="small" @click="dlgExplorer.path && expList(dlgExplorer.path)"><el-icon><Refresh /></el-icon></el-button>
         <el-button size="small" type="primary" plain :disabled="!dlgExplorer.path" @click="expMkdir"><el-icon><FolderAdd /></el-icon>&nbsp;新建文件夹</el-button>
+        <el-button size="small" type="success" plain :disabled="!dlgExplorer.path || !selectedName" @click="expMkdirProject"
+                   title="在当前目录下创建与当前项目同名的文件夹">
+          <el-icon><FolderAdd /></el-icon>&nbsp;新建项目同名文件夹
+        </el-button>
         <el-button size="small" type="danger" plain :disabled="!dlgExplorer.selected" @click="expDelete"><el-icon><Delete /></el-icon>&nbsp;删除</el-button>
         <el-button size="small" class="btn-opendir" :disabled="!dlgExplorer.path" @click="expOpenDir" title="用 Windows 资源管理器打开当前浏览的目录"><el-icon><FolderOpened /></el-icon>&nbsp;打开目录</el-button>
         <div class="flex-sp"></div>
@@ -749,6 +786,15 @@
       <!-- 打开即 loading：遮罩覆盖工具栏 + 面包屑 + 表格整个主体，
            直到目录数据加载完成后才解除，避免"先显示无 loading、过一会儿才 loading"的跳变 -->
       <div v-loading="dlgCloud.loading" element-loading-text="正在读取网盘目录，请稍候…" element-loading-background="rgba(0, 0, 0, 0.45)">
+      <!-- v1.36.0：Cookie 有效时展示网盘容量（已用 / 总容量 + 进度条） -->
+      <div v-if="cloudQuota.ok" class="cloud-quota-bar">
+        <div class="cloud-quota-head">
+          <span class="cloud-quota-label"><el-icon><PieChart /></el-icon>网盘容量</span>
+          <span class="cloud-quota-num">已用 {{ fmtBytes(cloudQuota.used) }} / 总容量 {{ fmtBytes(cloudQuota.total) }}</span>
+          <span class="cloud-quota-pct">{{ cloudQuotaPercent() }}%</span>
+        </div>
+        <div class="cloud-quota-track"><div class="cloud-quota-fill" :style="{ width: cloudQuotaPercent() + '%' }"></div></div>
+      </div>
       <div class="dlg-toolbar">
         <el-button size="small" :disabled="dlgCloud.stack.length <= 1" @click="cloudUp"><el-icon><Back /></el-icon></el-button>
         <el-button size="small" @click="cloudLoad"><el-icon><Refresh /></el-icon></el-button>
@@ -805,6 +851,14 @@
     <el-dialog v-model="dlgCookieMgr.visible" :title="'Cookie 管理 · ' + (dlgCookieMgr.cloud ? cloudNames[dlgCookieMgr.cloud] : '')" width="760px">
       <div class="dlg-toolbar">
         <el-button type="primary" size="small" @click="cmAdd"><el-icon><Plus /></el-icon>&nbsp;新增 Cookie</el-button>
+        <!-- v1.36.0：网盘 Web 地址（新页签打开）+ 灰色圆形信息图标（点击弹出获取说明，非悬浮） -->
+        <a v-if="cloudWebUrls[dlgCookieMgr.cloud]" class="cloud-web-link"
+           :href="cloudWebUrls[dlgCookieMgr.cloud]" target="_blank" rel="noopener noreferrer"
+           title="在新页签打开该网盘 Web 端">
+          <el-icon><Link /></el-icon>网盘地址
+        </a>
+        <button type="button" class="cloud-help-icon" title="查看凭证获取说明"
+                @click="openCloudHelp(dlgCookieMgr.cloud)">!</button>
         <div class="flex-sp"></div>
         <span class="dlg-footer-hint">
           {{ dlgCookieMgr.cloud === 'xunlei' ? '粘贴网页版 F12 → Network 的 Authorization Bearer 令牌、整段请求头或含 refresh_token 的 JSON；保存后自动换发长期凭据并无人值守续期' : '粘贴自网页版 F12 的完整 Cookie' }}；「选用」决定各项目未单独指定时默认使用的凭据
@@ -840,6 +894,41 @@
       </el-table>
       <template #footer>
         <el-button @click="dlgCookieMgr.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ v1.36.0 凭证获取说明（点击信息图标弹出；右上叉与「知道了」都可关闭） ============ -->
+    <el-dialog v-model="dlgCloudHelp.visible" :title="cloudHelpTitle()" width="540px" align-center class="cloud-help-dialog">
+      <div class="cloud-help-body">
+        <p class="cloud-help-lead">请先打开
+          <a v-if="cloudWebUrls[dlgCloudHelp.cloud]" :href="cloudWebUrls[dlgCloudHelp.cloud]"
+             target="_blank" rel="noopener noreferrer" class="cloud-help-link">
+            {{ cloudNames[dlgCloudHelp.cloud] || '网盘' }} Web 端
+          </a>
+          并登录，然后按下面的步骤获取凭证：
+        </p>
+        <div class="cloud-help-url">{{ cloudWebUrls[dlgCloudHelp.cloud] || '' }}</div>
+        <ol v-if="dlgCloudHelp.cloud !== 'xunlei'" class="cloud-help-steps">
+          <li>按 <b>F12</b> 打开浏览器开发者工具，切换到 <b>Network（网络）</b> 面板。</li>
+          <li>刷新页面，在请求列表里任选一条发往该网盘域名的请求。</li>
+          <li>在该请求的 <b>Headers（请求头）</b> 中找到 <code>Cookie</code> 字段，复制整段值。</li>
+          <li>回到「Cookie 管理」点「新增 Cookie」，把整段内容粘贴进去并保存。</li>
+        </ol>
+        <ol v-else class="cloud-help-steps">
+          <li>登录 <b>pan.xunlei.com</b> 后按 <b>F12</b> 打开开发者工具，切换到 <b>Network（网络）</b> 面板。</li>
+          <li>刷新页面，在请求列表里任选一条发往迅雷云盘接口的请求。</li>
+          <li>在该请求的 <b>Headers（请求头）</b> 中复制 <code>Authorization</code> 请求头 / <b>Bearer 令牌</b>。</li>
+          <li>迅雷云盘用的是 <b>Authorization 令牌，不是 Cookie</b>；把它粘贴到「新增 Cookie」里保存，工具会自动换发长期凭据。</li>
+        </ol>
+        <div class="cloud-help-note">
+          <el-icon><InfoFilled /></el-icon>
+          <span>{{ dlgCloudHelp.cloud !== 'xunlei'
+            ? '复制时请包含完整的 Cookie 键值对，不要只复制其中某几个字段；「选用」决定项目默认使用哪条凭据。'
+            : '若粘贴的是整段请求头或含 refresh_token 的 JSON，工具也能自动识别；保存后点「检测」即可固化为长期凭据。' }}</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button type="primary" @click="dlgCloudHelp.visible = false">知道了</el-button>
       </template>
     </el-dialog>
 
@@ -1790,6 +1879,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.35.0"></script>
+  <script src="/app.js?v=1.36.0"></script>
 </body>
 </html>

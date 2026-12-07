@@ -44,8 +44,14 @@ from . import tags
 from . import media
 from .engine import ffmpeg_path
 
-SOURCE_IDS = ("local",) + tuple(config.CLOUD_IDS)
-CLOUD_NAMES = dict(config.CLOUD_NAMES)
+# v1.36.0：网盘列表改为动态读取 —— 插件在启动时 install() 追加新网盘后，
+# 播放器来源校验与显示名称也必须能自动识别，不能在模块 import 时就把列表定死。
+def all_source_ids():
+    return ("local",) + tuple(config.CLOUD_IDS)
+
+
+SOURCE_IDS = all_source_ids()          # 兼容旧引用（内置来源的静态快照）
+CLOUD_NAMES = config.CLOUD_NAMES       # 共享引用：插件新增网盘名称原地可见
 
 PROVIDER_TTL = 300.0   # Provider 实例（含登录态会话）缓存 5 分钟
 NODE_TTL = 30.0        # 云盘目录列表缓存 30 秒，避免 Range 请求反复打列目录接口
@@ -268,7 +274,7 @@ def _local_root(project: str):
 
 def player_directories(project: str, cloud: str, source: str, refresh: bool = False) -> dict:
     """返回当前来源可切换的目录（根目录 + 一级子目录），失败返回 error 文本。"""
-    if source not in SOURCE_IDS:
+    if source not in all_source_ids():
         return {"dirs": [], "error": f"未知来源：{source}"}
     if refresh:
         clear_source_cache(project, source)
@@ -312,7 +318,7 @@ def player_dir_children(project: str, cloud: str, source: str, dir_id: str,
     本地 id = 相对同步目录的多级路径；云盘 id = ``上级 trail|当前目录 id``。
     前端据此渲染多级目录树，任意层级选中后即可加载该目录的视频列表。
     """
-    if source not in SOURCE_IDS:
+    if source not in all_source_ids():
         return {"children": [], "error": f"未知来源：{source}"}
     if refresh:
         clear_source_cache(project, source)
@@ -446,7 +452,7 @@ def _cloud_videos(project: str, cloud: str, source: str, dir_id: str, refresh: b
 
 
 def player_videos(project: str, cloud: str, source: str, dir_id: str, refresh: bool = False) -> dict:
-    if source not in SOURCE_IDS:
+    if source not in all_source_ids():
         return {"items": [], "error": f"未知来源：{source}"}
     if refresh:
         clear_source_cache(project, source)
@@ -713,7 +719,7 @@ def player_stream(project: str, cloud: str, source: str, dir_id: str, file_id: s
                   filename: str, range_header: str | None, transcode: int = 0,
                   refresh_links: bool = False):
     """播放器视频流：本地复用 media.py（含自动转码），云盘走直链 Range 代理。"""
-    if source not in SOURCE_IDS:
+    if source not in all_source_ids():
         raise MediaError(f"未知来源：{source}")
     if source == "local":
         sub = _safe_local_rel(dir_id)

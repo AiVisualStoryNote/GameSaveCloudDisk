@@ -363,7 +363,16 @@ def single_info(data: dict, line_id: str | None, page_url: str) -> dict:
 
 
 def resolve(url: str, mode: str = "series", line_id: str | None = None) -> dict:
-    """两阶段统一入口（见模块文档）。失败返回 stage=fallback，由调用方回退。"""
+    """两阶段统一入口（见模块文档）。失败返回 stage=fallback，由调用方回退。
+
+    v1.36.0：插件优先。插件返回 stage=content / lines 时直接采用（可自带线路、季、
+    选集与真实直链）；插件返回 fallback 或空插件目录时，内置剧集站解析原样执行。
+    """
+    from .. import plugins as plugin_hub
+
+    plugin_result = plugin_hub.dispatch("resolve_vod", url, mode, line_id)
+    if plugin_result and plugin_result.get("stage") != "fallback":
+        return plugin_result
     if not is_vod_candidate(url):
         return {"stage": "fallback", "scheme": "", "reason": "非剧集站播放页"}
     try:

@@ -42,7 +42,16 @@ class ListSourceError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 def detect_list_kind(url: str) -> dict | None:
-    """识别列表地址；返回 kind 描述 dict，未识别出专用列表时返回 None（走通用兜底）。"""
+    """识别列表地址；返回 kind 描述 dict，未识别出专用列表时返回 None（走通用兜底）。
+
+    v1.36.0：优先让插件接管（插件返回的 kind 必须带 ``plugin`` 字段）；
+    空插件目录时 dispatch 返回 None，以下内置规则原样执行。
+    """
+    from .. import plugins as plugin_hub
+
+    plugin_kind = plugin_hub.dispatch("detect_list_kind", url)
+    if plugin_kind:
+        return plugin_kind
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower().rstrip(".")
     path = parsed.path.rstrip("/")
@@ -765,7 +774,18 @@ def _bilibili_space_more(context: dict, cookies: dict | None = None) -> dict:
 # ---------------------------------------------------------------------------
 
 def preview(kind: dict, cookies: dict | None = None, cookiefile: str | None = None) -> dict:
-    """列表首页预览。cookies: 平台 Cookie 字段 dict；cookiefile: YouTube 用的 Netscape 文件路径。"""
+    """列表首页预览。cookies: 平台 Cookie 字段 dict；cookiefile: YouTube 用的 Netscape 文件路径。
+
+    v1.36.0：kind 带 ``plugin`` 字段时精确路由到该插件的 preview 钩子；插件异常不外溢，
+    转成面向用户的解析错误（不影响内置解析链路）。
+    """
+    if str((kind or {}).get("plugin") or "").strip():
+        from .. import plugins as plugin_hub
+
+        result = plugin_hub.dispatch_by_kind("preview", kind, cookies=cookies, cookiefile=cookiefile)
+        if result is None:
+            raise ListSourceError("插件未能解析该列表地址，请确认插件已正确安装且站点可访问")
+        return result
     kind_name = kind.get("kind")
     if kind_name == "youtube":
         return _youtube_preview(kind, cookiefile)
@@ -786,7 +806,17 @@ def preview(kind: dict, cookies: dict | None = None, cookiefile: str | None = No
 
 def more(context_kind: str, context: dict, cookies: dict | None = None,
          cookiefile: str | None = None) -> dict:
-    """下一页。context 为 preview 返回的翻页上下文。"""
+    """下一页。context 为 preview 返回的翻页上下文。
+
+    v1.36.0：context 带 ``plugin`` 字段时路由到该插件的 more 钩子。
+    """
+    if str((context or {}).get("plugin") or "").strip():
+        from .. import plugins as plugin_hub
+
+        result = plugin_hub.dispatch_by_kind("more", context, cookies=cookies, cookiefile=cookiefile)
+        if result is None:
+            raise ListSourceError("插件加载更多失败，请重新解析该列表")
+        return result
     if context_kind == "youtube":
         return _youtube_more(context, cookiefile)
     if context_kind == "douyin_user":

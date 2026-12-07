@@ -88,7 +88,9 @@ except (TypeError, ValueError):
     UPDATE_TIMEOUT = 20
 UPDATE_FALLBACK_TO_GITHUB = bool(UPDATE_CONFIG["fallback_to_github"])
 
-CLOUD_IDS = ("baidu", "quark", "xunlei")
+# v1.36.0：改为 list —— 插件声明新网盘 provider 时由 plugins.install() 原地 append，
+# 前端通过 GET /api/plugins/meta 动态扩展页签；内置三家行为保持不变。
+CLOUD_IDS = ["baidu", "quark", "xunlei"]
 CLOUD_NAMES = {"baidu": "百度网盘", "quark": "夸克网盘", "xunlei": "迅雷云盘"}
 
 

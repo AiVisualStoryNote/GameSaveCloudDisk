@@ -1,0 +1,47 @@
+{
+  "id": "kpkuang",
+  "name": "看片狂人线路 / 剧集解析",
+  "version": "1.0.0",
+  "description": "解析看片狂人播放页公开的线路列表与选集清单：有线路时先展示线路，选定后按「第几季 / 第几集」分栏列出全部选集；只读取播放线路与选集节点，排除页面广告与导航链接。播放源若使用加密播放，则不解密、不绕过，如实提示并交回通用下载链路。",
+  "enabled": true,
+  "requires_cookie": false,
+  "cookie_hint": "本插件只读站点公开播放页，无需录入 Cookie。",
+  "capabilities": {
+    "scheme": true,
+    "platform": true,
+    "list": true,
+    "series": true,
+    "single": true,
+    "media": true,
+    "provider": false
+  },
+  "hosts": ["kpkuang.de"],
+  "platform": {
+    "id": "kpkuang",
+    "label": "看片狂人",
+    "hosts": ["kpkuang.de"],
+    "required": [],
+    "optional": [],
+    "cookie_domain": ""
+  },
+  "schemes": [
+    {
+      "id": "kpkuang_lines",
+      "group": "plugin",
+      "name": "看片狂人 · 多线路优先解析",
+      "desc": "解析播放页 al-episode-line 线路节点，列出每条线路名称、provider 与该线路的选集数量；先选线路再解析该线路的选集，避免把不同线路的集数混在一起。",
+      "match": "www.kpkuang.de/vodplay/<id>-<sid>-<nid>.html 播放页",
+      "scopes": ["单视频", "普通列表", "剧集列表"],
+      "is_new": true
+    },
+    {
+      "id": "kpkuang_series",
+      "group": "plugin",
+      "name": "看片狂人 · 季 / 集选集解析",
+      "desc": "从选集标题（如 S1_EP1_中文字幕、第01集）解析出第几季与第几集，按季分栏展示；仅取 al-episode 选集节点，自动排除页面广告位、导航与下载按钮链接。",
+      "match": "看片狂人播放页的选集链接 /vodplay/<id>-<sid>-<nid>.html",
+      "scopes": ["普通列表", "剧集列表"],
+      "is_new": true
+    }
+  ]
+}

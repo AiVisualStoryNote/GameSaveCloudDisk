@@ -16,8 +16,9 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-# 支持凭证的平台（通用平台无凭证，识别不出四个平台时归为通用）
-PLATFORMS = ("bilibili", "douyin", "xiaohongshu", "youtube")
+# 支持凭证的平台（通用平台无凭证，识别不出以下平台时归为通用）
+# v1.36.0：改为 list —— 插件安装时会原地 append 新平台，已 import 本对象的模块共享同一引用。
+PLATFORMS = ["bilibili", "douyin", "xiaohongshu", "youtube"]
 
 PLATFORM_LABELS = {
     "bilibili": "哔哩哔哩",

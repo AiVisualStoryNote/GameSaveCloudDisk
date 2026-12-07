@@ -105,14 +105,20 @@ GROUP_LABELS = {
     "single": "单视频解析",
     "list": "普通列表解析",
     "common": "通用与兜底",
+    # v1.36.0：插件扩展分组。仅当 plugins/ 中存在贡献 schemes 的插件时该组才有内容；
+    # 空插件目录时下方 if items 会跳过，抽屉保持与旧版完全一致，不显示任何扩展说明。
+    "plugin": "插件扩展解析方案",
 }
 
 
 def scheme_list() -> dict:
-    """返回抽屉所需结构（按分组，带数量统计）。"""
+    """返回抽屉所需结构（按分组，带数量统计）；v1.36.0 起合并插件贡献的方案。"""
+    from .. import plugins as plugin_hub  # 局部导入，避免模块加载期循环依赖
+
+    all_schemes = list(SCHEMES) + plugin_hub.scheme_items()
     groups = []
     for gid, label in GROUP_LABELS.items():
-        items = [s for s in SCHEMES if s["group"] == gid]
+        items = [s for s in all_schemes if s.get("group") == gid]
         if items:
             groups.append({"id": gid, "label": label, "items": items})
-    return {"total": len(SCHEMES), "groups": groups}
+    return {"total": len(all_schemes), "groups": groups}

@@ -1,0 +1,94 @@
+{
+  "version": "1.36.0",
+  "date": "2026-12-07",
+  "title": "免责声明首次同意 / Cookie 网盘地址与获取说明 / 通用插件体系与爱奇艺·看片狂人插件 / 网盘容量显示 / 同步目录同名文件夹",
+  "summary": "本版围绕「可扩展 + 合规」两条主线做了较大增强。① 支持开发者对话框底部新增独立免责声明区，首次使用必须点「同意并使用」才能使用工具；点「不同意」立即锁定全部业务 API 并关闭本地服务，同意状态持久化到 save_proj/data，之后查看捐助时显示「用户已同意」打勾标记。② Cookie 管理对话框顶部新增「网盘地址」链接（百度 / 夸克 / 迅雷三个 Web 端）与灰色圆形信息图标，点击图标弹出按网盘动态切换的凭证获取说明（百度/夸克复制 Cookie 请求头，迅雷复制 Authorization Bearer 令牌），右上叉与「知道了」都可关闭。③ 新增工程根目录 plugins/ 插件体系：声明式 plugin.json + 可选 plugin.py 钩子，槽位覆盖解析方案抽屉、下载器平台下拉、列表/剧集/单视频解析、真实直链解析与未来网盘 provider 扩展；插件目录为空或加载失败时界面零变化，故障严格隔离。随版提供两个示例插件：爱奇艺（移动版公开 SSR + 公开播放流接口，取得无广告正片 M3U8，剧集模式解析第几季/第几集）与看片狂人（23 条线路优先、按季/集分栏、排除页面广告节点）。④ 备份目标目录对话框顶部在 Cookie 有效时显示网盘容量（已用/总容量 + 进度条）。⑤ 本地同步目录资源管理器新增「新建项目同名文件夹」绿色按钮。⑥ 新增 docs/plugins/ 四份插件开发文档并同步 README / 使用说明 / API 文档。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "免责声明与首次同意：misc.py 新增 GET/POST /api/app/disclaimer、/agree、/reject；同意/拒绝标记落在 save_proj/data（.disclaimer_agreed / .disclaimer_rejected，属用户数据不入库）。拒绝时立即把全部业务 API 锁为 403 DISCLAIMER_REJECTED（保留免责声明接口以便重新同意），并延迟关闭本地服务进程；重启后标记仍在则再次强制要求同意"
+    },
+    {
+      "type": "feature",
+      "desc": "支持开发者对话框改造：底部新增独立暗色免责声明框（冷灰字体、描边、可滚动），与上方暖色支持语明显区分；首次 consent 模式禁用关闭按钮/点遮罩/Esc，底部为「不同意」+「同意并使用」；常规 normal 模式保留「关闭」并在免责声明下方显示绿色打勾「用户已同意」；全屏锁定遮罩 Teleport 到 body 并给出「重新阅读并同意」入口"
+    },
+    {
+      "type": "feature",
+      "desc": "Cookie 管理对话框顶部新增「网盘地址」链接（百度 pan.baidu.com/disk/main#/index?category=all、夸克 pan.quark.cn/list#/list/all、迅雷 pan.xunlei.com/，新页签打开）与灰色圆形感叹号信息按钮；点击图标弹出说明对话框（非悬浮冒泡），按当前网盘动态切换文案：百度/夸克走 F12 → Network → 刷新 → 复制 Cookie 请求头，迅雷走复制 Authorization 请求头 / Bearer 令牌（明确「不是 Cookie」）；右上叉与底部「知道了」均可关闭"
+    },
+    {
+      "type": "feature",
+      "desc": "新增通用插件体系 passion/app/core/plugins/：扫描 plugins/<id>/plugin.json 与可选 plugin.py，用 importlib 按文件路径加载；清单字段含 id/name/version/description/enabled/requires_cookie/cookie_hint/capabilities/hosts/platform/schemes/providers；钩子 match/detect_list_kind/preview/more/resolve_vod/resolve_media 全部可选，dispatch 按 URL 匹配顺序调用并返回第一个非空结果，异常逐插件隔离不影响主程序"
+    },
+    {
+      "type": "feature",
+      "desc": "插件槽位接入主程序：schemes.scheme_list() 合并插件 schemes（新增 plugin 分组，空插件时不产生该组）；platforms.install() 原地更新 PLATFORMS/PLATFORM_LABELS/PLATFORM_HOSTS/FIELD_DEFINITIONS/REQUIRED_KEYS/COOKIE_DOMAINS（PLATFORMS 与 CLOUD_IDS 由 tuple 改 list）；list_sources.detect_list_kind/preview/more、vod_series.resolve、video_info、start_download(_pluginize 并发直链转换) 全部先走插件槽位；registry.PROVIDERS 与 config.CLOUD_IDS 预留新网盘 provider 槽位"
+    },
+    {
+      "type": "feature",
+      "desc": "空插件目录零影响：/api/plugins/meta 在空目录时返回全空结构，前端 applyPluginMeta() 保持内置默认值，解析方案抽屉不出现 plugin 分组、平台下拉不出现额外选项、网盘页签不新增、界面不显示任何「插件/扩展」说明；插件加载失败只记入 errors 供诊断，不阻断服务"
+    },
+    {
+      "type": "feature",
+      "desc": "爱奇艺插件：解析 www.iqiyi.com/v_xxx.html → m.iqiyi.com 移动版公开 SSR 初始状态，取 videoInfo/albumInfo/videoList.videos 的剧名、第几季、第几集、qipuId(tvid)/vid/封面；无线路时直接返回 stage=content 的季分组与选集（实测「哆啦A梦 第2季」50 集）；单视频与列表在开始下载前通过公开 tmts 播放流接口（md5(tm+KEY+tvid) 签名，返回 var tvInfoJs JSONP）取得正片 M3U8，优先 m3utx 并过滤 qd_index!=vod / 广告分片，实测 84 分片全为 qd_index=vod、无 DISCONTINUITY，广告由播放器前端单独加载不在正片流中"
+    },
+    {
+      "type": "feature",
+      "desc": "看片狂人插件：解析播放页 al-episode-line 线路节点（实测 23 条线路，含 provider/label/集数），有线路时先返回 stage=lines 供用户选择；选定线路后按选集标题（S1_EP1_中文字幕 / 第01集）解析第几季第几集并分栏（实测「第1季」20 集）；只取 class=al-episode 选集节点，排除导航、分享、下载按钮与广告位链接；第三方播放源使用 AES-256-GCM 加密负载 + PoW/指纹验证，插件不解密不绕过，仅读取公开元数据并如实提示，把原始播放页交回通用下载链路兜底"
+    },
+    {
+      "type": "feature",
+      "desc": "前端 dlpProbe() 新增 stage=content 分支：插件站点无线路时不回退到普通解析，直接展示季 tab 与选集清单，避免丢失多季分组；平台下拉按 /api/plugins/meta 动态追加「爱奇艺 / 看片狂人」，detectDlPlatform() 合并插件 hosts，dlPlatformLabel() 兼容插件平台；applyPluginMeta() 预留新网盘页签自动追加并初始化按页签分片状态"
+    },
+    {
+      "type": "feature",
+      "desc": "备份目标目录对话框顶部显示网盘容量：openCloudBrowser() 并行调用现有 GET /api/cloud/{cloud}/account，Cookie 有效且 total>0 时展示「已用 X / 总容量 Y」与百分比进度条；读取失败或平台不提供容量（迅雷 total=0）静默隐藏，不影响浏览"
+    },
+    {
+      "type": "feature",
+      "desc": "本地同步目录资源管理器「新建文件夹」右侧新增绿色「新建项目同名文件夹」按钮（expMkdirProject）：在当前目录下创建与当前项目同名文件夹，复用 /api/local/mkdir；已存在同名文件夹时提示「已存在，可直接选用」而非报错，样式沿用备份目标同名按钮的绿色边框透明背景"
+    },
+    {
+      "type": "refactor",
+      "desc": "静态资源版本参数升级到 ?v=1.36.0；main.py startup 调用 plugins.install() 并包裹异常保护，新增 /api/plugins/meta 与 /api/plugins/reload 路由；请求中间件在免责声明被拒绝时统一拦截业务 API"
+    },
+    {
+      "type": "chore",
+      "desc": "pack_release.py 的 COPY_TOP 新增 plugins/，确保发布包随附爱奇艺 / 看片狂人插件；随包「使用说明.txt」补写首次《免责声明》须点「同意并使用」的提示并顺延步骤编号"
+    },
+    {
+      "type": "docs",
+      "desc": "新增 docs/plugins/ 四份文档：01-插件体系总览、02-解析方案插件开发规范（清单字段/钩子签名/返回结构/调试）、03-网盘插件开发规范（provider 槽位与 CloudProvider 接口）、04-合规与免责说明；README 顶部版本徽章与当前版本行同步 v1.36.0、新增插件扩展开发章节与功能条目；docs/04 补充 8.14 插件与免责声明接口；docs/使用说明.md 补充五项功能的使用说明；docs/06 顶部追加 v1.36.0 变更"
+    }
+  ],
+  "files": [
+    "passion/app/core/plugins/__init__.py",
+    "passion/app/api/plugins.py",
+    "passion/app/api/misc.py",
+    "passion/app/api/downloader.py",
+    "passion/app/core/downloader/platforms.py",
+    "passion/app/core/downloader/schemes.py",
+    "passion/app/core/downloader/list_sources.py",
+    "passion/app/core/downloader/vod_series.py",
+    "passion/app/core/downloader/cloud_media.py",
+    "passion/app/config.py",
+    "passion/app/main.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "plugins/iqiyi/plugin.json",
+    "plugins/iqiyi/plugin.py",
+    "plugins/kpkuang/plugin.json",
+    "plugins/kpkuang/plugin.py",
+    "docs/plugins/01-插件体系总览.md",
+    "docs/plugins/02-解析方案插件开发规范.md",
+    "docs/plugins/03-网盘插件开发规范.md",
+    "docs/plugins/04-合规与免责说明.md",
+    "docs/04-API接口说明文档.md",
+    "docs/使用说明.md",
+    "docs/06-视频下载器功能设计.md",
+    "README.md",
+    "pack_release.py",
+    ".versions/1.36.0.json"
+  ]
+}

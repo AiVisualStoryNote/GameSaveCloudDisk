@@ -1,4 +1,7 @@
-"""杂项 API：捐赠二维码展示、首次运行标记、服务实例标识。"""
+"""杂项 API：捐赠二维码展示、首次运行标记、免责声明同意状态、服务实例标识。"""
+import os
+import signal
+import threading
 import time
 import uuid
 
@@ -13,9 +16,42 @@ router = APIRouter(tags=["misc"])
 DONATE_QR_PATH = config.ROOT_DIR / "help" / "wxzf.jpg"
 # 首次运行标记：本机状态文件（点开头隐藏文件，随 save_proj/data 被 .gitignore 忽略，不进 Git）
 FIRST_RUN_FLAG_PATH = config.DATA_DIR / ".first_run_done"
+# 免责声明状态（v1.36.0）：同意 / 拒绝标记均落在 save_proj/data，属用户数据，不进 Git
+DISCLAIMER_AGREED_PATH = config.DATA_DIR / ".disclaimer_agreed"
+DISCLAIMER_REJECTED_PATH = config.DATA_DIR / ".disclaimer_rejected"
+DISCLAIMER_VERSION = "1.36.0"
 # 服务实例标识：进程启动（模块加载）时生成，每次重启必然变化；
 # 前端定时比对，发现变化即服务重启过 → 自动刷新页面（自动更新重启后免手动刷新）
 BOOT_ID = uuid.uuid4().hex[:12]
+
+# 运行期「已拒绝」状态：拒绝后所有业务 API 立即锁定，即使服务进程尚未退出
+_REJECTED = DISCLAIMER_REJECTED_PATH.exists()
+
+DISCLAIMER_TEXT = (
+    "1. 本工具（GameSaveCloudDisk）及其源代码仅供个人学习与技术研究使用，"
+    "不提供任何商业担保；作者不对工具的适用性、稳定性或使用结果作明示或默示承诺。\n"
+    "2. 欢迎在学习研究的基础上，借助 AI 或自行编码对本项目进行二次开发，"
+    "扩展或研发您所需要的功能；您在原工程之外自行实现、修改或引入的功能，"
+    "均由您独立负责，与原作者及本项目无关。\n"
+    "3. 使用本工具及其任何衍生功能时，您应自觉遵守所在国家/地区的法律法规、"
+    "目标平台的服务条款、第三方服务规则，以及著作权和相关知识产权法律规定；"
+    "不得用于侵犯他人合法权益、未经授权访问、传播或下载受保护内容等用途。\n"
+    "4. 因您扩展、改造、分发本工具，或使用方式违反上述约定而引起的任何纠纷、处罚或损失"
+    "（包括但不限于直接损失、间接损失、数据丢失、账号受限、第三方索赔），"
+    "均由您自行承担，作者不承担任何责任。\n"
+    "5. 点击「同意并使用」即表示您已完整阅读、理解并接受本声明全部条款；"
+    "若不同意，本工具的本地服务将立即停止，必须同意后方可继续使用。"
+)
+
+
+def is_rejected() -> bool:
+    """供 main.py 的请求中间件调用：拒绝状态是否生效（运行期标记优先，兼容重启）。"""
+    return _REJECTED or DISCLAIMER_REJECTED_PATH.exists()
+
+
+def is_disclaimer_path(path: str) -> bool:
+    """免责声明相关接口必须始终可用，否则用户无法重新同意以解锁。"""
+    return path.startswith("/api/app/disclaimer")
 
 
 @router.get("/donate/qr")
@@ -29,9 +65,87 @@ def donate_qr():
     return FileResponse(str(DONATE_QR_PATH), media_type="image/jpeg")
 
 
+# ---------------------------------------------------------------------------
+# 免责声明（v1.36.0）
+# ---------------------------------------------------------------------------
+
+
+def _write_flag(path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def _remove_flag(path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@router.get("/app/disclaimer")
+def get_disclaimer():
+    """查询免责声明同意状态与文案；前端据此决定是否弹出强制同意对话框。"""
+    agreed = DISCLAIMER_AGREED_PATH.exists()
+    return {
+        "agreed": agreed,
+        "rejected": is_rejected(),
+        "required": not agreed,
+        "version": DISCLAIMER_VERSION,
+        "text": DISCLAIMER_TEXT,
+    }
+
+
+@router.post("/app/disclaimer/agree")
+def agree_disclaimer():
+    """点击「同意并使用」：持久化同意状态，解除拒绝锁定。"""
+    global _REJECTED
+    _write_flag(DISCLAIMER_AGREED_PATH, f"{DISCLAIMER_VERSION} {time.strftime('%Y-%m-%d %H:%M:%S')}")
+    _remove_flag(DISCLAIMER_REJECTED_PATH)
+    _REJECTED = False
+    # 兼容旧版首次运行标记：避免同意后又被旧的「支持开发者」自动弹窗打扰
+    if not FIRST_RUN_FLAG_PATH.exists():
+        _write_flag(FIRST_RUN_FLAG_PATH, time.strftime("%Y-%m-%d %H:%M:%S"))
+    return {"ok": True, "agreed": True}
+
+
+def _shutdown_worker() -> None:
+    """延迟关闭本地服务；期间用户若重新同意则取消关闭。"""
+    time.sleep(2.0)
+    if not DISCLAIMER_REJECTED_PATH.exists():
+        return  # 用户已重新同意，取消关闭
+    try:
+        os.kill(os.getpid(), signal.SIGTERM)
+    except Exception:  # noqa: BLE001 - 关闭失败时业务 API 仍已被中间件锁死
+        pass
+
+
+@router.post("/app/disclaimer/reject")
+def reject_disclaimer():
+    """点击「不同意」：立即锁定全部业务 API，并在短暂延迟后关闭本地服务。
+
+    写清楚「必须同意才能使用」：即便服务进程未成功退出，重启后拒绝标记仍在，
+    启动即再次要求同意，未同意前无法调用任何业务接口。
+    """
+    global _REJECTED
+    _remove_flag(DISCLAIMER_AGREED_PATH)
+    _write_flag(DISCLAIMER_REJECTED_PATH, time.strftime("%Y-%m-%d %H:%M:%S"))
+    _REJECTED = True
+    threading.Thread(target=_shutdown_worker, daemon=True, name="gscd-disclaimer-shutdown").start()
+    return {
+        "ok": True,
+        "shutdown": True,
+        "message": "您未同意《免责声明》，本地服务即将停止。必须同意《免责声明》才能使用本工具。",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 原有接口（保留兼容）
+# ---------------------------------------------------------------------------
+
+
 @router.get("/app/first-run")
 def get_first_run():
-    """是否首次运行（尚无使用标记）。"""
+    """是否首次运行（尚无使用标记）。v1.36.0 起由前端优先走 /app/disclaimer。"""
     return {"first_run": not FIRST_RUN_FLAG_PATH.exists()}
 
 

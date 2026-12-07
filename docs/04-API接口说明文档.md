@@ -1042,3 +1042,157 @@ History 条目（实测结构）：
 - `下载记录.json` 固定上传到**基础目录**（`sub_dir` 或备份目标目录根），不进各页签子目录。
 - 前端「上传记录到网盘」按钮取消「未选子目录时禁用」的限制；子目录选择对话框新增「使用根目录（不选择子目录）」按钮，等价于 `PUT /settings {"sub_dir": null}`。
 
+### 8.14 插件体系、免责声明与界面扩展接口（v1.36.0）
+
+本节描述 v1.36.0 新增的 `api/plugins.py`、`api/misc.py` 免责声明相关接口，以及插件槽位对**既有下载器接口**的影响。插件体系是可选扩展：`plugins/` 为空时本节所有接口返回全空结构，主程序行为与界面和未引入插件体系时完全一致（详见 [docs/plugins/01-插件体系总览.md](plugins/01-插件体系总览.md)）。
+
+#### 8.14.1 `GET /api/plugins/meta` — 插件界面元数据
+
+前端启动时调用一次，据此动态扩展平台下拉、「查看解析方案」抽屉分组与未来的网盘页签；**不缓存到用户数据**，每次随服务启动重新扫描 `plugins/`。
+
+```json
+{
+  "total": 2,
+  "schemes_count": 4,
+  "plugins": [
+    {
+      "id": "iqiyi",
+      "name": "爱奇艺公开流解析",
+      "version": "1.0.0",
+      "description": "移动版公开 SSR + 公开播放流接口……",
+      "requires_cookie": false,
+      "cookie_hint": "",
+      "capabilities": { "single": true, "list": true, "series": true, "lines": false },
+      "status": "ok",
+      "error": ""
+    }
+  ],
+  "platforms": [
+    {
+      "id": "iqiyi",
+      "label": "爱奇艺",
+      "hosts": ["iqiyi.com", "iqiyi.cn"],
+      "required": [],
+      "optional": [],
+      "cookie_domain": "",
+      "requires_cookie": false,
+      "cookie_hint": ""
+    }
+  ],
+  "clouds": [
+    {
+      "id": "mycloud",
+      "name": "我的云盘",
+      "provider_class": "provider:MyCloudProvider",
+      "web_url": "https://pan.example.com/disk/main"
+    }
+  ],
+  "errors": []
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `total` | 扫描到的插件总数（含加载失败的） |
+| `schemes_count` | 所有插件贡献的解析方案条目数 |
+| `plugins[]` | 每个插件的清单摘要；`status=error` 时 `error` 为中文诊断信息，**该插件不影响其它插件与主程序** |
+| `platforms[]` | 追加到下载器「自动识别」平台下拉的项；`hosts` 供 URL 自动识别合并，`requires_cookie=false` 时不会生成 cookiefile |
+| `clouds[]` | 预留的新网盘 provider 槽位；仅在插件同时提供可用 `provider_class` 实现时才真正接入工厂 |
+| `errors[]` | `[{"id": "<插件id>", "error": "..."}]`，清单损坏 / import 失败 / 钩子异常均记录在此 |
+
+空插件目录时返回 `{"total": 0, "schemes_count": 0, "plugins": [], "platforms": [], "clouds": [], "errors": []}`，前端 `applyPluginMeta()` 保持内置硬编码默认值，界面不出现任何「插件 / 扩展」字样、不新增下拉项或网盘页签。
+
+#### 8.14.2 `POST /api/plugins/reload` — 运行时热重载
+
+改完 `plugins/` 内的清单或代码后无需重启服务即可重新扫描并合并槽位，可重复调用。
+
+```json
+{
+  "ok": true,
+  "installed": {
+    "platforms": ["iqiyi", "kpkuang"],
+    "clouds": [],
+    "errors": []
+  },
+  "meta": { "…": "同 GET /api/plugins/meta 的完整响应" }
+}
+```
+
+`install()` 会 `load(force=True)` 重新读取清单，并把平台 **原地** 合并进 `platforms.PLATFORMS`（v1.36.0 起为 `list`）、`PLATFORM_LABELS` / `PLATFORM_HOSTS` / `FIELD_DEFINITIONS` / `REQUIRED_KEYS` / `COOKIE_DOMAINS`；新网盘则写入 `config.CLOUD_IDS`（同样由 tuple 改 list）、`CLOUD_NAMES` 与 `registry.PROVIDERS`。已 import 这些对象的模块共享同一引用，自动生效。重复调用不会重复追加（`pid in PLATFORMS` / `cid in CLOUD_IDS` 时跳过）。
+
+#### 8.14.3 免责声明接口（`api/misc.py`）
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/app/disclaimer` | GET | 查询同意状态与文案 |
+| `/api/app/disclaimer/agree` | POST | 同意并使用 |
+| `/api/app/disclaimer/reject` | POST | 不同意（锁定 + 关闭服务） |
+
+**`GET /api/app/disclaimer` 响应：**
+
+```json
+{
+  "agreed": false,
+  "rejected": false,
+  "required": true,
+  "version": "1.36.0",
+  "text": "1. 本工具（GameSaveCloudDisk）及其源代码仅供个人学习与技术研究使用……"
+}
+```
+
+- `required = !agreed`：前端据此在首次启动时把「支持开发者」对话框切为 `consent` 模式（禁用关闭按钮 / 点遮罩 / Esc），必须点「同意并使用」。
+- `text` 为完整免责声明文案（5 条），前端原样渲染在独立免责声明框内，**与上方暖色支持语使用不同字体颜色**。
+
+**`POST /api/app/disclaimer/agree` 响应：** `{"ok": true, "agreed": true}`。写 `save_proj/data/.disclaimer_agreed`（记录版本号与时间）、删除 `.disclaimer_rejected`、清除运行期 `_REJECTED`；兼容性地补写旧 `.first_run_done` 标记，避免同意后又被旧的首次运行捐赠弹窗打扰。之后再次打开「支持开发者」对话框时，免责声明下方显示绿色打勾「用户已同意」。
+
+**`POST /api/app/disclaimer/reject` 响应：**
+
+```json
+{
+  "ok": true,
+  "shutdown": true,
+  "message": "您未同意《免责声明》，本地服务即将停止。必须同意《免责声明》才能使用本工具。"
+}
+```
+
+删除 `.disclaimer_agreed`、写 `.disclaimer_rejected`、置 `_REJECTED=True`，并启动守护线程延迟 2 秒 `SIGTERM` 关闭服务；**这 2 秒内若用户重新同意则取消关闭**。
+
+**拒绝态的请求中间件（`main.py`）：** 只要 `misc.is_rejected()` 为真，所有 `/api/*`（放行 `misc.is_disclaimer_path()` 即 `/api/app/disclaimer*` 前缀）一律返回：
+
+```json
+HTTP 403
+{
+  "code": "DISCLAIMER_REJECTED",
+  "message": "您未同意《免责声明》，本地服务已停止。必须同意《免责声明》才能使用本工具。"
+}
+```
+
+即便服务进程未成功退出、或拒绝标记在重启后仍然存在（`is_rejected()` 兼容磁盘标记），未同意前都无法调用任何业务接口，从而实现「必须同意才能使用」。
+
+#### 8.14.4 插件槽位对既有下载器接口的影响
+
+> 下表中 `GET /platforms`、`POST /start` 等为**相对路径简写**，与本章 8.1～8.13 一致；完整前缀统一为 `/api/projects/{name}/downloader/{cloud}`（例如 `GET /api/projects/日漫七龙珠_比鲁斯/downloader/baidu/platforms`）。`GET /api/cloud/{cloud}/account` 与 `POST /api/local/mkdir` 已是完整路径。
+
+| 既有接口 | v1.36.0 变化 |
+| --- | --- |
+| `GET /platforms` | 平台清单由 `platforms_meta()` 用 `PLATFORM_LABELS.get()` / `FIELD_DEFINITIONS.get()` 生成，自动包含插件平台；「爱奇艺 / 看片狂人」即由此进入「自动识别」下拉 |
+| `GET /parse_schemes` | `schemes.scheme_list()` 合并 `plugin_hub.scheme_items()`，新增 `plugin` 分组「插件扩展解析方案」；空插件不产生该分组 |
+| `POST /parse_list` / `POST /parse_list/more` | `list_sources.detect_list_kind()` 先派发插件 `detect_list_kind`；`preview()` / `more()` 按 `kind.plugin` / `context.plugin` 精确路由插件钩子，返回 `None` 时抛 `ListSourceError`，内置规则不变 |
+| `POST /resolve_vod` | `vod_series.resolve()` 先派发插件 `resolve_vod(url, mode, line_id)`；返回 `stage != "fallback"` 时直接采用。`stage="lines"` 表示先展示线路，`stage="content"` 表示直接展示季 / 选集，插件站点**不会**被误回退到普通解析 |
+| `GET /video_info` | 单视频预览先派发插件 `resolve_media()`，命中即返回 `{"info": ...}` |
+| `POST /start` | 真正启动下载前由 `_pluginize()` 用线程池并发调用插件 `resolve_media()`，把页面地址转换为真实媒体直链；已是 `.m3u8` / `.mp4` 直链或 `direct_url == url` 时原样保留，失败静默交回 yt-dlp 兜底 |
+| `GET /api/cloud/{cloud}/account` | **既有接口**（`cookies.py`），v1.36.0 起前端在备份目标对话框打开时并行读取，`total > 0` 时展示「已用 / 总容量 + 进度条」；`total = 0`（迅雷官方不返回容量）静默隐藏 |
+| `POST /api/local/mkdir` | **既有接口**（`explorer.py`），v1.36.0 起同步目录资源管理器「新建项目同名文件夹」复用；同名目录已存在时返回 `ExplorerError("{name} 已存在")`，前端提示「已存在，可直接选用」而非报错 |
+
+#### 8.14.5 状态文件与用户数据隔离
+
+免责声明相关状态文件全部落在 `save_proj/data/`，属用户数据，被 `.gitignore` 忽略，**绝不入库、不随导出包分发**：
+
+| 文件 | 含义 |
+| --- | --- |
+| `.disclaimer_agreed` | 已同意（内容含版本号与时间戳） |
+| `.disclaimer_rejected` | 已拒绝（重启后仍强制要求同意） |
+| `.first_run_done` | 旧版首次运行标记（兼容保留） |
+
+插件目录 `plugins/` 与文档 `docs/plugins/` 属于代码资产、随版本提交；插件运行期 `__pycache__/` 由 `.gitignore` 忽略。插件**不得**把 Cookie、站点抓取结果或用户数据写入工程目录，实测数据一律放系统 TEMP。
+

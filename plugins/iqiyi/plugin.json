@@ -1,0 +1,47 @@
+{
+  "id": "iqiyi",
+  "name": "爱奇艺公开流解析",
+  "version": "1.0.0",
+  "description": "解析爱奇艺播放页移动版公开 SSR 数据，拿到剧名、第几季、第几集与选集清单；下载时通过平台公开播放流接口取得正片 M3U8（不含播放器前端单独加载的广告段）。无需登录与 Cookie。",
+  "enabled": true,
+  "requires_cookie": false,
+  "cookie_hint": "本插件使用平台匿名公开返回的数据，通常无需录入任何 Cookie；若平台对个别内容要求登录，插件只返回平台公开授权可播放的流。",
+  "capabilities": {
+    "scheme": true,
+    "platform": true,
+    "list": true,
+    "series": true,
+    "single": true,
+    "media": true,
+    "provider": false
+  },
+  "hosts": ["iqiyi.com", "iqiyi.cn"],
+  "platform": {
+    "id": "iqiyi",
+    "label": "爱奇艺",
+    "hosts": ["iqiyi.com", "iqiyi.cn"],
+    "required": [],
+    "optional": [],
+    "cookie_domain": ""
+  },
+  "schemes": [
+    {
+      "id": "iqiyi_series",
+      "group": "plugin",
+      "name": "爱奇艺 · 剧集 / 选集解析",
+      "desc": "读取播放页移动版公开 SSR 初始状态，解析剧名、第几季、第几集与选集清单；有季信息时按「第N季」分栏展示，列表与剧集模式均可直接勾选下载。",
+      "match": "www.iqiyi.com / m.iqiyi.com 的 /v_xxx.html 播放页",
+      "scopes": ["单视频", "普通列表", "剧集列表"],
+      "is_new": true
+    },
+    {
+      "id": "iqiyi_media",
+      "group": "plugin",
+      "name": "爱奇艺 · 公开正片流解析",
+      "desc": "对选集调用平台公开的播放流信息接口，取回平台公开返回的正片 M3U8；播放器前端单独加载的广告段不在该正片流中，插件另对非正片分片做过滤兜底。不伪造会员身份、不破解加密内容。",
+      "match": "爱奇艺播放页（单视频或选集链接）",
+      "scopes": ["单视频", "普通列表", "剧集列表"],
+      "is_new": true
+    }
+  ]
+}
