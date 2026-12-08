@@ -252,8 +252,8 @@ const AppRoot = {
       /* 自动更新 */
       MANUAL_URL: 'https://www.winvpet.top/shop/tools?category=%E5%B8%B8%E7%94%A8%E5%B7%A5%E5%85%B7',
       updateInfo: { has_update: false, latest_version: '', can_auto_update: false, notes: '' },
-      dlgUpdate: { visible: false, latest: '', notes: '' },
-      dlgUpd: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', applyFailed: false, busy: false },
+      dlgUpdate: { visible: false, latest: '', notes: '', source: 'github', sources: [], loading: false },
+      dlgUpd: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', applyFailed: false, busy: false, source: 'github', logs: [] },
       consistencyChecking: { baidu: false, quark: false, xunlei: false },  // 一致性校验进行中标记
       dragProj: null,               // 项目拖拽中：{ name, starred }
       dropHint: null,               // 拖拽插入位置指示：{ group, idx, after }
@@ -423,6 +423,29 @@ const AppRoot = {
     },
     histPageXunlei() {
       return this.histPage('xunlei');
+    },
+    /* v1.49.0 更新渠道：当前选中渠道 / 是否可用 / 提示文案 */
+    currentUpdateSource() {
+      return (this.dlgUpdate.sources || []).find((x) => x.source === this.dlgUpdate.source) || null;
+    },
+    currentSourceReady() {
+      return !!(this.currentUpdateSource && this.currentUpdateSource.ready);
+    },
+    canConfirmUpdate() {
+      return this.currentSourceReady && !this.dlgUpdate.loading;
+    },
+    updateHintText() {
+      const s = this.currentUpdateSource;
+      if (!s) return '';
+      if (s.ready) {
+        if (s.source === 'github') return '';
+        return '确定后会把官方分享转存到你自己的' + s.name + '根目录，再下载 v' + this.dlgUpdate.latest + ' 升级包；转存要求账号保持登录有效。';
+      }
+      if (s.source === 'github') return s.reason || 'GitHub 渠道当前不可用';
+      if (!s.has_cookie) {
+        return s.name + '还没有 Cookie 凭据。网盘更新必须先把它转存到你的网盘，请先在对应网盘页签的「管理 Cookie」中粘贴并选用一条有效凭据。';
+      }
+      return s.reason || (s.name + '渠道当前不可用');
     },
     /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */
     dlTaskRunning() {
@@ -5110,25 +5133,78 @@ const AppRoot = {
         if (!silent) ElMessage.error(e.message);
       }
     },
-    openUpdateDlg() {
+    sourceLogo(s) {
+      return { github: 'GH', baidu: '百', quark: '夸' }[s] || '?';
+    },
+    pickUpdateSource(s) {
+      if (!s) return;
+      this.dlgUpdate.source = s.source;
+    },
+    /* v1.49.0：打开对话框即拉取三渠道状态（只读本地凭据，不发网络请求） */
+    async openUpdateDlg() {
       this.dlgUpdate.latest = this.updateInfo.latest_version;
       this.dlgUpdate.notes = this.updateInfo.notes;
       this.dlgUpdate.visible = true;
+      this.dlgUpdate.loading = true;
+      try {
+        const j = await api('GET', '/api/update/sources');
+        this.dlgUpdate.sources = j.sources || [];
+        const cur = this.dlgUpdate.sources.find((x) => x.source === this.dlgUpdate.source);
+        if (!cur || !cur.ready) {
+          // 默认优先 GitHub；不可用时自动选中第一个可用渠道，方便用户直接确定
+          const firstReady = this.dlgUpdate.sources.find((x) => x.ready);
+          this.dlgUpdate.source = firstReady ? firstReady.source : (cur ? cur.source : 'github');
+        }
+      } catch (e) {
+        this.dlgUpdate.sources = [{
+          source: 'github', name: 'GitHub', ready: !!this.updateInfo.can_auto_update,
+          has_cookie: true, alias: '', reason: this.updateInfo.can_auto_update ? '' : '开发目录运行不支持自动更新',
+          detail: '从 GitHub Release 直接下载',
+        }];
+        this.dlgUpdate.source = 'github';
+      } finally {
+        this.dlgUpdate.loading = false;
+      }
     },
     goManualUpdate() {
       // 新页签打开官网工具页：用户在「常用工具」分类搜索应用名自行下载
       window.open(this.MANUAL_URL, '_blank');
     },
-    async startAutoUpdate() {
+    confirmUpdate() {
+      if (!this.canConfirmUpdate) return;
+      this.startAutoUpdate(this.dlgUpdate.source);
+    },
+    gotoCookieForSource() {
+      const s = this.dlgUpdate.source;
+      this.dlgUpdate.visible = false;
+      if (s === 'baidu' || s === 'quark') {
+        this.activeCloud = s;
+        this.openCookieManager(s);
+      }
+    },
+    async startAutoUpdate(source) {
       if (this.dlgUpd.busy) return;
-      if (!this.updateInfo.can_auto_update) {
-        ElMessage.warning('开发目录运行不支持自动更新，请通过 Git 拉取源码更新');
+      const src = source || this.dlgUpdate.source || 'github';
+      let info = (this.dlgUpdate.sources || []).find((x) => x.source === src);
+      if (!info) {
+        info = { source: src, ready: src === 'github' ? !!this.updateInfo.can_auto_update : true, reason: '' };
+      }
+      if (!info.ready) {
+        if (src === 'github' && !this.updateInfo.can_auto_update) {
+          ElMessage.warning('开发目录运行不支持自动更新，请通过 Git 拉取源码更新');
+        } else {
+          ElMessage.warning(info.reason || '当前更新渠道不可用');
+        }
         return;
       }
       this.dlgUpdate.visible = false;
-      this.dlgUpd = { visible: true, state: 'downloading', percent: 0, downloaded: 0, total: 0, message: '正在连接 GitHub…', error: '', applyFailed: false, busy: true };
+      this.dlgUpd = {
+        visible: true, state: 'downloading', percent: 0, downloaded: 0, total: 0,
+        message: '正在准备更新…', error: '', applyFailed: false, busy: true,
+        source: src, logs: [],
+      };
       try {
-        await api('POST', '/api/update/download');
+        await api('POST', '/api/update/download', { source: src });
       } catch (e) {
         this.dlgUpd.busy = false;
         this.dlgUpd.state = 'error';
@@ -5148,6 +5224,11 @@ const AppRoot = {
         const prev = this.dlgUpd.state;
         this.dlgUpd.state = j.state;
         this.dlgUpd.message = j.message || '';
+        this.dlgUpd.logs = j.logs || [];
+        this.$nextTick(() => {
+          const box = document.querySelector('.upd-log');
+          if (box) box.scrollTop = box.scrollHeight;
+        });
         if (j.state === 'ready') {
           if (prev !== 'ready') {
             // 就绪后自动安装（无需用户再点击）

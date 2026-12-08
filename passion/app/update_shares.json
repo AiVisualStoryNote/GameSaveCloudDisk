@@ -1,0 +1,15 @@
+{
+  "_comment": "自动更新 · 网盘分享源。百度 / 夸克各一份官方分享（内含发布文件夹与版本 ZIP）。客户端把分享转存到用户网盘根目录，再读取其中的版本 ZIP 下载安装。更换分享只需改本文件，不涉及代码。",
+  "links": {
+    "baidu": {
+      "name": "百度网盘",
+      "url": "https://pan.baidu.com/s/1BkgumoBt-o9rz5Hhc2IIsw?pwd=4g25",
+      "pwd": "4g25"
+    },
+    "quark": {
+      "name": "夸克网盘",
+      "url": "https://pan.quark.cn/s/3ebdedcef2c2?pwd=p4u6",
+      "pwd": "p4u6"
+    }
+  }
+}

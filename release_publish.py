@@ -1,0 +1,245 @@
+"""GitHub Release 发布：分卷上传 + 重试 + 校验（仅 GitHub，Gitee 已弃用）。
+
+为什么分卷
+----------
+发布包约 475 MiB（DLSS 5 引擎 DLL 占大头），单个 Release 附件虽然未超 GitHub
+2 GB 上限，但一次 475 MiB 的 PUT 在国内网络下极易中途断开，且 GitHub 的资产
+上传接口不支持断点续传——断了只能整包重来。切成 ~95 MiB 的分卷后：
+- 单卷失败只需重传该卷，成功率高得多；
+- 客户端自动更新逐卷下载（每卷独立断点账本），失败代价同样被压到单卷；
+- 每卷都有独立 SHA256，便于核对。
+
+用法
+----
+    python pack_release.py                      # 先产出 out_exe/GameSaveCloudDisk_v<ver>.zip
+    python release_publish.py --dry-run         # 只打印将上传哪些分卷
+    python release_publish.py                   # 默认按 95 MiB 分卷上传
+    python release_publish.py --split 0         # 不分卷，直接上传完整 ZIP
+
+Token 来源：环境变量 GITHUB_TOKEN 优先，否则从 git credential manager 读取
+（`git credential fill`），绝不写入任何文件、也不打印。
+"""
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+import requests
+
+ROOT = Path(__file__).resolve().parent
+OUT_DIR = ROOT / "out_exe"
+REPO = "AiVisualStoryNote/GameSaveCloudDisk"
+API = f"https://api.github.com/repos/{REPO}"
+UPLOAD = f"https://uploads.github.com/repos/{REPO}"
+CHUNK_MB = 95
+
+
+def _token() -> str:
+    tok = os.environ.get("GITHUB_TOKEN", "").strip()
+    if tok:
+        return tok
+    try:
+        r = subprocess.run(
+            ["git", "credential", "fill"],
+            input="protocol=https\nhost=github.com\n\n",
+            capture_output=True, text=True, encoding="utf-8", timeout=20, cwd=str(ROOT),
+        )
+        for line in (r.stdout or "").splitlines():
+            if line.startswith("password="):
+                return line.split("=", 1)[1].strip()
+    except Exception as e:  # noqa: BLE001
+        print(f"读取 git 凭据失败：{e}")
+    return ""
+
+
+def _headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "GameSaveCloudDisk-Release",
+    }
+
+
+def _release_notes(ver: str) -> str:
+    """从 .versions/<ver>.json 生成发布说明。"""
+    path = ROOT / ".versions" / f"{ver}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return f"# GameSaveCloudDisk v{ver}\n"
+    lines = [f"# GameSaveCloudDisk v{ver}", "", f"**{data.get('title', '')}**", "", data.get("summary", ""), "", "## 变更"]
+    for c in data.get("changes") or []:
+        lines.append(f"- `{c.get('type', 'chore')}` {c.get('desc', '')}")
+    lines += ["", "## 安装说明", "",
+              "发布包采用分卷上传（`GameSaveCloudDisk_v%s.zip.001…`）。下载全部分卷后，" % ver,
+              "用 **7-Zip** 直接打开 `.001` 即可自动合并解压；程序内「自动更新」也会自动下载并合并分卷。"]
+    return "\n".join(lines)
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for c in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(c)
+    return h.hexdigest()
+
+
+def _split_zip(zip_path: Path, chunk_mb: int) -> list:
+    """按 chunk_mb 切分；同名分卷已存在且大小一致时复用（幂等）。"""
+    if chunk_mb <= 0:
+        return [zip_path]
+    size = zip_path.stat().st_size
+    chunk = chunk_mb * 1024 * 1024
+    parts = []
+    with open(zip_path, "rb") as src:
+        idx = 1
+        while True:
+            data = src.read(chunk)
+            if not data:
+                break
+            part = zip_path.with_name(f"{zip_path.name}.{idx:03d}")
+            if not part.exists() or part.stat().st_size != len(data):
+                part.write_bytes(data)
+            parts.append(part)
+            idx += 1
+    print(f"已切分为 {len(parts)} 个分卷（原包 {size / 1024 / 1024:.1f} MiB，每卷 {chunk_mb} MiB）")
+    return parts
+
+
+def _find_release(s: requests.Session, tag: str):
+    r = s.get(f"{API}/releases/tags/{tag}", timeout=30)
+    if r.status_code == 200:
+        return r.json()
+    if r.status_code == 404:
+        return None
+    raise RuntimeError(f"查询 Release 失败 HTTP {r.status_code}: {r.text[:200]}")
+
+
+def _ensure_release(s: requests.Session, tag: str, body: str) -> dict:
+    rel = _find_release(s, tag)
+    if rel:
+        r = s.patch(f"{API}/releases/{rel['id']}", json={"body": body}, timeout=30)
+        if r.status_code != 200:
+            print(f"更新发布说明失败 HTTP {r.status_code}（继续上传资产）")
+        return rel
+    payload = {"tag_name": tag, "name": tag, "body": body, "draft": False, "prerelease": False}
+    r = s.post(f"{API}/releases", json=payload, timeout=60)
+    if r.status_code not in (200, 201):
+        raise RuntimeError(f"创建 Release 失败 HTTP {r.status_code}: {r.text[:300]}")
+    return r.json()
+
+
+def _delete_asset(s: requests.Session, asset_id: int) -> None:
+    r = s.delete(f"{API}/releases/assets/{asset_id}", timeout=30)
+    if r.status_code not in (204, 404):
+        print(f"删除旧资产 {asset_id} 失败 HTTP {r.status_code}")
+
+
+def _upload(s: requests.Session, release_id: int, path: Path, retries: int = 4) -> dict:
+    """上传单个资产（流式 PUT），失败指数退避重试。"""
+    name = path.name
+    q = urllib.parse.urlencode({"name": name})
+    last = ""
+    for attempt in range(1, retries + 1):
+        started = time.monotonic()
+        try:
+            with open(path, "rb") as f:
+                r = s.post(
+                    f"{UPLOAD}/releases/{release_id}/assets?{q}",
+                    headers={"Content-Type": "application/octet-stream"},
+                    data=f, timeout=(30, 3600),
+                )
+            if r.status_code in (200, 201):
+                cost = time.monotonic() - started
+                mb = path.stat().st_size / 1024 / 1024
+                print(f"  ✓ {name}（{mb:.0f} MiB，{cost:.0f}s，{mb / max(cost, 1):.2f} MiB/s）")
+                return r.json()
+            last = f"HTTP {r.status_code}: {r.text[:200]}"
+        except requests.RequestException as e:
+            last = f"{e.__class__.__name__}: {e}"
+        wait = min(60, 4 * (2 ** (attempt - 1)))
+        print(f"  ! {name} 第 {attempt} 次失败（{last}），{wait}s 后重试")
+        time.sleep(wait)
+    raise RuntimeError(f"{name} 上传失败：{last}")
+
+
+def _remote_assets(s: requests.Session, release_id: int) -> dict:
+    r = s.get(f"{API}/releases/{release_id}/assets?per_page=100", timeout=30)
+    r.raise_for_status()
+    return {a["name"]: a for a in r.json()}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="GameSaveCloudDisk GitHub Release 发布（分卷上传）")
+    ap.add_argument("--version", default="", help="版本号，缺省取 .versions 最新")
+    ap.add_argument("--split", type=int, default=CHUNK_MB, help="分卷大小 MiB，0 表示不分卷")
+    ap.add_argument("--dry-run", action="store_true", help="只打印计划，不上传")
+    args = ap.parse_args()
+
+    sys.path.insert(0, str(ROOT / "passion"))
+    from app.core import version as version_core
+
+    ver = args.version.strip() or version_core.current()["version"]
+    tag = f"v{ver}"
+    zip_path = OUT_DIR / f"GameSaveCloudDisk_v{ver}.zip"
+    if not zip_path.is_file():
+        print(f"错误：找不到发布包 {zip_path}，请先运行 python pack_release.py")
+        return 1
+
+    print(f"版本：{tag}")
+    print(f"发布包：{zip_path}（{zip_path.stat().st_size / 1024 / 1024:.1f} MiB）")
+    parts = _split_zip(zip_path, args.split)
+    full_sha = _sha256(zip_path)
+    print(f"完整 ZIP SHA256：{full_sha}")
+
+    token = _token()
+    if not token and not args.dry_run:
+        print("错误：未获取到 GitHub Token（设置 GITHUB_TOKEN 或配置 git 凭据）")
+        return 1
+
+    if args.dry_run:
+        for p in parts:
+            print(f"  计划上传：{p.name}（{p.stat().st_size / 1024 / 1024:.1f} MiB）")
+        return 0
+
+    s = requests.Session()
+    s.headers.update(_headers(token))
+    rel = _ensure_release(s, tag, _release_notes(ver))
+    print(f"Release #{rel['id']} 就绪：{rel['html_url']}")
+
+    sums = [f"{full_sha}  GameSaveCloudDisk_v{ver}.zip（合并后完整包）"]
+    remote = _remote_assets(s, rel["id"])
+    for p in parts:
+        digest = _sha256(p)
+        sums.append(f"{digest}  {p.name}")
+        old = remote.get(p.name)
+        if old:
+            if old.get("size") == p.stat().st_size:
+                print(f"  = {p.name} 已存在且大小一致，跳过")
+                continue
+            _delete_asset(s, old["id"])
+        _upload(s, rel["id"], p)
+
+    sums_path = OUT_DIR / f"SHA256SUMS_v{ver}.txt"
+    sums_path.write_text("\n".join(sums) + "\n", encoding="utf-8")
+    old = _remote_assets(s, rel["id"]).get(sums_path.name)
+    if old:
+        _delete_asset(s, old["id"])
+    _upload(s, rel["id"], sums_path)
+
+    final = _remote_assets(s, rel["id"])
+    print("\n远程资产核对：")
+    for name, a in sorted(final.items()):
+        print(f"  {a['size'] / 1024 / 1024:9.1f} MiB  {name}")
+    print(f"\nRelease：{rel['html_url']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

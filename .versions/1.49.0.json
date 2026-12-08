@@ -1,0 +1,61 @@
+{
+  "version": "1.49.0",
+  "date": "2026-12-08",
+  "title": "自动更新支持百度网盘与夸克网盘，发布改为分卷上传",
+  "summary": "自动更新从单一 GitHub 渠道扩展为三渠道：点击「可更新」后在 GitHub / 百度网盘 / 夸克网盘 三张圆角单选卡片中选择。GitHub 走原有 Release 下载；网盘渠道先用当前生效 Cookie 校验凭据，解析官方分享并把版本 ZIP 转存到用户网盘根目录，再定位该 ZIP 下载，后续解压校验与部署完全复用同一链路。网盘链路前奏（验证 / 转存 / 定位）与下载、解压阶段统一写入日志区，进度对话框同时展示进度条与阶段日志。发布侧针对 475 MiB 大包改造：GitHub Release 支持 .zip.NNN 分卷资产，客户端自动逐卷下载后合并（单卷失败只重传该卷），并新增 release_publish.py 负责分批上传、重试与 SHA256SUMS。同时移除已弃用的 Gitee 远程与双仓库发布规范，此后仅推送 GitHub。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "自动更新新增渠道选择：GitHub / 百度网盘 / 夸克网盘 三张圆角矩形单选卡片，选中高亮，默认自动选中可用渠道"
+    },
+    {
+      "type": "feature",
+      "desc": "网盘更新链路：校验当前生效 Cookie（account_info + list_dir）→ 解析官方分享（share_items / share_children）→ 转存到用户网盘根目录（已有同名目录时只补转存目标 ZIP）→ 定位版本包 → 下载，失败自动清理本次新建的空目录"
+    },
+    {
+      "type": "feature",
+      "desc": "网盘卡片实时展示 Cookie 状态：未配置凭据时卡片下方提示原因、禁用「确定升级」并提供「去准备 Cookie」入口；点击确定后仍会真实校验 Cookie 有效性与分享可转存性"
+    },
+    {
+      "type": "feature",
+      "desc": "进度对话框新增阶段日志区：记录更新来源、凭据验证、分享解析、转存、定位、下载、解压等步骤，自动滚动，GitHub 与网盘渠道共用"
+    },
+    {
+      "type": "feature",
+      "desc": "GitHub Release 兼容完整 ZIP 与 .zip.NNN 分卷两种资产形态：分卷逐卷下载（独立断点账本）后按序合并，进度按全局字节累计不回退"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 passion/app/update_shares.json 配置百度 / 夸克更新分享地址与提取码，更换分享无需改代码；网盘 provider 新增 share_children 读取分享目录完整子项"
+    },
+    {
+      "type": "fix",
+      "desc": "分享内版本低于目标版本时拒绝安装并提示改期或改用 GitHub，避免把旧包当升级包覆盖安装"
+    },
+    {
+      "type": "chore",
+      "desc": "移除 Gitee 远程与双仓库 / 双 Release 规范，此后仅推送 GitHub；AGENTS.md 与 docs/05 发布方案同步为单仓库 + 分卷上传"
+    },
+    {
+      "type": "chore",
+      "desc": "新增 release_publish.py：按 95 MiB 分卷上传 Release 资产，单卷失败指数退避重试，自动更新已有资产并生成 SHA256SUMS"
+    }
+  ],
+  "files": [
+    "passion/app/core/update.py",
+    "passion/app/core/update_netdisk.py",
+    "passion/app/api/update.py",
+    "passion/app/providers/base.py",
+    "passion/app/providers/baidu.py",
+    "passion/app/providers/quark.py",
+    "passion/app/update_shares.json",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "release_publish.py",
+    "AGENTS.md",
+    "docs/05-发布打包方案.md",
+    "README.md",
+    ".versions/1.49.0.json"
+  ]
+}

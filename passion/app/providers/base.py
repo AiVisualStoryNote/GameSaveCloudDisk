@@ -131,6 +131,14 @@ class CloudProvider(ABC):
         """
         raise ProviderError(f"{self.cloud_name}暂不支持分享链接转存", "API_ERROR")
 
+    def share_children(self, snapshot: ShareSnapshot, item: ShareItem) -> list:
+        """列出分享内某个目录的直接子项（文件 + 文件夹），v1.49.0 自动更新用。
+
+        与 share_items 只挑 README 不同，这里返回完整子项清单，便于在分享里
+        定位「版本号目录 / 版本 ZIP」后再转存。只读，不改动用户网盘。
+        """
+        raise ProviderError(f"{self.cloud_name}暂不支持读取分享目录", "API_ERROR")
+
     def transfer_items(self, items: list, target_handle: str, snapshot: ShareSnapshot) -> None:
         """把 snapshot 中的指定分享条目转存到用户网盘的 target_handle 目录。
 

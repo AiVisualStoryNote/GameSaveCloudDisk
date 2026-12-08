@@ -39,6 +39,15 @@ simple_saas 代理接口中转，解决国内访问 api.github.com / github.com 
   因此本文件的 8 连接分段下载引擎、断点续传、sha256 校验均无需改动即可继续工作。
 - 环境变量 GSCD_UPDATE_BASE_URL 可临时覆盖基址，GSCD_UPDATE_DISABLE_PROXY=1 可临时关闭代理。
 
+v1.49.0 三渠道更新（GitHub / 百度网盘 / 夸克网盘）：
+自动更新不再只有 GitHub 一条路。用户点击「自动更新」后先进入渠道选择（三张单选卡片），
+GitHub 走原有 Release 下载；百度 / 夸克走「网盘转存」链路（core/update_netdisk.py）：
+验证 Cookie → 解析官方分享 → 转存到用户网盘根目录 → 定位版本 ZIP → 下载 →
+复用同一套解压 / 校验 / 部署逻辑。网盘链路的前半段（凭证与转存）会写入阶段日志，
+前端进度对话框同时展示进度条与日志，两条链路的最终画面一致。
+同时 GitHub 渠道支持「完整 ZIP」与「.zip.NNN 分卷」两种资产：发布包约 475 MiB，
+分卷后单卷约 95 MiB，上传 / 下载中断只需重传该卷，规避大文件单次传输失败。
+
 安全约束：
 - 部署脚本只覆盖更新包内存在的顶层项，绝不整目录镜像（robocopy /MIR），
   避免误删安装目录内的 save_proj 用户数据（项目记录/Cookie 凭据）。
@@ -63,6 +72,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from .. import config
+from . import update_netdisk
 from . import version
 from .engine import engine
 
@@ -118,6 +128,8 @@ _state = {
     "speed": 0,             # 实时速度 B/s（滑动窗口）
     "eta": 0,               # 预计剩余秒数
     "connections": 0,       # 本次并行连接数
+    "source": "",           # v1.49.0：github / baidu / quark
+    "logs": [],             # v1.49.0：阶段日志（验证凭证 / 转存 / 定位 / 下载 / 解压）
     "bat_path": "",         # 部署脚本路径（ready 后有效；不下发给前端）
 }
 _lock = threading.Lock()
@@ -189,6 +201,44 @@ def _is_proxy_download_url(url: str) -> bool:
         return False
 
 
+def _asset_entry(a: dict, latest: str, source: str) -> dict:
+    """把 Release 的一个附件整理为下载条目；直连兜底时改写为国内代理下载端点。"""
+    name = str(a.get("name") or "")
+    download_url = str(a.get("browser_download_url") or "")
+    # 直连兜底时若代理仍启用，把下载地址重写为代理端点：
+    # 即使版本查询被迫走 GitHub 直连，下载流量依旧经国内可访问的站点中转。
+    if source == "github" and PROXY_ENABLED and download_url.startswith("https://github.com/"):
+        download_url = _proxy_download_url(latest, name)
+    return {
+        "name": name,
+        "size": int(a.get("size") or 0),
+        "download_url": download_url,
+        "id": a.get("id"),                 # asset API / 直链备用
+        "digest": a.get("digest") or "",   # "sha256:..."，下载完整性校验
+    }
+
+
+def _collect_assets(payload: dict, latest: str, source: str) -> list:
+    """收集升级包资产：优先单个完整 ZIP，否则按序号收集 .zip.NNN 分卷。
+
+    v1.49.0：发布包约 475 MiB，单文件上传 / 下载易中断，因此 Release 支持分卷
+    （GameSaveCloudDisk_vX.Y.Z.zip.001…）。客户端两种形态通吃，自动合并后解压。
+    """
+    whole = None
+    parts = []
+    for a in payload.get("assets") or []:
+        name = str(a.get("name") or "")
+        low = name.lower()
+        if low.endswith(".zip"):
+            whole = whole or _asset_entry(a, latest, source)
+        elif re.search(r"\.zip\.\d{3,4}$", low):
+            parts.append(_asset_entry(a, latest, source))
+    if whole:
+        return [whole]
+    parts.sort(key=lambda x: x["name"])
+    return parts
+
+
 def check_latest() -> dict:
     """查询最新 Release 并与本地版本比较（5 分钟缓存）。
 
@@ -213,26 +263,13 @@ def check_latest() -> dict:
             "notes": "",
             "published_at": "",
             "asset": None,
+            "assets": [],
             "can_auto_update": config.PACKAGED,
             "message": f"无法连接更新服务器（{e}），请检查网络后重试",
         }
     latest = str(payload.get("tag_name") or "").strip().lstrip("vV")
-    asset = None
-    for a in payload.get("assets") or []:
-        if str(a.get("name") or "").lower().endswith(".zip"):
-            download_url = str(a.get("browser_download_url") or "")
-            # 直连兜底时若代理仍启用，把下载地址重写为代理端点：
-            # 即使版本查询被迫走 GitHub 直连，下载流量依旧经国内可访问的站点中转。
-            if source == "github" and PROXY_ENABLED and download_url.startswith("https://github.com/"):
-                download_url = _proxy_download_url(latest, str(a.get("name") or ""))
-            asset = {
-                "name": a.get("name"),
-                "size": int(a.get("size") or 0),
-                "download_url": download_url,
-                "id": a.get("id"),                 # asset API / 直链备用
-                "digest": a.get("digest") or "",   # "sha256:..."，下载完整性校验
-            }
-            break
+    assets = _collect_assets(payload, latest, source)
+    asset = assets[0] if assets else None
     result = {
         "has_update": _newer(latest, current),
         "offline": False,
@@ -241,6 +278,7 @@ def check_latest() -> dict:
         "notes": str(payload.get("body") or "")[:1200],  # Release 说明（markdown），前端滚动展示
         "published_at": payload.get("published_at") or "",
         "asset": asset,
+        "assets": assets,
         "can_auto_update": config.PACKAGED,
         "update_source": source,                  # v1.29.0：proxy / github，便于排障（前端可忽略）
     }
@@ -253,26 +291,86 @@ def status() -> dict:
     return {k: v for k, v in _state.items() if k != "bat_path"}
 
 
+def _log(msg: str) -> None:
+    """追加一条阶段日志并同步到 message（前端进度对话框同时展示进度条与日志）。"""
+    with _lock:
+        _state["logs"].append({"t": time.strftime("%H:%M:%S"), "msg": msg})
+        if len(_state["logs"]) > 300:
+            del _state["logs"][:-300]
+        _state["message"] = msg
+
+
+_SOURCE_NAMES = {"github": "GitHub", "baidu": "百度网盘", "quark": "夸克网盘"}
+
+
+def sources() -> dict:
+    """三渠道更新源状态（v1.49.0）：供前端「GitHub / 百度网盘 / 夸克网盘」卡片展示。
+
+    网盘渠道只读本地凭据库判断「有没有 Cookie」，不发网络请求；真实有效性在用户
+    点击确定后由 start_download → update_netdisk.fetch 校验，避免打开对话框就发请求。
+    """
+    clouds = update_netdisk.source_status()
+    items = [{
+        "source": "github",
+        "name": "GitHub",
+        "ready": bool(config.PACKAGED),
+        "has_cookie": True,
+        "alias": "",
+        "reason": "" if config.PACKAGED else "开发目录运行不支持自动更新",
+        "detail": "从 GitHub Release 直接下载，无需网盘账号",
+    }]
+    for cloud in ("baidu", "quark"):
+        st = clouds.get(cloud) or {}
+        items.append({
+            "source": cloud,
+            "name": st.get("cloud_name") or config.CLOUD_NAMES.get(cloud, cloud),
+            "ready": bool(st.get("ready")),
+            "has_cookie": bool(st.get("has_cookie")),
+            "alias": st.get("alias") or "",
+            "reason": st.get("reason") or "",
+            "detail": "转存官方分享到你的网盘根目录后下载升级包",
+        })
+    return {"sources": items, "can_auto_update": bool(config.PACKAGED)}
+
+
 def _require_packaged() -> None:
     """自动更新仅限发布目录（存在 .packaged 标记）。"""
     if not config.PACKAGED:
         raise UpdateError("开发目录运行不支持自动更新，请通过 Git 拉取源码更新")
 
 
-def start_download() -> dict:
-    """开始下载最新 Release ZIP（后台线程）；返回初始状态快照。
+def start_download(source: str = "github") -> dict:
+    """开始更新（后台线程），source = github / baidu / quark；返回初始状态快照。
 
-    前端不传下载参数：此处重新查询 latest 并选取 ZIP 附件，避免伪造。
+    GitHub：重新查询 latest 并取 ZIP（或分卷）附件，避免前端伪造下载地址；
+    网盘：只借 GitHub 的版本号作为目标版本，实际升级包从官方分享转存后下载；
+          版本查询不可用（offline）时退回「以分享内最高版本为准」。
     """
+    source = (source or "github").strip().lower()
+    if source not in _SOURCE_NAMES:
+        raise UpdateError(f"未知的更新来源：{source}")
     _require_packaged()
     info = check_latest()
-    if info.get("offline"):
-        raise UpdateError(info.get("message") or "无法连接更新服务器，请检查网络")
-    if not info.get("has_update"):
-        raise UpdateError(f"当前已是最新版本 v{info.get('current_version')}，无需更新")
-    asset = info.get("asset")
-    if not asset or not asset.get("download_url"):
-        raise UpdateError("最新 Release 未提供 ZIP 附件，请使用手动更新")
+    latest = str(info.get("latest_version") or "")
+    current = str(info.get("current_version") or "")
+    assets: list = []
+    if source == "github":
+        if info.get("offline"):
+            raise UpdateError(info.get("message") or "无法连接更新服务器，请检查网络")
+        if not info.get("has_update"):
+            raise UpdateError(f"当前已是最新版本 v{current}，无需更新")
+        assets = info.get("assets") or []
+        if not assets:
+            raise UpdateError("最新 Release 未提供升级包附件（完整 ZIP 或分卷），请使用手动更新")
+    else:
+        name = config.CLOUD_NAMES.get(source, source)
+        st = update_netdisk.source_status().get(source) or {}
+        if not st.get("has_cookie"):
+            raise UpdateError(
+                f"尚未配置{name} Cookie：请先在「管理 Cookie」中添加并选用一条有效凭据，再回来更新"
+            )
+        if latest and not _newer(latest, current):
+            raise UpdateError(f"当前已是最新版本 v{current}，无需更新")
     with _lock:
         if _state["state"] in ("downloading", "extracting", "ready", "deploying"):
             raise UpdateError("更新已在进行中，请勿重复操作")
@@ -280,20 +378,23 @@ def start_download() -> dict:
             "state": "downloading",
             "percent": 0,
             "downloaded": 0,
-            "total": asset["size"],
-            "message": f"正在连接{'更新服务器' if PROXY_ENABLED else 'GitHub'}下载 v{info['latest_version']} 更新包…",
+            "total": 0,
+            "message": f"正在准备从{_SOURCE_NAMES[source]}更新…",
             "error": "",
-            "latest_version": info["latest_version"],
+            "latest_version": latest,
             "speed": 0,
             "eta": 0,
             "connections": 0,
+            "source": source,
+            "logs": [],
             "bat_path": "",
         })
         threading.Thread(
             target=_worker,
-            args=(asset, info["latest_version"]),
+            args=(source, assets, latest),
             daemon=True,
         ).start()
+    _log(f"更新来源：{_SOURCE_NAMES[source]}")
     return status()
 
 
@@ -415,26 +516,40 @@ def _save_ledger(path: Path, total: int, offsets: list[int]) -> None:
         tmp.replace(path)
 
 
-def _progress_init(total: int, conn: int, version_label: str, done_base: int, direct: str) -> None:
+def _progress_init(total: int, conn: int, version_label: str, direct: str,
+                   counter: dict) -> None:
+    """初始化本次下载进度：counter 携带分卷场景下的全局基数与总量。"""
+    grand = int(counter.get("grand") or 0) or total
+    base = int(counter.get("base") or 0)
     with _lock:
         _dl.update(direct=direct, samples=deque(), last_msg=0.0, speed=0.0,
                    version=version_label, conn=conn)
         _state.update(
-            state="downloading", total=total, downloaded=min(done_base, total),
-            percent=min(99, round(done_base * 100 / total)) if total else 0,
+            state="downloading", total=grand, downloaded=min(base, grand),
+            percent=min(99, round(base * 100 / grand)) if grand else 0,
             speed=0, eta=0, connections=conn,
             message=f"正在下载 v{version_label} 更新包… {conn} 连接并行",
         )
+    if counter.get("label"):
+        _log(f"正在下载 {counter['label']}")
 
 
-def _add_progress(n: int) -> None:
-    """累计字节 + 滑动窗口测速 + 每 0.5 秒刷新一次文案（前端零改动即可显示）。"""
+def _add_progress(n: int, counter: dict) -> None:
+    """累计字节 + 滑动窗口测速 + 每 0.5 秒刷新一次文案。
+
+    v1.49.0：进度按「全局已下载字节 / 总字节」计算——分卷下载时第 2 卷从第 1 卷
+    的字节数继续累加，进度条不会回退。
+    """
+    counter["done"] = counter.get("done", 0) + n
     now = time.time()
     with _lock:
-        _state["downloaded"] += n
-        d, t = _state["downloaded"], _state["total"]
+        base = int(counter.get("base") or 0)
+        _state["downloaded"] = base + counter["done"]
+        t = int(counter.get("grand") or 0) or _state["total"]
         if t:
-            _state["percent"] = min(99, round(d * 100 / t))
+            _state["total"] = t
+            _state["percent"] = min(99, round(_state["downloaded"] * 100 / t))
+        d = _state["downloaded"]
         samples = _dl["samples"]
         samples.append((now, d))
         while len(samples) > 2 and now - samples[0][0] > 3.0:
@@ -457,7 +572,7 @@ def _add_progress(n: int) -> None:
 
 def _download_ranged(
     asset: dict, session: requests.Session, part: Path, ledger: Path,
-    total: int, offsets: list[int],
+    total: int, offsets: list[int], counter: dict,
 ) -> bool:
     """8 连接工作池按段动态领段：每条连接只跑一段（4MB），避开长连接衰减。"""
     seg_count = len(offsets)
@@ -512,7 +627,7 @@ def _download_ranged(
                             n = len(piece)
                             wrote += n
                             pos += n
-                            _add_progress(n)
+                            _add_progress(n, counter)
                 except (requests.RequestException, OSError):
                     pass  # 连接被掐断：保留已写字节，从断点续取
             if wrote == 0:
@@ -530,6 +645,7 @@ def _download_ranged(
 
 def _download_plain(
     asset: dict, session: requests.Session, part: Path, total: int, direct: str,
+    counter: dict,
 ) -> bool:
     """Range 不支持（镜像 / 中间代理）时回退单连接流式，带段内续取与换链。"""
     pos, tries = 0, 0
@@ -578,7 +694,7 @@ def _download_plain(
                         n = len(piece)
                         wrote += n
                         pos += n
-                        _add_progress(n)
+                        _add_progress(n, counter)
             except (requests.RequestException, OSError):
                 pass
         if wrote == 0:
@@ -589,15 +705,16 @@ def _download_plain(
     return pos >= total
 
 
-def _verify(part: Path, total: int, digest: str, complete: bool) -> bool:
+def _verify(part: Path, total: int, digest: str, complete: bool, done_local: int = 0) -> bool:
     """完整性校验：段全部完成 + 文件大小 + Release API 的 sha256 digest。
 
     注意：稀疏文件预分配后 stat().st_size 恒为 total，必须依赖 complete 与 digest，
     否则「文件全是 0 但大小正确」的坏包会被部署。
+    done_local 为本次下载（单卷）实际写入字节，分卷下载时不能拿全局进度判断。
     """
     if not complete or not part.is_file() or part.stat().st_size != total:
         return False
-    if _state.get("downloaded", 0) < total:
+    if done_local < total:
         return False  # 稀疏文件大小恒为 total，必须核对实际累计写入字节
     if not digest:
         return True
@@ -608,8 +725,19 @@ def _verify(part: Path, total: int, digest: str, complete: bool) -> bool:
     return h.hexdigest().lower() == digest.lower()
 
 
-def _download(asset: dict, part: Path, ledger: Path, version_label: str) -> None:
-    """下载主流程：探测 → 分段并发/单连接回退 → 校验（失败自动重下一轮）。"""
+def _download(
+    asset: dict,
+    part: Path,
+    ledger: Path,
+    version_label: str,
+    prog_base: int = 0,
+    prog_total: int = 0,
+    label: str = "",
+) -> None:
+    """下载主流程：探测 → 分段并发/单连接回退 → 校验（失败自动重下一轮）。
+
+    prog_base / prog_total：分卷下载时的全局进度基线与总量（单文件传 0 即可）。
+    """
     size = int(asset.get("size") or 0)
     raw = str(asset.get("digest") or "")
     digest = raw.split(":", 1)[1].strip().lower() if raw.lower().startswith("sha256:") else ""
@@ -636,19 +764,19 @@ def _download(asset: dict, part: Path, ledger: Path, version_label: str) -> None
     if not ranged:
         offsets = [0] * seg_count  # 单连接回退不做跨次续传，从头写
 
+    counter = {"done": 0, "base": prog_base, "grand": prog_total, "label": label}
     for attempt in range(2):
         if attempt:
             # 校验失败重下一轮：换一条新鲜签名直链（原链可能在长时间下载后过期）
             direct = _refresh_direct(asset, session)
-        done_base = 0 if not ranged else min(total, sum(offsets))
-        _progress_init(total, conn, version_label, done_base, direct)
+        counter["done"] = 0
+        _progress_init(total, conn, version_label, direct, counter)
         if ranged:
-            complete = _download_ranged(asset, session, part, ledger, total, offsets)
+            complete = _download_ranged(asset, session, part, ledger, total, offsets, counter)
         else:
-            complete = _download_plain(asset, session, part, total, direct)
-        if complete and _verify(part, total, digest, complete):
+            complete = _download_plain(asset, session, part, total, direct, counter)
+        if complete and _verify(part, total, digest, complete, counter["done"]):
             ledger.unlink(missing_ok=True)
-            _state.update(state="extracting", percent=100, message="下载完成，正在解压校验更新包…")
             return
         # 校验失败（或段未全部完成）：清空重来一轮
         part.unlink(missing_ok=True)
@@ -658,29 +786,117 @@ def _download(asset: dict, part: Path, ledger: Path, version_label: str) -> None
     raise UpdateError("更新包校验失败，请重试或改用手动更新")
 
 
-def _worker(asset: dict, latest_version: str) -> None:
-    """下载线程：极速下载 ZIP（带进度）→ 解压校验 → 生成部署脚本（推进状态机）。"""
-    try:
-        _prepare_workdir(latest_version)
-        zip_path = WORK_DIR / f"GameSaveCloudDisk_v{latest_version}.zip"
+def _download_package(assets: list, version_label: str) -> Path:
+    """下载升级包（单个完整 ZIP 或一组 .zip.NNN 分卷），返回合并后的 ZIP 路径。
+
+    分卷：逐卷下载（每卷独立断点账本，单卷失败只重试该卷），再按序号拼接。
+    475 MiB 单文件一旦中断必须整包重下，分卷可把失败代价压到单卷（约 95 MiB）。
+    """
+    zip_path = WORK_DIR / f"GameSaveCloudDisk_v{version_label}.zip"
+    if len(assets) == 1 and str(assets[0].get("name") or "").lower().endswith(".zip"):
         part_path = zip_path.with_name(zip_path.name + ".part")
-        ledger = WORK_DIR / f".resume_{latest_version}.json"
-        extract_dir = WORK_DIR / f"v{latest_version}"
-
-        _download(asset, part_path, ledger, latest_version)
+        ledger = WORK_DIR / f".resume_{version_label}.json"
+        _download(assets[0], part_path, ledger, version_label)
         part_path.replace(zip_path)
+        return zip_path
 
-        with zipfile.ZipFile(zip_path) as zf:
-            names = zf.namelist()
-            if not any(n.startswith("GameSaveCloudDisk/") for n in names):
-                raise UpdateError("更新包结构异常（缺少 GameSaveCloudDisk 顶层目录），请改用手动更新")
-            zf.extractall(extract_dir)
+    total_all = sum(int(a.get("size") or 0) for a in assets)
+    merged = zip_path.with_name(zip_path.name + ".merging")
+    done_base = 0
+    with open(merged, "wb") as out:
+        for idx, asset in enumerate(assets, 1):
+            seg_path = WORK_DIR / f".seg_{version_label}_{idx:03d}"
+            ledger = WORK_DIR / f".resume_{version_label}_{idx:03d}.json"
+            _download(
+                asset, seg_path, ledger, version_label,
+                prog_base=done_base, prog_total=total_all,
+                label=f"分卷 {idx}/{len(assets)}（{asset.get('name')}）",
+            )
+            with open(seg_path, "rb") as f:
+                shutil.copyfileobj(f, out, 1024 * 1024)
+            seg_path.unlink(missing_ok=True)
+            done_base += int(asset.get("size") or 0)
+            _log(f"分卷 {idx}/{len(assets)} 下载完成")
+    merged.replace(zip_path)
+    return zip_path
 
-        bat = _write_updater_bat(extract_dir, os.getpid())
-        _state.update(state="ready", message="更新包已就绪，正在自动安装…", bat_path=str(bat))
-    except UpdateError as e:
+
+def _install_package(zip_path: Path, version_label: str) -> None:
+    """解压校验升级包并生成部署脚本（GitHub / 网盘两条链路共用）。"""
+    extract_dir = WORK_DIR / f"v{version_label}"
+    if extract_dir.exists():
+        shutil.rmtree(extract_dir, ignore_errors=True)
+    _state.update(state="extracting", percent=100, message="下载完成，正在解压校验更新包…")
+    _log("正在解压更新包并校验目录结构…")
+    with zipfile.ZipFile(zip_path) as zf:
+        names = zf.namelist()
+        if not any(n.startswith("GameSaveCloudDisk/") for n in names):
+            raise UpdateError("更新包结构异常（缺少 GameSaveCloudDisk 顶层目录），请改用手动更新")
+        zf.extractall(extract_dir)
+    bat = _write_updater_bat(extract_dir, os.getpid())
+    _state.update(state="ready", message="更新包已就绪，正在自动安装…", bat_path=str(bat))
+    _log("解压校验完成，正在安装并重启服务…")
+
+
+def _stage(percent: int, message: str) -> None:
+    """网盘链路阶段进度（验证凭证 / 解析分享 / 转存 / 定位）：同步进度条与日志。"""
+    with _lock:
+        _state["state"] = "downloading"
+        _state["percent"] = max(0, min(99, int(percent)))
+        _state["message"] = message
+    _log(message)
+
+
+def _netdisk_progress(done: int, total: int) -> None:
+    """网盘下载字节进度：映射到 30%-99%（前 30% 留给凭证校验与转存阶段）。"""
+    now = time.time()
+    with _lock:
+        _state["downloaded"] = max(0, int(done))
+        if total:
+            _state["total"] = int(total)
+            _state["percent"] = min(99, 30 + int(done * 69 / total))
+        samples = _dl["samples"]
+        samples.append((now, done))
+        while len(samples) > 2 and now - samples[0][0] > 3.0:
+            samples.popleft()
+        if len(samples) >= 2 and now > samples[0][0]:
+            spd = (done - samples[0][1]) / (now - samples[0][0])
+            _state["speed"] = round(max(0.0, spd))
+            if total and spd > 0 and total > done:
+                _state["eta"] = int((total - done) / spd)
+        if now - _dl["last_msg"] >= 0.6:
+            _dl["last_msg"] = now
+            spd_mb = _state["speed"] / 1024 / 1024
+            eta = _state["eta"]
+            eta_txt = f" · 剩余约 {eta} 秒" if eta > 0 else ""
+            _state["message"] = (
+                f"正在从{_SOURCE_NAMES.get(_state.get('source'), '网盘')}下载更新包… "
+                f"{spd_mb:.1f} MB/s{eta_txt}"
+            )
+
+
+def _worker(source: str, assets: list, latest_version: str) -> None:
+    """更新线程：获取升级包（GitHub 下载 / 网盘转存下载）→ 解压校验 → 生成部署脚本。"""
+    try:
+        version_label = latest_version or "latest"
+        _prepare_workdir(version_label)
+        if source == "github":
+            _log(f"开始从 GitHub 下载（{len(assets)} 个包体）")
+            zip_path = _download_package(assets, version_label)
+        else:
+            zip_path, real_ver = update_netdisk.fetch(
+                source, latest_version, WORK_DIR,
+                stage=_stage, on_progress=_netdisk_progress,
+            )
+            version_label = real_ver
+            with _lock:
+                _state["latest_version"] = real_ver
+        _install_package(zip_path, version_label)
+    except (UpdateError, update_netdisk.SourceError) as e:
+        _log(f"更新失败：{e}")
         _state.update(state="error", error=str(e), message="更新失败")
     except Exception as e:
+        _log(f"更新失败：{e.__class__.__name__}: {e}")
         _state.update(state="error", error=f"{e.__class__.__name__}: {e}", message="更新失败")
 
 

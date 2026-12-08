@@ -411,6 +411,32 @@ class BaiduProvider(CloudProvider):
         return ShareSnapshot(folder_name=folder.name, folder=folder,
                              readmes=readmes, context=ctx)
 
+    def share_children(self, snapshot, item) -> list:
+        """列出分享内某目录的完整子项（v1.49.0 自动更新定位版本 ZIP 用）。
+
+        百度分享内路径以 path 字段为准；子项 parent 即其分享内完整路径，
+        因此对返回的子目录可继续调用本方法向下遍历。
+        """
+        from .base import ShareItem
+
+        ctx = snapshot.context
+        base = {
+            "app_id": APP_ID, "channel": "chunlei", "clienttype": "0", "web": "5",
+            "shorturl": ctx.get("surl", ""), "shareid": ctx.get("shareid", ""),
+            "uk": ctx.get("uk", ""), "bdstoken": ctx.get("bdstoken", ""),
+            "sekey": ctx.get("sekey", ""), "page": "1", "num": "1000",
+        }
+        j = self._share_request("GET", "/share/list", {**base, "dir": item.parent})
+        out = []
+        for it in j.get("list") or []:
+            out.append(ShareItem(
+                id=str(it.get("fs_id") or ""),
+                name=it.get("server_filename") or "",
+                is_dir=str(it.get("isdir")) == "1",
+                parent=it.get("path") or "",
+            ))
+        return out
+
     def transfer_items(self, items: list, target_handle: str, snapshot) -> None:
         ctx = snapshot.context
         if not items:

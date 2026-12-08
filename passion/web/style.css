@@ -674,6 +674,57 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .sync-choice.upd-disabled { opacity: .55; filter: grayscale(.5); }
 .sync-choice.upd-disabled:hover { border-color: var(--border); background: var(--card); transform: none; }
 
+/* ===== v1.49.0 自动更新三渠道选择（GitHub / 百度网盘 / 夸克网盘 单选卡片） ===== */
+.upd-pick-title { font-size: 13px; color: var(--text-faint); margin: 4px 0 10px; }
+.upd-source-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.upd-source-card {
+  position: relative; padding: 14px 12px 12px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--card);
+  cursor: pointer; transition: border-color .18s ease, background .18s ease, transform .18s ease, box-shadow .18s ease;
+}
+.upd-source-card:hover { border-color: var(--primary); transform: translateY(-1px); }
+.upd-source-card.is-active {
+  border-color: var(--primary);
+  background: linear-gradient(160deg, rgba(74, 158, 255, .14), rgba(74, 158, 255, .04));
+  box-shadow: 0 0 0 1px rgba(74, 158, 255, .35), 0 6px 18px rgba(0, 0, 0, .18);
+}
+.upd-source-card.is-warn { opacity: .82; }
+.upd-source-card.is-warn.is-active {
+  opacity: 1; border-color: rgba(230, 162, 60, .85); background: rgba(230, 162, 60, .08); box-shadow: none;
+}
+.usc-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.usc-logo {
+  width: 26px; height: 26px; border-radius: 8px; display: inline-flex;
+  align-items: center; justify-content: center; flex-shrink: 0;
+  font-size: 12px; font-weight: 700; color: #fff; background: #4a5568;
+}
+.usc-logo.logo-github { background: linear-gradient(135deg, #5b6474, #2f3540); }
+.usc-logo.logo-baidu { background: linear-gradient(135deg, #4a9eff, #2b6fd4); }
+.usc-logo.logo-quark { background: linear-gradient(135deg, #8b5cf6, #5b34c9); }
+.usc-name { flex: 1; font-size: 14px; font-weight: 600; color: var(--text); }
+.usc-check { color: var(--primary); font-size: 16px; }
+.usc-desc { font-size: 12px; color: var(--text-faint); line-height: 1.55; min-height: 34px; }
+.usc-state { margin-top: 8px; font-size: 11px; color: var(--text-faint); word-break: break-all; }
+.usc-state.state-warn { color: #e6a23c; }
+.upd-hint {
+  display: flex; align-items: flex-start; gap: 8px; margin-top: 12px;
+  padding: 9px 11px; border-radius: 8px; font-size: 12px; line-height: 1.6;
+  background: rgba(230, 162, 60, .10); border: 1px solid rgba(230, 162, 60, .32); color: #e6a23c;
+}
+.upd-hint .el-icon { margin-top: 2px; flex-shrink: 0; }
+.upd-hint .uh-text { flex: 1; }
+/* 进度对话框阶段日志（验证凭证 / 转存 / 定位 / 下载 / 解压） */
+.upd-log {
+  margin-top: 12px; max-height: 122px; overflow-y: auto;
+  background: rgba(0, 0, 0, .28); border: 1px solid var(--border-soft); border-radius: 8px;
+  padding: 8px 14px 8px 10px; font-family: Consolas, "Courier New", monospace;
+  font-size: 11px; line-height: 1.7;
+}
+.upd-log .upl-line { display: flex; gap: 8px; color: var(--text-dim); }
+.upd-log .upl-t { color: var(--text-faint); flex-shrink: 0; }
+.upd-log .upl-m { word-break: break-all; }
+@media (max-width: 760px) { .upd-source-grid { grid-template-columns: 1fr; } }
+
 /* ===== 视频下载器（网盘页签内置，三页签独立） ===== */
 .card-dl { border: 1px solid rgba(74, 158, 255, 0.28); }
 .card-dl .card-title .el-icon { color: var(--primary); }

@@ -604,6 +604,28 @@ class QuarkProvider(CloudProvider):
         return ShareSnapshot(folder_name=folder.name, folder=folder, readmes=readmes,
                              context={"pwd_id": pwd_id, "stoken": stoken})
 
+    def share_children(self, snapshot, item) -> list:
+        """列出分享内某目录的完整子项（v1.49.0 自动更新定位版本 ZIP 用）。"""
+        from .base import ShareItem
+
+        ctx = snapshot.context
+        r = self._request("GET", "/share/sharepage/detail", {
+            "pwd_id": ctx.get("pwd_id", ""), "stoken": ctx.get("stoken", ""),
+            "pdir_fid": item.id, "force": "0", "_page": 1, "_size": 100,
+            "_fetch_banner": "0", "_fetch_share": "1", "_fetch_total": "1",
+            "_sort": "file_type:asc,updated_at:desc", "ver": "2",
+        })
+        out = []
+        for x in (r.get("data") or {}).get("list") or []:
+            out.append(ShareItem(
+                id=str(x.get("fid") or ""),
+                name=html.unescape(x.get("file_name") or ""),
+                is_dir=bool(x.get("dir")),
+                token=str(x.get("share_fid_token") or ""),
+                parent=item.id, ancestors=[item.id],
+            ))
+        return out
+
     def transfer_items(self, items: list, target_handle: str, snapshot) -> None:
         ctx = snapshot.context
         if not items:

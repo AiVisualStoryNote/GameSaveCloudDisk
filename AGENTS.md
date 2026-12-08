@@ -23,7 +23,7 @@
 - **每完成一轮功能/修复，必须新建版本文件**：`.versions/<版本号>.json`，文件名与版本号完全一致
 - JSON 字段：`version / date / title / summary / changes[]（type: feature|fix|refactor|docs|chore + desc）/ files[]（本次变更文件清单）`
 - 版本号递增：**跟功能挂钩**——小修复/样式微调 +0.0.1（如 1.1.3→1.1.4）；新功能 +0.1.0；大改版 +1.0.0
-- **纯文档/协议类改动不升版本号**（LICENSE、README、AGENTS 规则、docs/ 说明等，与程序功能无关的一切文档改动）：不新建 `.versions/` 文件、不改程序版本号、**不打包 ZIP、不发布 Release**，只需以 `docs` 类型 commit 并 push 推送到 GitHub 与 Gitee 两个远程分支即可，流程到此结束
+- **纯文档/协议类改动不升版本号**（LICENSE、README、AGENTS 规则、docs/ 说明等，与程序功能无关的一切文档改动）：不新建 `.versions/` 文件、不改程序版本号、**不打包 ZIP、不发布 Release**，只需以 `docs` 类型 commit 并 push 推送到 GitHub 即可，流程到此结束
 - 首页顶部与左栏底部自动显示 `.versions/` 中最新版本号（后端 `GET /api/version`）
 - **README 版本同步（必做）**：每次新建 `.versions/<版本号>.json` 更新版本时，必须同步更新根目录 [README.md](../README.md) **顶部显眼位置**的版本号（徽章 + "当前版本"行及发布日期）——README 面向远程仓库展示，版本号必须与 `.versions/` 最新记录一致；遗漏同步视为提交不合格
 
@@ -47,7 +47,7 @@
 - 多内容提交用 body 列要点（每行一个 `- ` 条目），版本发布提交在 body 注明版本号并指向 `.versions/` 记录
 - **提交前流程**：① 读本文件；② `git status` 确认不含用户数据；③ `node --check passion/web/app.js`（若改了前端）；④ 服务健康检查通过后才提交
 - 一次提交聚焦一个主题；版本文件随对应功能一起提交
-- **双远程同步（强制）**：`origin` = GitHub，`gitee` = Gitee；每次提交后必须同时推送 `main` 到两个远程。版本发布还必须将同名 tag 同时推送到两个远程，并在两边发布同一版本 Release、上传同一个 ZIP 与发布说明，禁止只更新其中一个仓库
+- **单远程（强制）**：仅 `origin` = GitHub 一个远程；每次提交后执行 `git push origin main`。**Gitee 远程已被移除并永久弃用**：禁止新增 `gitee` 远程、禁止向其推送任何分支 / tag / Release
 
 ## 5. 验证要求（提交前必须完成）
 
@@ -64,11 +64,12 @@
 - Pydantic 模型新增字段必须显式声明（未声明字段被静默丢弃）
 - PowerShell 5 下 JSON 反斜杠转义需谨慎，验证以原始 JSON 片段为准
 
-## 7. 双仓库与双 Release 发布
+## 7. 远程仓库与 Release 发布（仅 GitHub）
 
-- GitHub 远程：`origin` → `https://github.com/AiVisualStoryNote/GameSaveCloudDisk.git`
-- Gitee 远程：`gitee` → `git@gitee.com:software_project_backup/game-save-cloud-disk.git`
-- 普通提交：`git push origin main` 与 `git push gitee main` 都必须执行。
-- 版本发布：tag 名统一为 `v<版本号>`，推送命令必须覆盖 `origin` 与 `gitee`；任一侧失败即视为发布未完成，必须修复后重试。
-- Release 资产：两个平台使用相同版本号、相同发布说明、相同 ZIP 文件与 SHA256，不允许重新打包导致哈希不一致。
-- 发布后核对：两边 `main` 最新提交一致、tag 指向一致、Release 附件大小与 SHA256 一致。
+- **唯一远程**：`origin` → `https://github.com/AiVisualStoryNote/GameSaveCloudDisk.git`
+- **Gitee 已移除**：本地 `gitee` 远程已删除，不再向 Gitee 推送分支、tag 或 Release；文档、脚本、对话中一律不再提双仓库同步
+- 普通提交：`git push origin main`
+- 版本发布：tag 名统一为 `v<版本号>`，`git push origin v<版本号>`
+- Release 资产：发布包体积较大（约 475 MiB，DLSS 5 引擎占大头），采用**分卷上传**（`release_publish.py --split 95`，生成 `GameSaveCloudDisk_v<版本>.zip.001…`）规避单文件上传中断；发布说明中给出合并方式与 SHA256
+- 自动更新客户端同时兼容「单个完整 ZIP」与「`.zip.NNN` 分卷」两种资产形态
+- 发布后核对：`origin/main` 最新提交、tag 指向、Release 各分卷大小与 SHA256 一致
