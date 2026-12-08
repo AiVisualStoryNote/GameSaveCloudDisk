@@ -18,7 +18,9 @@
 """
 from __future__ import annotations
 
+import atexit
 import json
+import importlib.util
 import mmap
 import os
 import re
@@ -28,7 +30,22 @@ import threading
 import time
 from pathlib import Path
 
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.3.0"
+
+# Magpie 真 NGX 引擎（同目录模块）。插件宿主用 importlib 按文件加载
+# plugin.py，没有包上下文，因此显式按路径加载，保证两种加载方式都能用。
+try:
+    _spec = importlib.util.spec_from_file_location(
+        "_gscd_magpie_engine", str(Path(__file__).with_name("magpie_engine.py")))
+    _magpie = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_magpie)  # type: ignore[union-attr]
+except Exception as _exc:  # 引擎缺失时只是该模式不可用，不影响原有内置滤镜
+    _magpie = None
+    print("[dlss5] Magpie 引擎加载失败：%s" % _exc, flush=True)
+
+# 面板精简后不再有「渲染引擎」下拉：引擎固定为插件内嵌的 Magpie 真 NGX
+# DLSSNR。保留变量只为 filter_status 的兼容字段，永远不再切回 builtin。
+_ENGINE = "magpie"
 
 # 官方 DLSS 5（NR）在 RTX 50 系 + 驱动 >= 616.56 才可用
 _MIN_DRIVER_RTX50 = 616.56
@@ -276,18 +293,29 @@ def _detect() -> dict:
     # 硬件探测只用于展示显卡信息，默认开关只取决于滤镜进程是否就绪。
     filter_exe = Path(__file__).resolve().parent / "filter" / "gscd_filter.exe"
     filter_ready = filter_exe.is_file()
-    backends = [{
-        "id": "windows_filter",
-        "label": "Windows 屏幕合成滤镜（D3D11 1–5 pass）",
-        "available": filter_ready,
-        "reason": "" if filter_ready else "未找到 gscd_filter.exe：请在 plugins/dlss5/filter 运行 build.bat",
-    }]
-    default_enabled = bool(filter_ready)
-    note = ("Magpie 式全屏捕获滤镜：仅在视频全屏播放时抓取整块显示器的屏幕合成画面"
-            "（含 Chromium 硬件视频层）→ D3D11 1–5 层局部结构/降噪/时域重建 → "
-            "置顶全屏叠加输出；叠加窗口用 WDA_EXCLUDEFROMCAPTURE 常驻防递归，"
-            "显示器上真实可见，开/关与 1/3/5 层效果可 A/B 对比（不依赖 NGX 运行库）。"
-            if filter_ready else "滤镜进程尚未编译：请在 plugins/dlss5/filter 运行 build.bat")
+    magpie_ok = bool(_magpie and _magpie.installed())
+    backends = [
+        {
+            "id": "windows_filter",
+            "label": "Windows 屏幕合成滤镜（D3D11 1–5 pass 算法滤镜）",
+            "available": filter_ready,
+            "reason": "" if filter_ready else "未找到 gscd_filter.exe：请在 plugins/dlss5/filter 运行 build.bat",
+        },
+        {
+            "id": "magpie_ngx",
+            "label": "Magpie 真 DLSSNR（NGX Feature 18 · AI 神经重建，最多 3 层）",
+            "available": magpie_ok,
+            "reason": "" if magpie_ok else "未找到 Magpie 实验版：请设置 GSCD_MAGPIE_DIR 指向 Magpie-Experimental-x64 目录",
+        },
+    ]
+    default_enabled = bool(filter_ready or magpie_ok)
+    note = ("插件内嵌 Magpie Experimental 0.6.10 引擎（plugins/dlss5/engine），"
+            "直接调用 nvngx_dlssnr.dll 的 NGX Feature 18 做 D3D12 神经重建："
+            "3 pass 残差结构重建 + 光流时域累积，人物面部/发丝/织物为 AI 重建而非调色。"
+            "引擎主窗口一启动就被移到屏幕外，由 UI Automation 无界面触发缩放，"
+            "用户全程看不到 Magpie 界面；输出窗口铺满主显示器；"
+            "关闭滤镜即结束引擎，不会留下黑块。"
+            if magpie_ok else "滤镜进程尚未编译：请在 plugins/dlss5/filter 运行 build.bat")
 
     return {
         "probe": "real",
@@ -301,12 +329,14 @@ def _detect() -> dict:
             "pnp": pnp,
         },
         "backends": backends,
-        "recommended": "windows_filter",
+        "recommended": "magpie_ngx" if magpie_ok else "windows_filter",
         "default_enabled": default_enabled,
-        "dll_status": "filter_ready" if filter_ready else "filter_missing",
+        "dll_status": "ngx_ready" if magpie_ok else ("filter_ready" if filter_ready else "filter_missing"),
         "hotkey": "F6",
         "browser_enhance": False,
         "filter_ready": filter_ready,
+        "magpie_ready": magpie_ok,
+        "magpie_dir": str(_magpie.magpie_dir()) if _magpie else "",
         "capture": "screen",
         "note": note + ("" if (adapters or smi) else "；未读到显卡信息（可能运行在虚拟机或远程桌面）"),
     }
@@ -593,66 +623,72 @@ class _FilterBridge:
 
 _BRIDGE = _FilterBridge()
 
-# 面板字段 -> 共享内存字段
-_FIELD_MAP = {
-    "style": "style", "layers": "layers", "intensity": "intensity",
-    "local_structure": "structure", "local_tone": "tone",
-    "skin_structure": "skin", "resolution_percent": "resolution_percent",
-    "anti_flicker": "anti_flicker", "auto_mask": "mask",
-    "ui_correction": "ui_correct", "compare": "compare",
-    "low_latency": "low_latency", "denoise": "denoise",
-}
+def _engine_of(p: dict) -> str:
+    """面板已精简为「开关 + 快捷键」，引擎恒为 magpie 真 NGX，不再读 fields。"""
+    return "magpie"
 
 
-def _num(v, default=0.0):
-    try:
-        f = float(v)
-        return f if f == f and abs(f) != float("inf") else default
-    except (TypeError, ValueError):
-        return default
+def _require_magpie() -> dict | None:
+    if not _magpie:
+        return {"ok": False, "error": "Magpie 引擎模块未加载"}
+    return None
 
 
 def filter_update(payload: dict) -> dict:
-    """页面上报：画面矩形 / 面板矩形（CSS px + dpr）/ 参数 / 标题标记。"""
-    p = payload or {}
-    dpr = _num(p.get("dpr"), 1.0) or 1.0
-    rect = p.get("rect") or {}
-    panel = p.get("panel") or {}
-    scale = lambda box: tuple(int(round(_num(box.get(k), 0) * dpr)) for k in ("x", "y", "w", "h"))
-    patch = {"rect": scale(rect), "panel": scale(panel), "title": str(p.get("title") or "")[:60]}
-    fields = p.get("fields") or {}
-    for src, dst in _FIELD_MAP.items():
-        if src in fields:
-            v = fields[src]
-            if isinstance(v, bool):
-                v = 1.0 if v else 0.0
-            patch[dst] = _num(v, patch.get(dst, 0))
-    layer_vals = []
-    for i in range(1, 6):
-        v = _num(fields.get("layer%d_intensity" % i), max(0.15, 1 - (i - 1) * 0.18))
-        layer_vals.append(max(0.0, min(1.5, v)))
-    patch["layer_val"] = tuple(layer_vals)
-    if "anti_flicker" not in fields:
-        patch["anti_flicker"] = 2
-    _BRIDGE.apply(patch)
-    return {"ok": True}
+    """页面上报：参数已固定，只做一次配置同步，绝不因前端轮询重启引擎。"""
+    err = _require_magpie()
+    if err:
+        return err
+    _BRIDGE.stop()          # 兜底：清掉旧版自研滤镜的残留状态
+    return _magpie.update(payload or {})
 
 
 def filter_start(payload: dict) -> dict:
-    if payload:
-        filter_update(payload)
-    return _BRIDGE.start()
+    err = _require_magpie()
+    if err:
+        return err
+    _BRIDGE.stop()
+    return _magpie.start(payload or {})
 
 
 def filter_stop(payload: dict) -> dict:
-    return _BRIDGE.stop()
+    _BRIDGE.stop()
+    if _magpie:
+        return _magpie.stop(payload or {})
+    return {"ok": True}
 
 
 def filter_remount(payload: dict) -> dict:
-    if payload:
-        filter_update(payload)
-    return _BRIDGE.remount()
+    err = _require_magpie()
+    if err:
+        return err
+    return _magpie.remount(payload or {})
 
 
 def filter_status(payload: dict) -> dict:
-    return _BRIDGE.status()
+    s = _BRIDGE.status()
+    s["engine"] = _ENGINE
+    if _magpie:
+        s["magpie"] = _magpie.status()
+    return s
+
+
+def _cleanup_on_exit() -> None:
+    """宿主服务退出时结束引擎：缩放输出窗口随进程销毁，不留黑块。
+
+    正常退出（Ctrl+C / 控制台关闭 / sys.exit）由 atexit 兜底；浏览器页面
+    关闭由前端 pagehide 发 stop；两者都覆盖不到时，下次 start() 也会先
+    kill 掉已有 Magpie 实例再重启，不会叠加残留窗口。
+    """
+    try:
+        if _magpie:
+            _magpie.stop({})
+    except Exception:  # noqa: BLE001 - 退出清理绝不能抛异常
+        pass
+    try:
+        _BRIDGE.stop()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+atexit.register(_cleanup_on_exit)

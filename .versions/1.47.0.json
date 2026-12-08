@@ -1,0 +1,60 @@
+{
+  "version": "1.47.0",
+  "date": "2026-12-08",
+  "title": "DLSS 5 真 NGX 神经渲染：Magpie 无界面集成 + 面板精简 + 全屏严格联动",
+  "summary": "本版把 DLSS 5 滤镜从自研 D3D11 算法滤镜整体升级为插件内嵌的 Magpie Experimental 0.6.10 真 NGX DLSSNR 引擎（nvngx_dlssnr.dll / NGX Feature 18，D3D12 signed-snippet），人物面部、发丝、织物是 AI 神经重建而非调色。用户反馈此前「只是颜色加深、不是 AI 渲染」属实，因此不再自己实现滤镜，而是把已验证的引擎作为插件私有资源随包分发。最大技术难点是用户要求「绝不显示 Magpie 界面」：逆向确认 Magpie 无任何命令行参数、profiles 里不存在 autoScale/trigger 字段、SW_HIDE 与 WS_EX_LAYERED/SetWindowRgn/PostMessage 三种隐形点击方案都会破坏 WinUI 输入桥；最终采用「主窗口保持 WS_VISIBLE 但 SetWindowPos 到虚拟桌面之外 (-3200,-3200) + UI Automation InvokePattern 点击延时启用→开始」，UIA 树完整保留 117 个节点、Invoke 正常进入倒计时，用户全程看不到 Magpie 的任何面板。悬浮面板按用户要求精简为唯一开关 + 可自定义快捷键（默认 F6），仍可自由拖拽，移除引擎选择、重启按钮与全部画质属性，参数固定为用户实拍验收的那组（style=2 / intensity=0.8 / localTone=0.5 / localStructure=0.6 / skinStructure=0.85，3 层）。全屏联动严格同步：仅全屏可开启，进入全屏默认自动开启，退出全屏或关闭播放器立即结束引擎并把开关同步切到关闭，窗口模式下按 F6 无效。端到端实测六阶段全部通过，摄像头同帧 A/B 显示开启态金属与字幕边缘明显更锐、关闭态发平泛白，均无黑块、无 Magpie 面板。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "DLSS 5 渲染内核升级为真 NGX：插件内嵌 Magpie Experimental 0.6.10 私有引擎（plugins/dlss5/engine），调用 nvngx_dlssnr.dll 的 NGX Feature 18（D3D12 signed-snippet）做 3 pass 残差结构重建 + NVOF 光流时域累积，日志实锤 consumer acquired / Loaded DLSSNR 310.8.0.0 / Feature=18 created=true / pass 1..3 result=0x1；人物面部、发丝、织物为 AI 重建而非色彩滤镜"
+    },
+    {
+      "type": "feature",
+      "desc": "Magpie 界面全程不显示：启动后主窗口一创建就被高频 park 到虚拟桌面之外 (-3200,-3200) 并保持 WS_VISIBLE，由插件私有工具 bin/uia_trigger.exe 通过 UI Automation InvokePattern 点击「延时启用 → 开始」；守护线程每 300ms 兜底 park，Magpie 主窗不会闪现也不会被拉回。用户无需手动打开 Magpie"
+    },
+    {
+      "type": "feature",
+      "desc": "悬浮面板精简为「一个开关 + 自定义快捷键」：移除渲染引擎选择、重启滤镜按钮、显卡 / 运行方式只读项及叠层 / 强度 / 结构 / 色调 / 肤色 / 降噪 / 分辨率 / 抗闪烁 / 蒙版 / 对比等全部属性；面板仍可自由拖拽，快捷键默认 F6 可在面板内重绑，与宿主热键显示严格一致"
+    },
+    {
+      "type": "feature",
+      "desc": "全屏状态与开关状态严格同步：仅全屏播放时允许开启；打开播放器进入全屏后默认自动开启，退出全屏、关闭播放器、服务退出均立即结束引擎并把开关切回关闭；用户手动关过之后本次会话不再自动重开，窗口模式下按 F6 为无效操作且不会污染自动开启策略"
+    },
+    {
+      "type": "fix",
+      "desc": "修复「开关已关但引擎还在跑」的状态不同步：一是删除全屏判据里的几何比例兜底（打开播放器过渡期 .player-stage 会短暂铺满窗口，误判为全屏并发出 start，随后几何收敛又发 stop），改为只认 is-cinema / fullscreenElement 并加 700ms 稳定去抖；二是后端引入世代计数器 _GEN，stop() 或新 start() 会作废旧启动线程，线程在每个阶段检查 live() 立即收手，杜绝异步线程在被 stop 后又把引擎拉起来"
+    },
+    {
+      "type": "fix",
+      "desc": "修复插件配置写入竞态：Magpie 自身回写 config.json 时固定名临时文件会触发 PermissionError，宿主据此把整个插件标为 error，导致所有钩子失效、前端只剩假滤镜。改为唯一临时名 + 重试 + 非原子兜底直写，且异常绝不外抛"
+    },
+    {
+      "type": "fix",
+      "desc": "启动结果必须实测才报成功：start() 异步返回 pending，前端轮询 status.magpie.scaling 确认缩放输出窗口真的出现才提示成功，失败则回滚开关状态；stop() 失败自动重试直到后端确认引擎结束；pagehide/beforeunload 用 keepalive 兜底停机"
+    },
+    {
+      "type": "refactor",
+      "desc": "DLSSNR 参数固化为实拍验收值：新增 _FIXED_PARAMS（style=2 / intensity=0.8 / localTone=0.5 / localStructure=0.6 / skinStructure=0.85 / autoMask=true / uiCorrection=true / multiPass=3 / 全分辨率），前端不再上报画质参数，配置指纹恒定不会因为轮询反复重写配置或重启引擎；pass3_intensity 夹紧到合法上限 1.0 避免 Configuration recovery"
+    },
+    {
+      "type": "refactor",
+      "desc": "后端钩子统一走 magpie 引擎：plugin.py 默认引擎固定为 magpie，移除 builtin 分支与面板字段映射；status() 的 ngx_feature18 / ngx_passes 改为随 scaling 严格归零；新增 atexit 清理，服务退出时结束引擎不留黑块"
+    },
+    {
+      "type": "chore",
+      "desc": "README 版本徽章、版本行与 DLSS 5 功能条目同步至 v1.47.0；插件版本 0.2.0 → 0.3.0；引擎目录不入库（GitHub 单文件 100MB 限制），但随 Release 包分发"
+    }
+  ],
+  "files": [
+    "plugins/dlss5/magpie_engine.py",
+    "plugins/dlss5/plugin.py",
+    "plugins/dlss5/plugin.json",
+    "plugins/dlss5/web/ui.js",
+    "plugins/dlss5/bin/uia_trigger.exe",
+    "plugins/dlss5/tools/uia_trigger.cpp",
+    "plugins/dlss5/tools/build_uia_trigger.bat",
+    ".gitignore",
+    "README.md",
+    ".versions/1.47.0.json"
+  ]
+}

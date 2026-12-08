@@ -30,6 +30,10 @@ plugins/dlss5/filter/nowda.flag
 plugins/dlss5/filter/filter.log
 browser/
 plugins/dlss5/state/
+# v1.47.0：真 NGX 引擎私有目录 707MB，单个 DLL 最大 207MB，超过 GitHub
+# 单文件 100MB 限制，绝不入库；由 pack_release.py 从工作区直接收进 Release ZIP。
+plugins/dlss5/engine/
+plugins/dlss5/engine/logs/
 
 # 手动在工程根目录直接调用 cl.exe 时留下的中间文件（正常走 build.bat 会自行清理）
 /gscd_filter.obj

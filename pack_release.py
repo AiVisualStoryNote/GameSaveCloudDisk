@@ -49,7 +49,10 @@ EXCLUDE_PATTERNS = [
     ".trae",
 ]
 
-MAX_ZIP_MB = 320  # 体积守卫：超过则判定误带入大文件（yt-dlp +40MB、ffmpeg.exe +45MB）
+# v1.47.0：插件内嵌真 NGX 引擎（plugins/dlss5/engine，707MB，NV 官方 DLL 已压缩，
+# 单个最大 207MB）必须随包分发，ZIP 会显著变大。守卫上调到 1200MB，仍能拦住
+# 误带入整个 Conda / 缓存目录之类的异常，但不会误杀已验收的引擎。
+MAX_ZIP_MB = 1200  # 体积守卫：超过则判定误带入大文件（yt-dlp +40MB、ffmpeg.exe +45MB）
 
 
 def _excluded(name: str) -> bool:

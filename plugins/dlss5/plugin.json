@@ -1,8 +1,8 @@
 {
   "id": "dlss5",
   "name": "DLSS 5 神经渲染增强",
-  "version": "0.2.0",
-  "description": "以 Magpie 方式为播放器施加 Windows 层 DLSS 5 画质滤镜：仅在视频全屏播放时抓取整块显示器的屏幕合成画面（含 Chromium 硬件视频层），独立进程用 D3D11 做 1–5 层降噪 / 细节重建 / 局部对比 / 时域累积，再以置顶全屏窗口叠加输出；叠加窗口常显并用 WDA_EXCLUDEFROMCAPTURE 防递归，开/关与叠层效果肉眼可见；不注入浏览器、不依赖 NGX 运行库，双显示器下默认开在副显示器。",
+  "version": "0.3.0",
+  "description": "插件内嵌 Magpie Experimental 0.6.10 私有引擎（plugins/dlss5/engine），直接调用 nvngx_dlssnr.dll 的 NGX Feature 18 做 D3D12 神经重建：3 pass 残差结构重建 + 光流时域累积，人物面部/发丝/织物为 AI 重建而非调色。引擎主窗口一启动即被移到屏幕外，通过 UI Automation 无界面触发全屏缩放，用户全程看不到 Magpie 界面。仅在视频全屏播放时可开启；退出全屏自动结束引擎并同步关闭开关，不留黑块。",
   "enabled": true,
   "requires_cookie": false,
   "cookie_hint": "本插件不访问任何站点，无需录入 Cookie。",
@@ -25,7 +25,7 @@
     },
     "button": {
       "label": "DLSS 5",
-      "title": "DLSS 5 Windows 画质滤镜控制面板（F6 快速开关）",
+      "title": "DLSS 5 神经渲染开关（F6 快速切换，仅全屏生效）",
       "css_class": "pe-dlss5",
       "gap_before_px": 14
     },
@@ -47,226 +47,27 @@
       }
     ],
     "panel": {
-      "title": "DLSS 5 画质滤镜",
+      "title": "DLSS 5 神经渲染",
       "placement": "after_ptrack_body",
       "fields": [
         {
           "key": "enabled",
           "type": "switch",
-          "label": "总开关",
+          "label": "DLSS 5 渲染",
           "default": "auto_capability",
           "session_only": true,
           "group": "top",
-          "tip": "开启后启动独立 Windows 滤镜进程（整屏捕获 → GPU 多层处理 → 置顶全屏叠加）；仅在视频全屏播放时生效，关闭或关掉播放器时自动退出。每次打开播放器都默认开启"
-        },
-        {
-          "key": "remount_filter",
-          "type": "action",
-          "label": "重启滤镜",
-          "action": "remount-filter",
-          "css_class": "pe-dlss5-remount",
-          "group": "top",
-          "tip": "切换全屏 / 换显示器 / 改 DPI 后可点此重建捕获与叠加窗口；全屏切换也会自动重启"
+          "tip": "仅在视频全屏播放时生效；退出全屏会自动结束渲染并把本开关同步切到关闭。F6 可快速切换。"
         },
         {
           "key": "hotkey",
           "type": "hotkey",
-          "label": "快捷键",
+          "label": "自定义快捷键",
           "default": "F6",
-          "tip": "点击后按下新按键即可修改，Esc 取消；与开关状态一同保存"
-        },
-        {
-          "key": "gpu",
-          "type": "readonly",
-          "label": "显卡",
-          "tip": "由后端读取本机显卡、驱动与架构"
-        },
-        {
-          "key": "mode",
-          "type": "readonly",
-          "label": "运行方式",
-          "tip": "屏幕合成捕获 + D3D11 GPU 多层滤镜，不注入浏览器"
-        },
-        {
-          "key": "sep1",
-          "type": "divider",
-          "label": "叠层与画质"
-        },
-        {
-          "key": "layers",
-          "type": "select",
-          "label": "叠层",
-          "default": 2,
-          "group": "layers",
-          "options": [
-            {
-              "value": 1,
-              "label": "1 层（最快）"
-            },
-            {
-              "value": 2,
-              "label": "2 层"
-            },
-            {
-              "value": 3,
-              "label": "3 层"
-            },
-            {
-              "value": 4,
-              "label": "4 层"
-            },
-            {
-              "value": 5,
-              "label": "5 层（最强）"
-            }
-          ],
-          "tip": "滤镜结果逐层叠加，最多 5 层；每层独立强度，层数越多细节越强、开销越大"
-        },
-        {
-          "key": "style",
-          "type": "select",
-          "label": "渲染模型",
-          "default": 0,
-          "options": [
-            {
-              "value": 0,
-              "label": "默认"
-            },
-            {
-              "value": 1,
-              "label": "自然"
-            },
-            {
-              "value": 2,
-              "label": "电影"
-            }
-          ],
-          "tip": "色调曲线：默认不改色 / 自然提暗部 / 电影 S 曲线与轻暖调"
-        },
-        {
-          "key": "intensity",
-          "type": "slider",
-          "label": "总强度",
-          "min": 0,
-          "max": 1,
-          "step": 0.05,
-          "default": 0.72,
-          "tip": "整体增强量。0 = 原画面，1 = 标准，2 = 最强"
-        },
-        {
-          "key": "local_structure",
-          "type": "slider",
-          "label": "局部结构",
-          "min": 0,
-          "max": 1,
-          "step": 0.05,
-          "default": 0.55,
-          "tip": "细节重建权重：纹理 / 发丝 / 远景的重建强度"
-        },
-        {
-          "key": "local_tone",
-          "type": "slider",
-          "label": "局部色调",
-          "min": 0,
-          "max": 1,
-          "step": 0.05,
-          "default": 0.30,
-          "tip": "围绕局部亮度的对比强度，只作用于亮度不会出色边"
-        },
-        {
-          "key": "skin_structure",
-          "type": "slider",
-          "label": "皮肤结构",
-          "min": 0,
-          "max": 1,
-          "step": 0.05,
-          "default": 0.50,
-          "tip": "人物皮肤区域保护：数值越高越保留皮肤纹理，0 为不额外削弱"
-        },
-        {
-          "key": "denoise",
-          "type": "slider",
-          "label": "降噪",
-          "min": 0,
-          "max": 1,
-          "step": 0.05,
-          "default": 0.35,
-          "tip": "降噪强度：越高越会抹掉细碎噪点与压缩块，只重建真实细节；低码率网盘资源建议 0.5–0.7"
-        },
-        {
-          "key": "sep2",
-          "type": "divider",
-          "label": "性能与时域"
-        },
-        {
-          "key": "resolution_percent",
-          "type": "slider",
-          "label": "处理分辨率",
-          "min": 40,
-          "max": 100,
-          "step": 1,
-          "default": 100,
-          "unit": "%",
-          "tip": "内部处理分辨率。100 = 最佳画质；调低可显著提速（会更柔、更省 GPU）"
-        },
-        {
-          "key": "anti_flicker",
-          "type": "select",
-          "label": "时域抗闪烁",
-          "default": 2,
-          "options": [
-            {
-              "value": 0,
-              "label": "无"
-            },
-            {
-              "value": 1,
-              "label": "轻度累积"
-            },
-            {
-              "value": 2,
-              "label": "标准累积"
-            },
-            {
-              "value": 3,
-              "label": "强累积"
-            },
-            {
-              "value": 4,
-              "label": "低频时域重建"
-            }
-          ],
-          "tip": "跨帧时域累积：静止画面多帧融合以抑制压缩噪声与闪烁，运动区域自动关闭融合"
-        },
-        {
-          "key": "auto_mask",
-          "type": "checkbox",
-          "label": "自动蒙版",
-          "default": true,
-          "tip": "整体收敛增强量，避免塑料感"
-        },
-        {
-          "key": "ui_correction",
-          "type": "checkbox",
-          "label": "UI 修正",
-          "default": true,
-          "tip": "避免字幕、台标、控件被过度增强"
-        },
-        {
-          "key": "low_latency",
-          "type": "checkbox",
-          "label": "低延迟",
-          "default": false,
-          "tip": "不等垂直同步，降低叠加延迟"
-        },
-        {
-          "key": "compare",
-          "type": "checkbox",
-          "label": "左右对比",
-          "default": false,
-          "tip": "左半屏原始画面 / 右半屏滤镜画面，直观比较"
+          "tip": "点击后按下新按键即可修改，Esc 取消；开关与快捷键都保存在悬浮面板里，面板仍可自由拖拽。"
         }
       ]
-    }
+    },
+    "description": "插件内嵌 Magpie Experimental 0.6.10 私有引擎（plugins/dlss5/engine），调用 nvngx_dlssnr.dll / NGX Feature 18 做 D3D12 神经重建。引擎参数已固定为用户实拍验收的那组值，无需再调；悬浮面板只保留一个渲染开关和自定义快捷键，仍可拖拽。引擎界面完全不显示，仅在全屏时生效，退出全屏自动关闭且开关同步，关闭即结束引擎不留黑块。"
   }
 }
