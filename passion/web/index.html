@@ -478,7 +478,7 @@
     </el-dialog>
 
     <!-- ============ 支持开发者 / 首次免责声明同意对话框 ============ -->
-    <el-dialog v-model="dlgDonate.visible" title="支持开发者" width="480px" align-center class="donate-dialog"
+    <el-dialog v-model="dlgDonate.visible" title="支持开发者" width="520px" align-center class="donate-dialog"
                :close-on-click-modal="dlgDonate.mode !== 'consent'"
                :close-on-press-escape="dlgDonate.mode !== 'consent'"
                :show-close="dlgDonate.mode !== 'consent'"
@@ -487,8 +487,20 @@
         <div class="donate-heart">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
         </div>
-        <p class="donate-line1">如果您喜欢这款免费应用，并希望它能持续发展、不断优化，欢迎您通过捐赠表达支持。</p>
-        <p class="donate-line2">无论是否捐赠，我们都由衷感谢您的信任与使用，您的每一份鼓励都是我们前进的动力。</p>
+        <!-- v1.49.1：「免费」放大加粗、独立字体与配色，一眼可见 -->
+        <div class="donate-free">
+          <span class="dfb-word">免费</span>
+          <div class="dfb-side">
+            <div class="dfb-title">本工具完全免费</div>
+            <div class="dfb-sub">不售卖 · 无付费版 · 仅接受自愿捐助</div>
+          </div>
+        </div>
+        <p class="donate-line1">这是一款<b>完全免费</b>的工具：所有功能都可以直接使用，没有付费版、不需要激活码，也不存在任何「高级解锁」。如果您喜欢它、希望它持续发展，欢迎通过下方二维码<b>自愿捐助</b>支持开发者。</p>
+        <p class="donate-line2">无论是否捐助，功能与使用体验完全一致；感谢您的每一份信任与使用，这是我们继续维护下去的动力。</p>
+        <div class="donate-warn">
+          <el-icon><WarningFilled /></el-icon>
+          <span><b>请勿在任何平台付费购买本工具。</b>本工具从未在电商、网盘、论坛、社群或公众号出售，唯一接受的是本页的<b>自愿捐助</b>；若有人向您收费，请立即停止，只从官方渠道获取本工具。</span>
+        </div>
         <div class="donate-qr">
           <img v-if="donateQrUrl && !donateQrFailed" :src="donateQrUrl" alt="微信捐赠二维码" @error="donateQrFailed = true" />
           <div v-else-if="donateQrFailed" class="donate-qr-fail">二维码图片加载失败</div>

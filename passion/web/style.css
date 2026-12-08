@@ -129,6 +129,35 @@ body {
 }
 .donate-body { text-align: center; padding: 2px 6px; }
 
+/* ===== v1.49.1 免费声明：「免费」超大、独立字体、高对比配色，一眼可见 ===== */
+.donate-free {
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  margin: 0 0 14px; padding: 10px 16px; border-radius: 14px;
+  background: linear-gradient(120deg, rgba(255, 138, 76, .18), rgba(255, 196, 0, .12));
+  border: 1.5px solid rgba(255, 149, 79, .55);
+  box-shadow: 0 6px 20px rgba(255, 120, 60, .18);
+}
+.donate-free .dfb-word {
+  font-family: "STKaiti", "KaiTi", "STHeiti", "Microsoft YaHei", serif;
+  font-size: 44px; font-weight: 900; line-height: 1; letter-spacing: 3px;
+  background: linear-gradient(135deg, #ffe08a 0%, #ff8a3d 55%, #ff5a7a 100%);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 3px 8px rgba(255, 120, 60, .45));
+}
+.donate-free .dfb-side { text-align: left; }
+.donate-free .dfb-title { font-size: 15px; font-weight: 800; color: #ffe1b0; letter-spacing: .5px; }
+.donate-free .dfb-sub { margin-top: 3px; font-size: 12px; color: #ffb98a; }
+.donate-line1 b { font-weight: 800; }
+.donate-warn {
+  display: flex; align-items: flex-start; gap: 8px; text-align: left;
+  margin: 4px 0 14px; padding: 10px 12px; border-radius: 10px;
+  background: rgba(245, 108, 108, .10); border: 1px solid rgba(245, 108, 108, .42);
+  color: #ffb4b4; font-size: 12.5px; line-height: 1.75;
+}
+.donate-warn .el-icon { margin-top: 3px; flex-shrink: 0; color: #ff7b7b; }
+.donate-warn b { color: #ff6b6b; }
+
 /* 心跳动画：双跳节奏（跳两下→停顿），忽大忽小 + 忽明忽暗 */
 @keyframes heartbeat {
   0%, 100% { transform: scale(1); filter: brightness(1); box-shadow: 0 4px 14px rgba(255, 107, 157, .35); }
