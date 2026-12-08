@@ -78,8 +78,12 @@ def _release_notes(ver: str) -> str:
     for c in data.get("changes") or []:
         lines.append(f"- `{c.get('type', 'chore')}` {c.get('desc', '')}")
     lines += ["", "## 安装说明", "",
-              "发布包采用分卷上传（`GameSaveCloudDisk_v%s.zip.001…`）。下载全部分卷后，" % ver,
-              "用 **7-Zip** 直接打开 `.001` 即可自动合并解压；程序内「自动更新」也会自动下载并合并分卷。"]
+              "1. 下载本页的 `GameSaveCloudDisk_v%s.zip`（**工具包**，不含插件）并用 7-Zip / WinRAR 解压；" % ver,
+              "2. 双击 `启动游戏存档云备份.exe` 启动，浏览器自动打开管理页面；",
+              "3. 插件（DLSS 5 神经渲染增强 / FFmpeg 转码组件 / 站点解析等）**不在 GitHub 分发**——"
+              "在界面左栏点「插件安装 / 更新插件」，选择百度或夸克网盘即可从官方分享自动转存下载并安装；",
+              "4. 不安装任何插件也不影响存档备份、网盘管理与通用下载。", "",
+              "程序内「自动更新」可直接升级本工具包并自动重启服务。"]
     return "\n".join(lines)
 
 
