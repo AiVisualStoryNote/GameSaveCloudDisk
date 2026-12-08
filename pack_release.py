@@ -10,6 +10,9 @@
     out_exe/GameSaveCloudDisk_v<版本号>.zip
     out_exe/pack_report.txt（压缩方式 / 体积 / 文件数 / SHA256 / 最大条目）
 
+注意：每次打包前会**清空 out_exe 目录中的上一轮产物**（历史 ZIP、分卷、报告、
+调试目录），确保该目录里只有本次打包的结果，便于直接分发或发布。
+
 自动更新兼容性：
     产物仍为标准 ZIP，自动更新使用便携 Python 的 zipfile 解压；Python 3.13
     自带 lzma / _lzma.pyd，已验证 ZIP_LZMA（method 14）可正常读取、校验与解压。
@@ -120,6 +123,33 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _clean_out_dir(keep: Path) -> None:
+    """清空 out_exe 中上一轮的产物，只保留本轮即将写入的 ZIP（v1.49.1）。
+
+    旧版把历史 ZIP、分卷、pack_report、调试目录全留在 out_exe，时间一长根本
+    分不清哪些是当前版本的发布包。现在每次打包前清空，目录里只会出现本次
+    打包的文件（ZIP、pack_report.txt，以及 release_publish 生成的分卷）。
+    """
+    if not OUT_DIR.exists():
+        return
+    keep_resolved = keep.resolve()
+    removed = []
+    for p in OUT_DIR.iterdir():
+        try:
+            if p.resolve() == keep_resolved:
+                continue
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink()
+            removed.append(p.name)
+        except OSError as e:
+            print(f"警告：无法删除旧产物 {p.name}（{e}）")
+    if removed:
+        preview = "、".join(removed[:8]) + ("…" if len(removed) > 8 else "")
+        print(f"已清理 out_exe 旧产物 {len(removed)} 项：{preview}")
 
 
 def _write_runtime_baseline(pkg: Path) -> int:
@@ -250,6 +280,7 @@ def main() -> int:
         # 压缩
         OUT_DIR.mkdir(exist_ok=True)
         zip_path = OUT_DIR / f"GameSaveCloudDisk_v{vnum}.zip"
+        _clean_out_dir(zip_path)  # v1.49.1：只保留本轮产物，旧包/旧分卷/旧报告全部清除
         if zip_path.exists():
             zip_path.unlink()
         files = [f for f in sorted(pkg.rglob("*")) if f.is_file()]
