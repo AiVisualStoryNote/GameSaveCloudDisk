@@ -705,7 +705,7 @@ History 条目（实测结构）：
 
 ## 7. 应用自动更新（api/update.py，v1.13.0 新增，v1.24.0 下载引擎重写，v1.29.0 接入更新代理）
 
-基于 GitHub Releases 的应用自更新；v1.29.0 起版本检查与下载默认经 `https://www.winvpet.top/` 代理中转（详见 7.6）。整体流程：启动时前端调 7.1 检查 → 有新版本时左栏版本号旁显示「可更新」标签 → 点击弹出更新对话框 → 选择自动更新后调 7.2 下载（前端轮询 7.3 展示进度）→ 下载解压完成后前端自动调 7.4 部署：服务退出、部署脚本逐项覆盖安装目录并重启服务。**仅发布目录（安装根存在 `.packaged` 标记）支持下载与部署**，开发目录仅提供版本检查（7.2/7.4 返回 400）。
+基于 GitHub Releases 的应用自更新；v1.29.0 起版本检查与下载默认经 `https://www.winvpet.top/` 代理中转（详见 7.6）。整体流程：启动时前端调 7.1 检查 → 有新版本时左栏版本号旁显示「可更新」标签 → 点击弹出更新对话框（v1.49.0 起为 GitHub / 百度网盘 / 夸克网盘 三张单选卡片，渠道状态由 7.1.1 提供）→ 选择渠道后调 7.2 下载（前端轮询 7.3 展示进度与阶段日志）→ 下载解压完成后前端自动调 7.4 部署：服务退出、部署脚本逐项覆盖安装目录并重启服务。**仅发布目录（安装根存在 `.packaged` 标记）支持下载与部署**，开发目录仅提供版本检查（7.2/7.4 返回 400）。
 
 安全约束：部署脚本只覆盖更新包内存在的顶层项（目录 robocopy /E、文件 copy /Y），绝不整目录镜像，安装目录内的 `save_proj/` 用户数据不受影响；部署前检查引擎任务，有备份/还原任务进行中时拒绝安装（409）。
 
@@ -716,18 +716,29 @@ History 条目（实测结构）：
 响应：`{"has_update": true, "offline": false, "current_version": "1.23.0", "latest_version": "1.24.0", "notes": "<Release 说明 markdown，截取前 1200 字>", "published_at": "...", "asset": {"name": "GameSaveCloudDisk_v1.24.0.zip", "size": 81822848, "id": 123456789, "digest": "sha256:c1e73e6b...", "download_url": "https://github.com/.../releases/download/..."}, "can_auto_update": true}`
 
 - v1.24.0 起 `asset` 新增 `id`（asset 数字 ID，供 API 直链重解析使用）与 `digest`（Release API 给出的 `sha256:` 摘要，下载完成后做完整性校验，坏包自动重下一轮）。
+- v1.49.0 起新增 `assets` 数组：优先返回单个完整 ZIP；若 Release 只上传了分卷（`GameSaveCloudDisk_vX.Y.Z.zip.001…`），则按序号返回全部分卷，客户端逐卷下载后合并。`asset` 字段保留为 `assets[0]` 以兼容旧前端。
 
-### 7.2 `POST /api/update/download` — 开始下载
+### 7.1.1 `GET /api/update/sources` — 三渠道可用性（v1.49.0）
 
-行为：后端重新查询 latest 并选取 ZIP 附件（不信任前端传参），后台线程按 7.5 的极速分段引擎下载到 `%TEMP%\gscd_update\` 并解压校验（更新包必须含 `GameSaveCloudDisk/` 顶层目录），完成后生成部署脚本等待部署。
+行为：只读本地凭据库，**不发起任何网络请求**。GitHub 渠道的 `ready` 取决于是否发布目录（`.packaged`）；网盘渠道的 `ready = 已配置官方分享地址 && 已配置 Cookie`。真实 Cookie 有效性与分享可转存性在 7.2 点击确定后才校验。
 
-响应：`{"state": "downloading", "percent": 0, "downloaded": 0, "total": 81822848, "message": "正在下载 v1.24.0 更新包…", "error": "", "latest_version": "1.24.0"}`
+响应：`{"can_auto_update": true, "sources": [{"source": "github", "name": "GitHub", "ready": true, "has_cookie": true, "alias": "", "reason": "", "detail": "从 GitHub Release 直接下载，无需网盘账号"}, {"source": "baidu", "name": "百度网盘", "ready": false, "has_cookie": false, "alias": "", "reason": "尚未配置 Cookie 凭据", "detail": "转存官方分享到你的网盘根目录后下载升级包"}, {"source": "quark", ...}]}`
 
-错误：400 开发目录 / 当前已最新 / Release 无 ZIP 附件 / 无法连接更新服务器；409 已有更新在进行中。
+### 7.2 `POST /api/update/download` — 开始更新
+
+请求体（可选）：`{"source": "github" | "baidu" | "quark"}`，缺省 `github`。
+
+行为：后端重新查询 latest（不信任前端传参）。GitHub 渠道选取完整 ZIP 或分卷附件，后台线程按 7.5 的极速引擎下载并合并；网盘渠道由 `core/update_netdisk.py` 执行：校验当前 Cookie（`account_info` + `list_dir`）→ 解析官方分享（`share_items` / `share_children`）→ 把目标版本 ZIP 转存到用户网盘根目录的同名发布文件夹（已存在则只补转存缺失包）→ 轮询定位并下载。两条链路最终都解压校验（必须含 `GameSaveCloudDisk/` 顶层目录）并生成部署脚本。
+
+响应：`{"state": "downloading", "percent": 0, "downloaded": 0, "total": 0, "message": "正在准备从百度网盘更新…", "error": "", "latest_version": "1.49.0", "source": "baidu", "logs": []}`
+
+错误：400 开发目录 / 当前已最新 / Release 无附件 / 未配置该网盘 Cookie / 未知来源；409 已有更新在进行中。网盘链路的失败原因（Cookie 失效、分享未提供目标版本、平台禁止转存自己的分享等）通过 7.3 的 `error` 返回。
 
 ### 7.3 `GET /api/update/download/status` — 下载/部署进度
 
-响应（state 状态机）：`{"state": "idle|downloading|extracting|ready|deploying|error", "percent": 0-100, "downloaded": 123, "total": 81822848, "message": "8 连接 · 12.4 MB/s · 预计剩余 5 秒", "error": "", "latest_version": "1.24.0", "speed": 13000000, "eta": 5, "connections": 8}`
+响应（state 状态机）：`{"state": "idle|downloading|extracting|ready|deploying|error", "percent": 0-100, "downloaded": 123, "total": 81822848, "message": "8 连接 · 12.4 MB/s · 预计剩余 5 秒", "error": "", "latest_version": "1.24.0", "speed": 13000000, "eta": 5, "connections": 8, "source": "github", "logs": [{"t": "21:39:41", "msg": "正在验证百度网盘 Cookie 有效性…"}]}`
+
+- v1.49.0 新增 `source`（本次更新来源）与 `logs`（阶段日志，最多 300 条，含 `t` 时间与 `msg` 文案）。网盘渠道在下载前会写入凭据验证 / 分享解析 / 转存 / 定位等阶段日志，前端进度对话框据此展示日志区。
 
 - v1.24.0 新增字段：`speed`（最近 3 秒滑动窗口的实时字节/秒速度）、`eta`（按当前速度估算的剩余秒数）、`connections`（本次实际启用的并行连接数）；`message` 同步包含这三项的可读文本，现有前端零改动即可直接展示。
 - `ready`：更新包就绪，前端自动调 7.4 部署
