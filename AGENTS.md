@@ -82,11 +82,23 @@
 
 ### 8.1 三类产物
 
-| 产物 | 路径 | 内容 | 上传到哪 |
+| 产物 | 路径 | 内容 | 谁负责上传、传到哪 |
 |------|------|------|----------|
-| 工具包 | `out_exe/GameSaveCloudDisk_v<工具包版本>.zip` | Python 运行时 + 业务代码 + 文档，**不含 `plugins/`、不含 `ffmpeg/`** | GitHub Release |
-| 插件包 | `out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip` | 单个插件的全部文件（包内 `GameSaveCloudDisk/plugins/<id>/…`） | 百度 / 夸克网盘分享 |
-| 插件清单 | `out_exe/plugins/plugins_manifest.json`（同时打进工具包 `passion/app/plugins_manifest.json`） | 每个插件的 id / 名称 / 目标版本 / 包名 / 大小 / SHA256 | 随工具包 |
+| 工具包 | `out_exe/GameSaveCloudDisk_v<工具包版本>.zip` | Python 运行时 + 业务代码 + 文档，**不含 `plugins/`、不含 `ffmpeg/`** | **AI 上传** → GitHub Release |
+| 插件包 | `out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip` | 单个插件的全部文件（包内 `GameSaveCloudDisk/plugins/<id>/…`） | **发布者本人手动上传** → 百度 / 夸克网盘分享目录 |
+| 插件清单 | `out_exe/plugins/plugins_manifest.json`（同时打进工具包 `passion/app/plugins_manifest.json`） | 每个插件的 id / 名称 / 目标版本 / 包名 / 大小 / SHA256 | 随工具包（无需单独上传） |
+
+> ### ⛔ 8.1.1 硬性禁止：AI 不得上传插件包到网盘
+>
+> **插件包⇢网盘分享目录这一步只由发布者（人类）自己完成，AI 与任何自动化脚本一律不许做。**
+>
+> - 禁止调用百度 / 夸克 / 迅雷的任何上传、转存、分享、创建分享链接接口去处理 `out_exe/plugins/*.zip`；
+> - 禁止把插件包写进 `passion/app/share_links.json`、`update_shares.json` 指向的分享目录，也禁止为此新建分享；
+> - AI 在发版流程里的产出边界就是：**打包（含插件包与清单）+ 上传工具包到 GitHub Release + push 代码与 tag**，到此结束；
+> - 交付时只需**告知**发布者「本次新增 / 更新了哪些插件包、文件名是什么、请自行上传到网盘分享目录」，
+>   未改动的插件包保持原样留在分享里，不要提示删除；
+> - 这样限制的原因：网盘账号与分享内容归发布者本人掌握，AI 误传 / 误删 / 误建分享会直接影响所有用户拿到插件，
+>   且分享目录里的历史插件包是回滚依据，不容自动清理。
 
 ### 8.2 版本号规则
 
@@ -123,9 +135,9 @@ python\python.exe release_publish.py --split 0
 2. `pack_release.py`：生成/复用插件包 → 生成清单 → 打工具包 → 写 `pack_report.txt`
 3. 提交 + 打 tag + push（见第 4、7 章）
 4. `release_publish.py --split 0`：只传工具包与 SHA256SUMS
-5. **手动**把 `out_exe/plugins/` 里本次**新增或更新**的插件包上传到百度 / 夸克分享目录；
-   没改动的插件包**保持原样留在分享里**，不要删
-6. 核对：工具包能正常下载；界面「插件安装 / 更新插件」状态与清单一致
+5. **AI 的流程到此结束**（第 1–4 步）。插件包的上传属于发布者本人的事，见 8.1.1：
+   交付时只列出「本次新增 / 更新了哪些插件包 + 文件名」，**不要**去调网盘接口上传，也不要建议 AI 分批上传
+6. 发布者自行上传插件包后，核对：工具包能正常下载；界面「插件安装 / 更新插件」状态与清单一致
 
 ### 8.5 新增一个插件的步骤
 
