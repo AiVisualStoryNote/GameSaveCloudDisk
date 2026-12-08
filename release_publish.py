@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
@@ -142,7 +143,11 @@ def _delete_asset(s: requests.Session, asset_id: int) -> None:
 
 
 def _upload(s: requests.Session, release_id: int, path: Path, retries: int = 4) -> dict:
-    """上传单个资产（流式 PUT），失败指数退避重试。"""
+    """上传单个资产（流式 PUT），失败指数退避重试。
+
+    单连接跨境上行常被压到 1 Mbps 左右，多卷并行能显著提高总吞吐，
+    因此 release_publish 默认并行上传（每线程独立 Session）。
+    """
     name = path.name
     q = urllib.parse.urlencode({"name": name})
     last = ""
@@ -158,27 +163,43 @@ def _upload(s: requests.Session, release_id: int, path: Path, retries: int = 4) 
             if r.status_code in (200, 201):
                 cost = time.monotonic() - started
                 mb = path.stat().st_size / 1024 / 1024
-                print(f"  ✓ {name}（{mb:.0f} MiB，{cost:.0f}s，{mb / max(cost, 1):.2f} MiB/s）")
+                print(f"  ✓ {name}（{mb:.0f} MiB，{cost:.0f}s，{mb / max(cost, 1):.2f} MiB/s）", flush=True)
                 return r.json()
             last = f"HTTP {r.status_code}: {r.text[:200]}"
         except requests.RequestException as e:
             last = f"{e.__class__.__name__}: {e}"
         wait = min(60, 4 * (2 ** (attempt - 1)))
-        print(f"  ! {name} 第 {attempt} 次失败（{last}），{wait}s 后重试")
+        print(f"  ! {name} 第 {attempt} 次失败（{last}），{wait}s 后重试", flush=True)
         time.sleep(wait)
     raise RuntimeError(f"{name} 上传失败：{last}")
 
 
+def _upload_one(token: str, release_id: int, path: Path) -> dict:
+    """独立 Session 上传（requests.Session 非线程安全）。"""
+    s = requests.Session()
+    s.headers.update(_headers(token))
+    return _upload(s, release_id, path)
+
+
 def _remote_assets(s: requests.Session, release_id: int) -> dict:
+    """已完成的远程资产（只认 state=uploaded）。
+
+    注意：上传中断时 GitHub 会先建一条 `state=pending` 的资产记录并带上最终大小，
+    若只看 size 会误判「已上传完成」而跳过，最终缺卷。必须过滤 state。
+    """
     r = s.get(f"{API}/releases/{release_id}/assets?per_page=100", timeout=30)
     r.raise_for_status()
-    return {a["name"]: a for a in r.json()}
+    return {
+        a["name"]: a for a in r.json()
+        if str(a.get("state") or "").lower() == "uploaded"
+    }
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="GameSaveCloudDisk GitHub Release 发布（分卷上传）")
     ap.add_argument("--version", default="", help="版本号，缺省取 .versions 最新")
     ap.add_argument("--split", type=int, default=CHUNK_MB, help="分卷大小 MiB，0 表示不分卷")
+    ap.add_argument("--parallel", type=int, default=3, help="并行上传卷数（默认 3）")
     ap.add_argument("--dry-run", action="store_true", help="只打印计划，不上传")
     args = ap.parse_args()
 
@@ -215,16 +236,21 @@ def main() -> int:
 
     sums = [f"{full_sha}  GameSaveCloudDisk_v{ver}.zip（合并后完整包）"]
     remote = _remote_assets(s, rel["id"])
+    pending = []
     for p in parts:
         digest = _sha256(p)
         sums.append(f"{digest}  {p.name}")
         old = remote.get(p.name)
         if old:
             if old.get("size") == p.stat().st_size:
-                print(f"  = {p.name} 已存在且大小一致，跳过")
+                print(f"  = {p.name} 已存在且大小一致，跳过", flush=True)
                 continue
             _delete_asset(s, old["id"])
-        _upload(s, rel["id"], p)
+        pending.append(p)
+    if pending:
+        print(f"开始上传 {len(pending)} 个分卷（并行 {args.parallel}）…", flush=True)
+        with ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
+            list(pool.map(lambda p: _upload_one(token, rel["id"], p), pending))
 
     sums_path = OUT_DIR / f"SHA256SUMS_v{ver}.txt"
     sums_path.write_text("\n".join(sums) + "\n", encoding="utf-8")
