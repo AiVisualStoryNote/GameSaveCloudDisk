@@ -70,7 +70,86 @@
 - **Gitee 已移除**：本地 `gitee` 远程已删除，不再向 Gitee 推送分支、tag 或 Release；文档、脚本、对话中一律不再提双仓库同步
 - 普通提交：`git push origin main`
 - 版本发布：tag 名统一为 `v<版本号>`，`git push origin v<版本号>`
-- **打包双包（v1.50.0 起）**：`pack_release.py` 一次产出 `GameSaveCloudDisk_v<版本>.zip`（工具包，排除 `plugins/`，约 70–90 MiB）与 `GameSaveCloudDisk_Plugins_v<版本>.zip`（插件包，仅 `plugins/`，约 400 MiB），两包版本号必须严格一致
-- Release 资产：**只上传工具包**（`release_publish.py --split 0`，不再分卷）；插件包**绝不**上传 GitHub，由发布者放到百度 / 夸克官方分享目录，用户通过界面「插件安装」转存安装
-- 自动更新客户端同时兼容「单个完整 ZIP」与「`.zip.NNN` 分卷」两种资产形态（分卷能力保留，包体再次变大时可回退 `--split 95`）
-- 发布后核对：`origin/main` 最新提交、tag 指向、Release 资产名与大小、SHA256SUMS 一致；`out_exe/` 内只有本次两个包与 `pack_report.txt`
+- **打包产物（v1.51.0 起）**：`pack_release.py` 产出 **工具包**（`GameSaveCloudDisk_v<版本>.zip`，不含 `plugins/` 与 `ffmpeg/`，约 45–50 MiB）+ **每个插件一个独立包**（`out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip`）+ **插件清单**（`plugins_manifest.json`，打进工具包）。三者的版本规则见 **第 8 章**，必须遵守
+- Release 资产：**只上传工具包**（`release_publish.py --split 0`，单包直传，不再分卷）
+- 插件包**绝不**上传 GitHub，由发布者放到百度 / 夸克官方分享目录，用户通过界面「插件安装 / 更新插件」转存下载；**未改动插件的旧版本包必须保留在 `out_exe/plugins/` 与网盘分享里**，不能删
+- 自动更新客户端同时兼容「单个完整 ZIP」与「`.zip.NNN` 分卷」两种资产形态（分卷能力保留，工具包再次变大时可回退 `--split 95`）
+- 发布后核对：`origin/main` 最新提交、tag 指向、Release 资产名与大小、SHA256SUMS 一致；`out_exe/` 根目录只有本次工具包与 `pack_report.txt`，`out_exe/plugins/` 里保留全部插件包
+
+## 8. 插件与工具包独立版本管理（强制规范）
+
+> 本节是打包与发版的核心规则。**换人 / 换 AI 接手开发时，先读本节再动手**，违反会导致用户装了包但版本号没变、或旧插件包被误删而无法回滚。
+
+### 8.1 三类产物
+
+| 产物 | 路径 | 内容 | 上传到哪 |
+|------|------|------|----------|
+| 工具包 | `out_exe/GameSaveCloudDisk_v<工具包版本>.zip` | Python 运行时 + 业务代码 + 文档，**不含 `plugins/`、不含 `ffmpeg/`** | GitHub Release |
+| 插件包 | `out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip` | 单个插件的全部文件（包内 `GameSaveCloudDisk/plugins/<id>/…`） | 百度 / 夸克网盘分享 |
+| 插件清单 | `out_exe/plugins/plugins_manifest.json`（同时打进工具包 `passion/app/plugins_manifest.json`） | 每个插件的 id / 名称 / 目标版本 / 包名 / 大小 / SHA256 | 随工具包 |
+
+### 8.2 版本号规则
+
+1. **工具包版本**以 `.versions/<版本>.json` 为准，唯一事实来源。
+2. **每个插件有独立版本**，写在 `plugins/<id>/plugin.json` 的 `version` 字段。
+3. **插件内容没改动 → 版本号不动**：不发新包、不删旧包、清单继续引用旧包。
+4. **插件内容有改动 → 必须把该插件 `plugin.json` 的 `version` 改成本次工具包版本**
+   （例如本次发 `v1.51.0`，改动了 `dlss5`，则 `plugins/dlss5/plugin.json` 的 `version` 必须是 `1.51.0`）。
+   这样「插件版本 = 它最后一次修改时的工具包版本」，任意时刻都能一眼看出该插件属于哪次发版。
+5. **一次发版可以只改插件、不改业务代码**，但工具包版本仍要递增（哪怕只 +0.0.1），
+   因为清单是打进工具包分发的 —— 工具包不升版，用户永远拿不到新清单，也就看不到插件更新。
+6. 未改动的插件保持它原来的版本号（例如 `iqiyi` 一直停在 `1.0.0` 是正常且正确的），
+   **不要为了让版本号看起来整齐而去批量改插件版本**。
+
+### 8.3 打包自动校验（`pack_release.py` 已内置）
+
+- 脚本按「逐文件 SHA256」计算插件内容指纹，与 `out_exe/plugins/.fingerprints.json` 的上次记录对比。
+- **指纹变了但 `plugin.json` 的 version 没变** → 直接报错退出，提示把 version 改成当前工具包版本。
+  确需临时绕过（例如只改了注释）用 `--allow-unchanged-version`，但**禁止**在正式发版时使用。
+- 指纹没变且已有同名包 → 打印 `=` 并直接复用，不重新压缩（省几分钟）。
+  需要强制重打用 `--force-repack`。
+- 工具包结构校验：出现 `GameSaveCloudDisk/plugins/` 或 `GameSaveCloudDisk/ffmpeg/` 直接报错。
+- 插件包结构校验：只能有 `GameSaveCloudDisk/plugins/<id>/` 下的条目，越界即报错。
+- 清理策略：`out_exe/` 根目录的旧工具包会被删除；**`out_exe/plugins/` 里的插件包永久保留**。
+
+### 8.4 发版标准流程
+
+```bat
+python\python.exe pack_release.py
+python\python.exe release_publish.py --split 0
+```
+
+1. 改代码 → 改 `plugins/<id>/plugin.json` 的 version（如有插件改动）→ 新建 `.versions/<版本>.json`
+2. `pack_release.py`：生成/复用插件包 → 生成清单 → 打工具包 → 写 `pack_report.txt`
+3. 提交 + 打 tag + push（见第 4、7 章）
+4. `release_publish.py --split 0`：只传工具包与 SHA256SUMS
+5. **手动**把 `out_exe/plugins/` 里本次**新增或更新**的插件包上传到百度 / 夸克分享目录；
+   没改动的插件包**保持原样留在分享里**，不要删
+6. 核对：工具包能正常下载；界面「插件安装 / 更新插件」状态与清单一致
+
+### 8.5 新增一个插件的步骤
+
+1. 建 `plugins/<id>/`，写 `plugin.json`（`id`/`name`/`version` 必填，`id` 与目录名一致）
+2. `version` 填当前工具包版本（新增即本次发版内容）
+3. 递增工具包版本、写 `.versions/` 记录
+4. `pack_release.py` 会自动发现并打包，清单自动收录
+5. 上传新插件包到网盘分享
+
+### 8.6 FFmpeg 是插件，不是工具本体
+
+`ffmpeg/ffmpeg.exe` 已迁到 `plugins/ffmpeg/`，由 `plugins/ffmpeg/plugin.json` 声明（`resource_only: true`），
+随插件包分发。查找顺序见 `passion/app/core/downloader/engine.py::_find_ffmpeg`
+（`plugins/ffmpeg` → 旧 `ffmpeg/` 兼容 → 系统 PATH）。安装后调用 `reset_ffmpeg_cache()` 立即生效。
+**禁止**再把 ffmpeg 加回 `TOOL_COPY_TOP`。
+
+### 8.7 客户端如何判断「有更新」
+
+`GET /api/plugins/install/sources` 返回每个插件的 `action`：
+
+- `install`：清单有、本地没装
+- `upgrade`：清单目标版本 > 本地已装版本
+- `none`：已是最新（仍可勾选，效果为卸载重装）
+- `external`：本地自装、不在清单里（不可勾选）
+
+按钮态：一个都没装 → `install`（「插件安装」）；有 `install`/`upgrade` → `update`（「更新插件」+ 琥珀色闪烁）；
+全部最新 → `idle`（「插件管理」灰显但仍可点进去重装）。
