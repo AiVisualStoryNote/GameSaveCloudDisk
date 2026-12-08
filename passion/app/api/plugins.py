@@ -7,10 +7,16 @@
 播放器增强资源（``/{pid}/ui.css``、``/{pid}/ui.js``）与能力探测
 （``/{pid}/capabilities``）由宿主统一转发，插件因此不需要注册自己的路由，
 主程序也无须认识任何具体插件。
+
+v1.50.0：新增「插件安装」三个端点，从百度 / 夸克网盘转存下载插件包
+（``GameSaveCloudDisk_Plugins_v*.zip``）并热安装，详见 core/plugin_install.py。
 """
-from fastapi import APIRouter, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import PlainTextResponse
 
+from ..core import plugin_install
 from ..core import plugins as plugin_hub
 
 router = APIRouter(prefix="/plugins", tags=["plugins"])
@@ -27,6 +33,35 @@ def plugins_reload():
     """重新扫描 plugins/ 并把声明式能力合并进主程序（开发调试用，可重复调用）。"""
     summary = plugin_hub.install()
     return {"ok": True, "installed": summary, "meta": plugin_hub.frontend_meta()}
+
+
+# ---------------------------------------------------------------- 插件安装（网盘来源）
+@router.get("/install/sources")
+def plugin_install_sources():
+    """插件安装渠道状态：百度 / 夸克是否已配置 Cookie，以及当前已安装的插件。
+
+    只读本地凭据库，不发网络请求；真实有效性在用户点击确定后校验。
+    """
+    return plugin_install.sources()
+
+
+@router.post("/install")
+def plugin_install_start(body: Optional[dict] = Body(default=None)):
+    """开始安装插件（后台线程），body.source = baidu / quark。"""
+    source = str((body or {}).get("source") or "baidu")
+    try:
+        return plugin_install.start(source)
+    except plugin_install.PluginInstallError as e:
+        raise HTTPException(
+            status_code=409 if "进行中" in str(e) else 400,
+            detail={"code": "PLUGIN_INSTALL_ERROR", "message": str(e)},
+        ) from e
+
+
+@router.get("/install/status")
+def plugin_install_status():
+    """插件安装进度与阶段日志（前端约 0.7 秒轮询一次）。"""
+    return plugin_install.status()
 
 
 def _enhance_spec(pid: str) -> dict:

@@ -754,6 +754,50 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .upd-log .upl-m { word-break: break-all; }
 @media (max-width: 760px) { .upd-source-grid { grid-template-columns: 1fr; } }
 
+/* ===== 插件安装按钮（v1.50.0）：边框式、透明底、主题色描边 ===== */
+.aside-actions .aa-row .el-button.aa-plugin {
+  border: 1px solid rgba(74, 158, 255, .5);
+  background: transparent;
+  color: var(--primary);
+  font-weight: 500;
+  transition: background .18s ease, border-color .18s ease;
+}
+.aside-actions .aa-row .el-button.aa-plugin:hover,
+.aside-actions .aa-row .el-button.aa-plugin:focus {
+  background: rgba(74, 158, 255, .12);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.aside-actions .aa-row .el-button.aa-plugin .el-icon { color: var(--primary); margin-right: 2px; }
+
+/* ===== 插件安装对话框（v1.50.0） ===== */
+.plug-intro {
+  border: 1px solid var(--border); border-radius: 12px;
+  padding: 12px 14px; background: var(--card);
+}
+.plug-intro-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.plug-intro-icon {
+  width: 26px; height: 26px; border-radius: 8px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(74, 158, 255, .16); color: var(--primary); font-size: 15px;
+}
+.plug-intro-name { font-size: 14px; font-weight: 600; color: var(--text); }
+.plug-cap-list {
+  margin: 0 0 8px; padding-left: 18px;
+  font-size: 12px; line-height: 1.75; color: var(--text-dim);
+}
+.plug-cap-list b { color: var(--text); font-weight: 600; }
+.plug-cap-foot {
+  font-size: 11px; line-height: 1.6; color: var(--text-faint);
+  border-top: 1px dashed var(--border-soft); padding-top: 8px;
+}
+.plug-cur { margin-top: 10px; font-size: 12px; color: var(--text-faint); }
+.plug-cur b { color: var(--primary); font-weight: 600; }
+.plug-cur + .upd-pick-title { margin-top: 14px; }
+.upd-source-grid.plug-grid { grid-template-columns: repeat(2, 1fr); }
+.upd-source-grid.plug-grid .usc-desc { min-height: 0; }
+@media (max-width: 760px) { .upd-source-grid.plug-grid { grid-template-columns: 1fr; } }
+
 /* ===== 视频下载器（网盘页签内置，三页签独立） ===== */
 .card-dl { border: 1px solid rgba(74, 158, 255, 0.28); }
 .card-dl .card-title .el-icon { color: var(--primary); }

@@ -254,6 +254,9 @@ const AppRoot = {
       updateInfo: { has_update: false, latest_version: '', can_auto_update: false, notes: '' },
       dlgUpdate: { visible: false, latest: '', notes: '', source: 'github', sources: [], loading: false },
       dlgUpd: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', applyFailed: false, busy: false, source: 'github', logs: [] },
+      /* v1.50.0 插件安装（百度 / 夸克网盘转存插件包） */
+      dlgPlugin: { visible: false, sources: [], source: 'baidu', loading: false, currentVersion: '', installedVersion: '', installedTime: '', localCount: 0 },
+      dlgPlugRun: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', logs: [], busy: false, source: 'baidu', version: '' },
       consistencyChecking: { baidu: false, quark: false, xunlei: false },  // 一致性校验进行中标记
       dragProj: null,               // 项目拖拽中：{ name, starred }
       dropHint: null,               // 拖拽插入位置指示：{ group, idx, after }
@@ -447,8 +450,28 @@ const AppRoot = {
       }
       return s.reason || (s.name + '渠道当前不可用');
     },
-    /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */
-    dlTaskRunning() {
+    /* v1.50.0 插件安装渠道：当前选中来源 / 是否可用 / 提示文案 */
+    currentPluginSource() {
+      return (this.dlgPlugin.sources || []).find((x) => x.source === this.dlgPlugin.source) || null;
+    },
+    pluginSourceReady() {
+      return !!(this.currentPluginSource && this.currentPluginSource.ready);
+    },
+    canConfirmPlugin() {
+      return this.pluginSourceReady && !this.dlgPlugin.loading;
+    },
+    pluginHintText() {
+      const s = this.currentPluginSource;
+      if (!s) return '';
+      if (s.ready) {
+        return '确定后会把官方分享里的插件包转存到你自己的' + s.name + '根目录（并清理根目录里的旧版插件包），下载完成后自动安装并生效。';
+      }
+      if (!s.has_cookie) {
+        return s.name + '还没有 Cookie 凭据，无法转存插件包。请先到该网盘的「管理 Cookie」中粘贴并选用一条有效凭据。';
+      }
+      return s.reason || (s.name + '渠道当前不可用');
+    },
+    /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */    dlTaskRunning() {
       const t = this.dlgDlTask.task;
       return !!t && t.status === 'running';
     },
@@ -5299,6 +5322,106 @@ const AppRoot = {
         }
       };
       setTimeout(tryOnce, 3000); // 先给服务退出留出时间
+    },
+
+    /* ---------- v1.50.0 插件安装（百度 / 夸克网盘转存插件包） ---------- */
+    async openPluginDlg() {
+      this.dlgPlugin.visible = true;
+      this.dlgPlugin.loading = true;
+      try {
+        const j = await api('GET', '/api/plugins/install/sources');
+        this.dlgPlugin.sources = j.sources || [];
+        this.dlgPlugin.currentVersion = j.current_version || '';
+        const inst = j.installed || {};
+        this.dlgPlugin.installedVersion = inst.version || '';
+        this.dlgPlugin.installedTime = inst.time || '';
+        this.dlgPlugin.localCount = (j.local || []).length;
+        const cur = this.dlgPlugin.sources.find((x) => x.source === this.dlgPlugin.source);
+        if (!cur || !cur.ready) {
+          // 默认选中第一个已就绪的网盘，用户直接确定即可安装
+          const first = this.dlgPlugin.sources.find((x) => x.ready);
+          this.dlgPlugin.source = first ? first.source : (cur ? cur.source : 'baidu');
+        }
+      } catch (e) {
+        this.dlgPlugin.sources = [];
+        ElMessage.error(e.message || '无法读取插件安装渠道');
+      } finally {
+        this.dlgPlugin.loading = false;
+      }
+    },
+    pickPluginSource(s) {
+      if (s) this.dlgPlugin.source = s.source;
+    },
+    gotoCookieForPlugin() {
+      const s = this.dlgPlugin.source;
+      this.dlgPlugin.visible = false;
+      if (s === 'baidu' || s === 'quark') {
+        this.activeCloud = s;
+        this.openCookieManager(s);
+      }
+    },
+    confirmPluginInstall() {
+      if (!this.canConfirmPlugin) return;
+      this.startPluginInstall(this.dlgPlugin.source);
+    },
+    async startPluginInstall(source) {
+      const src = source || this.dlgPlugin.source || 'baidu';
+      const info = (this.dlgPlugin.sources || []).find((x) => x.source === src);
+      if (info && !info.ready) {
+        ElMessage.warning(info.reason || '当前渠道不可用');
+        return;
+      }
+      this.dlgPlugin.visible = false;
+      this.dlgPlugRun = {
+        visible: true, state: 'running', percent: 0, downloaded: 0, total: 0,
+        message: '正在准备安装插件…', error: '', logs: [], busy: true, source: src, version: '',
+      };
+      try {
+        await api('POST', '/api/plugins/install', { source: src });
+      } catch (e) {
+        this.dlgPlugRun.busy = false;
+        this.dlgPlugRun.state = 'error';
+        this.dlgPlugRun.error = e.message;
+        return;
+      }
+      this.pollPluginInstall();
+    },
+    /* 安装进度轮询：done 时刷新插件元数据，让新插件的能力立即出现在界面 */
+    async pollPluginInstall() {
+      if (!this.dlgPlugRun.busy) return;
+      try {
+        const j = await api('GET', '/api/plugins/install/status');
+        this.dlgPlugRun.percent = j.percent || 0;
+        this.dlgPlugRun.downloaded = j.downloaded || 0;
+        this.dlgPlugRun.total = j.total || 0;
+        this.dlgPlugRun.message = j.message || '';
+        this.dlgPlugRun.logs = j.logs || [];
+        this.dlgPlugRun.version = j.version || '';
+        this.dlgPlugRun.state = (j.state === 'idle' || j.state === 'running') ? 'running' : j.state;
+        this.$nextTick(() => {
+          const box = document.querySelector('.plug-log');
+          if (box) box.scrollTop = box.scrollHeight;
+        });
+        if (j.state === 'done') {
+          this.dlgPlugRun.busy = false;
+          this.refreshPluginMeta();
+          return;
+        }
+        if (j.state === 'error') {
+          this.dlgPlugRun.busy = false;
+          this.dlgPlugRun.error = j.error || '未知错误';
+          return;
+        }
+      } catch (e) {
+        this.dlgPlugRun.busy = false;
+        this.dlgPlugRun.state = 'error';
+        this.dlgPlugRun.error = e.message || '无法读取安装进度';
+        return;
+      }
+      setTimeout(() => this.pollPluginInstall(), 700);
+    },
+    refreshPluginMeta() {
+      api('GET', '/api/plugins/meta').then((j) => this.applyPluginMeta(j)).catch(() => {});
     },
 
     /* v1.37.0：消费「首次有效 Cookie / 自动更新后」自动转存成功的通知。

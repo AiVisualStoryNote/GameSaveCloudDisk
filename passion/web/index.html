@@ -34,6 +34,12 @@
           <el-button plain class="aa-sub" @click="importData" title="从导出包（ZIP）导入全部项目数据"><el-icon><Upload /></el-icon>&nbsp;导入</el-button>
           <el-button plain class="aa-sub" @click="openExport" title="把全部项目数据（含备份历史）打包导出"><el-icon><Download /></el-icon>&nbsp;导出</el-button>
         </div>
+        <div class="aa-row">
+          <el-button plain class="aa-sub aa-plugin" @click="openPluginDlg"
+                     title="从百度网盘 / 夸克网盘转存并安装插件包（DLSS 5 引擎、站点解析）">
+            <el-icon><Box /></el-icon>&nbsp;插件安装
+          </el-button>
+        </div>
       </div>
       <div class="project-list">
         <!-- 收藏组：加星项目置顶，组内可拖拽排序（跨组禁止） -->
@@ -1171,6 +1177,90 @@
         </template>
       </template>
     </el-dialog>
+    <!-- ============ 插件安装对话框（v1.50.0：百度 / 夸克网盘转存安装插件包） ============ -->
+    <el-dialog v-model="dlgPlugin.visible" title="安装插件" width="620px" align-center>
+      <div class="plug-intro">
+        <div class="plug-intro-head">
+          <span class="plug-intro-icon"><el-icon><Box /></el-icon></span>
+          <span class="plug-intro-name">系统插件包</span>
+          <el-tag v-if="dlgPlugin.currentVersion" size="small" effect="plain" type="info">配套 v{{ dlgPlugin.currentVersion }}</el-tag>
+        </div>
+        <ul class="plug-cap-list">
+          <li><b>DLSS 5 神经渲染增强</b>：全屏视频实时超分与帧生成引擎（播放器 F6 开关）</li>
+          <li><b>部分网站特有解析</b>：爱奇艺、看片狂人等站点的专用直链解析与下载</li>
+        </ul>
+        <div class="plug-cap-foot">插件包约 400 MB，安装后功能随界面自动出现；不安装插件也能正常使用存档备份、网盘管理与通用下载。</div>
+      </div>
+      <div class="plug-cur" v-if="dlgPlugin.localCount">
+        当前已安装 <b>{{ dlgPlugin.localCount }}</b> 个插件<template v-if="dlgPlugin.installedVersion">（插件包 v{{ dlgPlugin.installedVersion }}<template v-if="dlgPlugin.installedTime">，{{ dlgPlugin.installedTime }}</template>）</template>
+      </div>
+      <div class="upd-pick-title">选择插件包来源</div>
+      <div class="upd-source-grid plug-grid">
+        <div v-for="s in dlgPlugin.sources" :key="s.source"
+             class="upd-source-card"
+             :class="{ 'is-active': dlgPlugin.source === s.source, 'is-warn': !s.ready }"
+             @click="pickPluginSource(s)"
+             :title="s.ready ? '' : (s.reason || '当前不可用')">
+          <div class="usc-head">
+            <span class="usc-logo" :class="'logo-' + s.source">{{ sourceLogo(s.source) }}</span>
+            <span class="usc-name">{{ s.name }}</span>
+            <el-icon v-if="dlgPlugin.source === s.source" class="usc-check"><CircleCheckFilled /></el-icon>
+          </div>
+          <div class="usc-desc">转存插件包到你的网盘根目录后下载安装</div>
+          <div class="usc-state" :class="{ 'state-warn': !s.ready }">
+            <template v-if="s.has_cookie">已配置 Cookie：{{ s.alias }}</template>
+            <template v-else>缺少凭证，请先配置</template>
+          </div>
+        </div>
+      </div>
+      <div class="upd-hint" v-if="pluginHintText">
+        <el-icon><WarningFilled /></el-icon>
+        <span class="uh-text">{{ pluginHintText }}</span>
+        <el-button v-if="!pluginSourceReady" link type="primary" @click="gotoCookieForPlugin">去准备 Cookie</el-button>
+      </div>
+      <template #footer>
+        <el-button @click="dlgPlugin.visible = false">取消</el-button>
+        <el-button type="primary" :disabled="!canConfirmPlugin" :loading="dlgPlugin.loading" @click="confirmPluginInstall">确定安装</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 插件安装进度对话框（进度条 / 阶段日志） ============ -->
+    <el-dialog v-model="dlgPlugRun.visible" title="正在安装插件" width="580px" align-center
+               :close-on-click-modal="false" :show-close="dlgPlugRun.state === 'error' || dlgPlugRun.state === 'done'">
+      <div class="sync-progress-box">
+        <template v-if="dlgPlugRun.state === 'error'">
+          <el-alert type="error" :closable="false" show-icon :title="'插件安装失败：' + dlgPlugRun.error" />
+        </template>
+        <template v-else-if="dlgPlugRun.state === 'done'">
+          <el-alert type="success" :closable="false" show-icon
+                    :title="'插件 v' + (dlgPlugRun.version || '') + ' 安装完成，已生效'" />
+          <div class="sp-sub">界面已自动刷新插件信息；若播放器按钮未出现，按 Ctrl+F5 强制刷新一次页面即可。</div>
+        </template>
+        <template v-else>
+          <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;{{ dlgPlugRun.message || '正在安装插件…' }}</div>
+          <el-progress :percentage="dlgPlugRun.percent" :stroke-width="14" striped striped-flow />
+          <div class="sp-file">{{ fmtBytes(dlgPlugRun.downloaded) }} / {{ fmtBytes(dlgPlugRun.total) }}</div>
+        </template>
+        <div class="upd-log plug-log" v-if="dlgPlugRun.logs && dlgPlugRun.logs.length">
+          <div class="upl-line" v-for="(l, i) in dlgPlugRun.logs" :key="i">
+            <span class="upl-t">{{ l.t }}</span><span class="upl-m">{{ l.msg }}</span>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <template v-if="dlgPlugRun.state === 'error'">
+          <el-button @click="dlgPlugRun.visible = false">关闭</el-button>
+          <el-button type="primary" @click="startPluginInstall(dlgPlugRun.source)">重新安装</el-button>
+        </template>
+        <template v-else-if="dlgPlugRun.state === 'done'">
+          <el-button type="primary" @click="dlgPlugRun.visible = false">完成</el-button>
+        </template>
+        <template v-else>
+          <el-button @click="dlgPlugRun.visible = false">后台运行</el-button>
+        </template>
+      </template>
+    </el-dialog>
+
     <!-- ============ 下载子目录选择对话框 ============ -->
     <el-dialog v-model="dlgDlDir.visible" title="选择下载子目录" width="580px" align-center>
       <div class="dl-dir-sync-path">当前同步目录：<b>{{ dlgDlDir.syncPath || '未设置（请先选择同步目录）' }}</b></div>
