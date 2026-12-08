@@ -70,6 +70,7 @@
 - **Gitee 已移除**：本地 `gitee` 远程已删除，不再向 Gitee 推送分支、tag 或 Release；文档、脚本、对话中一律不再提双仓库同步
 - 普通提交：`git push origin main`
 - 版本发布：tag 名统一为 `v<版本号>`，`git push origin v<版本号>`
-- Release 资产：发布包体积较大（约 475 MiB，DLSS 5 引擎占大头），采用**分卷上传**（`release_publish.py --split 95`，生成 `GameSaveCloudDisk_v<版本>.zip.001…`）规避单文件上传中断；发布说明中给出合并方式与 SHA256
-- 自动更新客户端同时兼容「单个完整 ZIP」与「`.zip.NNN` 分卷」两种资产形态
-- 发布后核对：`origin/main` 最新提交、tag 指向、Release 各分卷大小与 SHA256 一致
+- **打包双包（v1.50.0 起）**：`pack_release.py` 一次产出 `GameSaveCloudDisk_v<版本>.zip`（工具包，排除 `plugins/`，约 70–90 MiB）与 `GameSaveCloudDisk_Plugins_v<版本>.zip`（插件包，仅 `plugins/`，约 400 MiB），两包版本号必须严格一致
+- Release 资产：**只上传工具包**（`release_publish.py --split 0`，不再分卷）；插件包**绝不**上传 GitHub，由发布者放到百度 / 夸克官方分享目录，用户通过界面「插件安装」转存安装
+- 自动更新客户端同时兼容「单个完整 ZIP」与「`.zip.NNN` 分卷」两种资产形态（分卷能力保留，包体再次变大时可回退 `--split 95`）
+- 发布后核对：`origin/main` 最新提交、tag 指向、Release 资产名与大小、SHA256SUMS 一致；`out_exe/` 内只有本次两个包与 `pack_report.txt`

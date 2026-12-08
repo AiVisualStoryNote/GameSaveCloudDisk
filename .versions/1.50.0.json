@@ -1,0 +1,41 @@
+{
+  "version": "1.50.0",
+  "date": "2026-12-08",
+  "title": "发布拆分为工具包与插件包，新增插件安装入口",
+  "summary": "打包正式拆成两个包：工具包排除 plugins/，体积从 475.6 MiB 降到约 70–90 MiB，可直接整包上传 GitHub Release（不再需要 001/002 分卷）；插件包只含 plugins/（DLSS 5 引擎与站点解析，约 400 MiB），不进 GitHub，由发布者放到百度 / 夸克网盘分享。两包版本号严格配对，插件包内另写 plugins_version.txt 供二次核对。界面左栏项目目录顶部新增「插件安装」按钮（边框式、透明底、主题色），对话框说明系统插件能力（DLSS 5 神经渲染增强 + 爱奇艺/看片狂人等站点特有解析）并给出百度网盘、夸克网盘两个来源；缺 Cookie 时明确提示「缺少凭证，请先配置」并禁用确定。安装链路为：校验 Cookie → 解析官方分享 → 清理用户网盘根目录旧插件包 → 转存最新插件包到根目录 → 定位下载 → 解压校验 → 覆盖安装并热重载插件中枢，全程进度条与阶段日志。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "pack_release.py 一次产出两个包：GameSaveCloudDisk_v<版本>.zip（排除 plugins）与 GameSaveCloudDisk_Plugins_v<版本>.zip（仅 plugins），版本号严格一致；工具包约 70–90 MiB，可直接整包上传 Release，不再分卷"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 core/plugin_install.py：识别 GameSaveCloudDisk_Plugins_v*.zip（优先与程序版本配对，否则取分享内最高版本），清理用户网盘根目录旧插件包后转存最新包，定位下载、校验结构、覆盖 plugins/ 并热重载插件"
+    },
+    {
+      "type": "feature",
+      "desc": "新增「插件安装」入口：左栏项目目录顶部边框式按钮 + 插件能力说明 + 百度/夸克两来源卡片；缺少 Cookie 时提示缺少凭证并禁用确定，安装过程展示进度条与阶段日志"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 API：GET /plugins/install/sources、POST /plugins/install、GET /plugins/install/status；已安装插件版本记录到 save_proj/data/plugins_installed.json"
+    },
+    {
+      "type": "chore",
+      "desc": "release_publish.py 不分卷上传时 SHA256SUMS 不再标注「合并后完整包」"
+    }
+  ],
+  "files": [
+    "pack_release.py",
+    "passion/app/core/plugin_install.py",
+    "passion/app/api/plugins.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "release_publish.py",
+    "README.md",
+    "AGENTS.md",
+    "docs/05-发布打包方案.md",
+    ".versions/1.50.0.json"
+  ]
+}

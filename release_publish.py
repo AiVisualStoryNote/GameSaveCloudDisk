@@ -234,7 +234,7 @@ def main() -> int:
     rel = _ensure_release(s, tag, _release_notes(ver))
     print(f"Release #{rel['id']} 就绪：{rel['html_url']}")
 
-    sums = [f"{full_sha}  GameSaveCloudDisk_v{ver}.zip（合并后完整包）"]
+    sums = [f"{full_sha}  GameSaveCloudDisk_v{ver}.zip" + ("（合并后完整包）" if len(parts) > 1 else "")]
     remote = _remote_assets(s, rel["id"])
     pending = []
     for p in parts:
