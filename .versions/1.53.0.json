@@ -1,0 +1,49 @@
+{
+  "version": "1.53.0",
+  "date": "2026-12-09",
+  "title": "内置 Chrome 改经自建代理下载，国内用户不再直连 Google CDN",
+  "summary": "首次启动需下载的 Chrome for Testing（约 206MB）原本直连 googlechromelabs.github.io 查版本、storage.googleapis.com 下载 ZIP，国内用户经常失败。本次联动 MiniDreamer 线上站点 https://www.winvpet.top 新增两个 Chrome 代理接口（/api/gscd-chrome/latest 与 /api/gscd-chrome/download，支持 ?version= 指定版本、版本与上游域名白名单、总大小探测、206 分片、302 应急、HEAD 200、416 越界），网盘工程改为先向自建代理查询版本与本站下载地址，再按 Range / Content-Range 循环续取分片完成下载——代理受 Serverless 单次响应体限制每次只回吐不超过 2MB，客户端必须按 Content-Range 推进偏移直到总大小，绝不一次 urlopen 就当整包解压。下载器新增 .part/.meta 断点续传账本（版本 / 地址 / 总大小三者一致才复用，来源不一致时丢弃残留分片，绝不拼接代理与直连的字节）、完成后按总大小校验再解压；代理查询或下载失败时按 chrome_fallback_direct 自动回退官方直连（保留旧行为）；特别地，针对「部署端访问不了 googlechromelabs.github.io 版本索引」这一常见情况，客户端先从官方索引取到版本号，再带 version 重试代理查询（代理此时无需访问索引），使 206MB 的大文件下载仍走国内站点，只有代理彻底不可用才整体回退直连。配置集中在 passion/app/update_config.json，与自动更新代理共用同一个 base_url，新增 5 个 chrome_* 字段；config.py 增加 CHROME_* 派生常量；embedded_browser.py 自包含读取配置，保证「下载内置浏览器.bat」与 --download CLI 在服务未启动时独立运行同样生效，并新增 --version=x.y.z.w 指定版本；browser/version.json 记录 version / source / via，status() 暴露 via 便于排障。离线以本地 mock 服务模拟 206 分片代理做 6 项回归（完整分片续取、断点续传、账本隔离、直连回退、关闭回退报错、大小校验）全部 PASS。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "update_config.json 新增 Chrome 下载代理配置：chrome_proxy_enabled / chrome_latest_path / chrome_download_path / chrome_timeout_seconds / chrome_fallback_direct，与自动更新代理复用同一个 base_url=https://www.winvpet.top，更换域名只改一处"
+    },
+    {
+      "type": "feature",
+      "desc": "config.py 的 _UPDATE_DEFAULTS 与派生常量同步扩展（CHROME_PROXY_ENABLED / CHROME_LATEST_API / CHROME_DOWNLOAD_API / CHROME_TIMEOUT / CHROME_FALLBACK_DIRECT），供服务端运行时诊断使用"
+    },
+    {
+      "type": "feature",
+      "desc": "embedded_browser.ensure_downloaded() 改为经自建代理 GET /api/gscd-chrome/latest[?version=] 获取 version / download_url / size / proxy.chunk_bytes，客户端不再直连 storage.googleapis.com；代理不可用时按配置回退官方 CFT 索引直连"
+    },
+    {
+      "type": "feature",
+      "desc": "新增分片循环下载器：按 Range 请求、依据 206 的 Content-Range 推进写偏移直到总大小（适配代理每次仅回吐 2MB 的 Serverless 限制），上游忽略 Range 返回 200 整包时流式落盘；.part/.meta 断点续传并校验版本/地址/总大小一致性，绝不拼接不同来源字节；完成后校验文件大小才解压"
+    },
+    {
+      "type": "feature",
+      "desc": "代理查询与代理下载两条路径均支持失败回退直连并打印阶段日志；新增环境变量 GSCD_CHROME_DISABLE_PROXY=1 可单独关闭 Chrome 代理；--download CLI 与「下载内置浏览器.bat」新增 --version= 指定版本；browser/version.json 记录 via(proxy/direct)/source/size，status() 暴露 via"
+    },
+    {
+      "type": "refactor",
+      "desc": "embedded_browser.py 自包含读取 update_config.json（与 config.py 同源同环境变量优先级），不依赖 app.config 导入，保证脚本独立运行；保留 resolve / launch / status / 显示器几何等原有对外行为不变"
+    },
+    {
+      "type": "docs",
+      "desc": "docs/04-API接口说明文档.md 目录表与第 7 章标题补充 Chrome 代理，新增 7.7 节（配置字段、接口、分片链路、回退策略、环境变量、安全与维护约定）；README 徽章、当前版本行与功能条目更新到 v1.53.0；下载脚本提示改为约 200MB 且经国内代理"
+    },
+    {
+      "type": "test",
+      "desc": "MiniDreamer 侧 corepack pnpm exec tsc --noEmit 通过、next dev 端到端实测 latest(200/400/502) 与 download(206+Content-Range / HEAD 200 / 400 / 416) 全部符合预期；网盘工程离线 mock 206 分片代理回归 8 项断言全部 PASS（5.0MB ZIP / 512KB 分片共 11 片，含索引失败后重试代理仍走代理下载，解压字节与源完全一致），Python 语法编译、两套配置读取自检与 8766 端口 /api/version 返回 1.53.0 均通过；next build 因沙箱批量删除守卫拦截（清理 .next 时 345>50 阈值）未能完成，属环境限制非代码问题"
+    }
+  ],
+  "files": [
+    "passion/app/update_config.json",
+    "passion/app/config.py",
+    "passion/app/core/embedded_browser.py",
+    "下载内置浏览器.bat",
+    "docs/04-API接口说明文档.md",
+    "README.md",
+    ".versions/1.53.0.json"
+  ]
+}

@@ -1,9 +1,14 @@
 {
-  "_说明": "自动更新代理配置。国内客户端经本站点中转访问 GitHub Release；更换域名或接口路径只需修改本文件。详细对接说明见 docs/04-API接口说明文档.md 第 7 章。",
+  "_说明": "代理配置（两类共用同一个 base_url）：1) 自动更新代理，国内客户端经本站点中转访问 GitHub Release；2) Chrome 内置浏览器下载代理，经本站点中转访问 Chrome for Testing CDN，供国内用户下载。更换域名或接口路径只需修改本文件。详细对接说明见 docs/04-API接口说明文档.md 第 7.6 / 7.7 节。",
   "enabled": true,
   "base_url": "https://www.winvpet.top",
   "latest_path": "/api/gscd-release/latest",
   "download_path": "/api/gscd-release/download",
   "timeout_seconds": 20,
-  "fallback_to_github": true
+  "fallback_to_github": true,
+  "chrome_proxy_enabled": true,
+  "chrome_latest_path": "/api/gscd-chrome/latest",
+  "chrome_download_path": "/api/gscd-chrome/download",
+  "chrome_timeout_seconds": 30,
+  "chrome_fallback_direct": true
 }

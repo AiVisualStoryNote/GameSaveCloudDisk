@@ -698,12 +698,13 @@ History 条目（实测结构）：
 | 同步目录不存在红色警告并禁用网盘区 | 2.6 + 前端 checkSyncPath |
 | 严禁误删网盘已有文件 | 引擎层约束：覆盖前仅清空备份目标目录内的子项（由各 Provider 的 `delete_same_names` 限定删除范围），不暴露任何网盘删除 API |
 | 应用自动更新（GitHub Release 检查/下载/静默部署，v1.29.0 起经 winvpet.top 代理） | 7.1-7.6 |
+| 内置 Chrome 下载（v1.53.0 起经 winvpet.top Chrome 代理，国内可下载） | 7.7 |
 | 播放器多级目录选择（本地 / 三家网盘任意层级） | 8.8b + 8.9 / 8.10 |
 | 仅数据 / 完整版双模式导出与进度日志，导入兼容两种包 | 6.1 / 6.1b / 6.2 / 6.3 |
 
 ---
 
-## 7. 应用自动更新（api/update.py，v1.13.0 新增，v1.24.0 下载引擎重写，v1.29.0 接入更新代理）
+## 7. 应用自动更新与代理下载（api/update.py，v1.13.0 新增，v1.24.0 下载引擎重写，v1.29.0 接入更新代理，7.7 为 v1.53.0 Chrome 下载代理）
 
 基于 GitHub Releases 的应用自更新；v1.29.0 起版本检查与下载默认经 `https://www.winvpet.top/` 代理中转（详见 7.6）。整体流程：启动时前端调 7.1 检查 → 有新版本时左栏版本号旁显示「可更新」标签 → 点击弹出更新对话框（v1.49.0 起为 GitHub / 百度网盘 / 夸克网盘 三张单选卡片，渠道状态由 7.1.1 提供）→ 选择渠道后调 7.2 下载（前端轮询 7.3 展示进度与阶段日志）→ 下载解压完成后前端自动调 7.4 部署：服务退出、部署脚本逐项覆盖安装目录并重启服务。**仅发布目录（安装根存在 `.packaged` 标记）支持下载与部署**，开发目录仅提供版本检查（7.2/7.4 返回 400）。
 
@@ -822,6 +823,59 @@ History 条目（实测结构）：
 - 新 Release 发布后，代理 `/latest` 与客户端各有 5 分钟缓存，验证请用 `?tag=vX.Y.Z` 指定版本。
 - 发布包必须包含该配置文件：`pack_release.py` 的 `COPY_TOP` 已包含 `passion`，会自动带入。
 - 安全：代理端对仓库、`tag`、资产名均为白名单校验；客户端只重写 `https://github.com/` 开头的原始地址，不会接受任意 URL。
+
+### 7.7 v1.53.0 Chrome 内置浏览器下载代理（winvpet.top / mini-dreamer）
+
+**背景**：服务首次启动 / 用户运行「下载内置浏览器.bat」时，`core/embedded_browser.py` 会下载 Chrome for Testing 稳定版（约 206MB）到 `browser/`。旧链路直连 `googlechromelabs.github.io` 查版本、`storage.googleapis.com` 下载，国内经常失败导致「未找到可用的 Chromium」。v1.53.0 起改经 `https://www.winvpet.top` 的 Chrome 代理中转，**国内用户只连国内站点**。
+
+**联动项目**：代理接口由 MiniDreamer（`NeumorphismProject/mini-dreamer`，线上 `https://www.winvpet.top`）提供，完整说明见其 `Docs/GameSaveCloudDisk_Release代理接口_v1.0.0.md`（内容版本 v1.1.0）：
+
+| 用途 | 地址 | 说明 |
+| --- | --- | --- |
+| 版本查询 | `GET /api/gscd-chrome/latest[?version=158.0.8127.107]` | 返回 `version` / `size` / `download_url`（指向本站）/ `proxy.chunk_bytes`；省略 `version` 取官方 Stable |
+| 包下载 | `GET\|HEAD /api/gscd-chrome/download?version=...` | 按 Range 返回 `206` + `Content-Range: bytes s-e/<总大小>`；HEAD 无 Range 返回 `200` + 完整长度；Range 越界 `416` |
+
+**配置**（`passion/app/update_config.json`，与 7.6 **共用同一个 `base_url`**）：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `chrome_proxy_enabled` | `true` | 是否启用 Chrome 代理；置 `false` 直接走官方直连 |
+| `chrome_latest_path` | `/api/gscd-chrome/latest` | 版本 / 下载地址查询代理 |
+| `chrome_download_path` | `/api/gscd-chrome/download` | ZIP 下载代理（支持 Range） |
+| `chrome_timeout_seconds` | `30` | 版本查询超时（秒，最小 10）；下载单片超时为该值的 3 倍且不小于 60 秒 |
+| `chrome_fallback_direct` | `true` | 代理查询 / 下载失败时自动回退官方直连 |
+
+> `config.py` 同步暴露 `CHROME_PROXY_ENABLED` / `CHROME_LATEST_API` / `CHROME_DOWNLOAD_API` / `CHROME_TIMEOUT` / `CHROME_FALLBACK_DIRECT`。
+> **`core/embedded_browser.py` 自包含读取同一份 JSON**（不 import `app.config`），因此「下载内置浏览器.bat」与 `--download` CLI 在服务未启动时也能拿到配置。
+
+**链路**：
+
+1. `ensure_downloaded()` → `GET {base_url}{chrome_latest_path}[?version=X.Y.Z.W]`，得到 `version` / `download_url` / `size` / `proxy.chunk_bytes`；
+2. 对 `download_url` 循环发 `Range: bytes=<done>-<done+chunk-1>`，按 `206` 的 `Content-Range` 推进写偏移，直到 `done == size`；
+   - ★ 代理受 Serverless 响应体限制**每次只回吐不超过 2MB 的一片**，客户端必须循环续取，不能一次 `urlopen()` 就当整包解压（否则只会拿到 2MB 后解压失败）；
+   - 上游忽略 Range 返回 200 整包时，流式写完整包后结束；
+3. `.download/chrome-win64.zip.part` + `.meta` 记录 `version / url / total / done`；三者一致才复用，来源不一致则丢弃残留分片，**绝不拼接代理与直连的字节**；
+4. 完成后校验文件实际大小 == `size`，改名为 `chrome-win64.zip` 再解压到 `browser/`；`browser/version.json` 写入 `version / source / via / size`，`status()` 暴露 `via`；
+5. 代理查询失败或代理下载失败，且 `chrome_fallback_direct=true` 时回退并打印阶段日志：
+   - 若失败原因是「省略 `version` 时服务端访问不了 `googlechromelabs.github.io` 索引」（部署平台出口网络受限时的常见情况），客户端先直连官方索引（几 KB 小 JSON）取到版本号，再**带 `version` 重试一次代理 `/latest`**——代理此时无需访问索引、只需探测包体大小，因此 206MB 的 ZIP 下载**仍走国内站点**，不让查索引失败把整包拖回直连；
+   - 只有代理彻底不可用（带 version 的查询也失败，或下载中途失败）才整体回退官方 CFT 索引 + `storage.googleapis.com` 直连（旧行为）；两条链路都失败才返回 `ok=false`。
+
+**版本指定**：`python\python.exe passion\app\core\embedded_browser.py --download --version=158.0.8127.107`；留空取官方最新 Stable。
+
+**环境变量（临时覆盖，优先级高于配置文件）**：
+
+| 变量 | 作用 |
+| --- | --- |
+| `GSCD_UPDATE_BASE_URL` | 覆盖 `base_url`，本地联调代理时可指向 `http://127.0.0.1:3000`（与 7.6 共用） |
+| `GSCD_UPDATE_DISABLE_PROXY=1` | 关闭全部代理（与 7.6 共用），Chrome 一并回退直连 |
+| `GSCD_CHROME_DISABLE_PROXY=1` | 仅关闭 Chrome 代理，不影响自动更新代理 |
+
+**安全与维护约定**：
+
+- 代理端对版本号做正则白名单（`^\d+\.\d+\.\d+(\.\d+)?$`）、平台与 CDN 基址硬编码、跟随重定向后校验最终域名白名单；客户端不接受任意 URL，接口不可被用作开放代理 / SSRF 跳板；
+- 更换域名或路径只改 `passion/app/update_config.json`，且必须与 MiniDreamer 的 `PROXY_CHROME_LATEST_PATH` / `PROXY_CHROME_DOWNLOAD_PATH` 一致，否则下载地址 404；
+- 发布包必须包含该配置文件：`pack_release.py` 的 `COPY_TOP` 已包含 `passion`，会自动带入；
+- `browser/version.json` 的 `via` 用于排障：`proxy` = 经国内代理，`direct` = 回退官方直连；旧版文件无 `via` 时 `status()` 返回空字符串，兼容不报错。
 
 ---
 

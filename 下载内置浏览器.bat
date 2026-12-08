@@ -7,7 +7,8 @@ set "SCRIPT=%~dp0passion\app\core\embedded_browser.py"
 if not exist "%PY%" goto NO_PY
 echo ==============================================
 echo   下载内置 Chromium（Chrome for Testing 稳定版）
-echo   仅首次需要，约 150 MB；下载到工程 browser\ 目录
+echo   仅首次需要，约 206 MB；v1.53.0 起经 winvpet.top 国内代理下载
+echo   下载到工程 browser\ 目录；代理不可用时自动回退官方直连
 echo   之后启动服务会自动用独立应用窗口打开页面
 echo ==============================================
 "%PY%" "%SCRIPT%" --download

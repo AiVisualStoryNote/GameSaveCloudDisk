@@ -38,10 +38,12 @@ def instance_id() -> str:
 # 打包（发布）模式 → 服务运行日志静默（仅保留 error 级别）；开发模式 → 正常输出 info 日志。
 PACKAGED = (ROOT_DIR / ".packaged").exists()
 
-# ---- 自动更新代理配置（v1.29.0）----
+# ---- 代理配置（v1.29.0 自动更新，v1.53.0 扩展 Chrome 下载代理）----
 # 配置文件：passion/app/update_config.json（随 Git 提交、随发布包分发）
-# 国内客户端默认经 https://www.winvpet.top 的 simple_saas 代理接口访问 GitHub Release，
-# 版本查询与包下载都走中转；更换域名 / 接口路径只需改这份 JSON，无需改动 core/update.py。
+# 两类代理共用同一 base_url=https://www.winvpet.top：
+#   1) 自动更新：版本查询与包下载经中转访问 GitHub Release；
+#   2) Chrome 内置浏览器：版本查询与 ZIP 下载经中转访问 Chrome for Testing CDN。
+# 更换域名 / 接口路径只需改这份 JSON，无需改动 core/update.py 与 core/embedded_browser.py。
 UPDATE_CONFIG_PATH = PASSION_DIR / "app" / "update_config.json"
 _UPDATE_DEFAULTS = {
     "enabled": True,
@@ -50,6 +52,12 @@ _UPDATE_DEFAULTS = {
     "download_path": "/api/gscd-release/download",
     "timeout_seconds": 20,
     "fallback_to_github": True,
+    # v1.53.0：Chrome for Testing 内置浏览器下载代理（与更新代理共用 base_url）
+    "chrome_proxy_enabled": True,
+    "chrome_latest_path": "/api/gscd-chrome/latest",
+    "chrome_download_path": "/api/gscd-chrome/download",
+    "chrome_timeout_seconds": 30,
+    "chrome_fallback_direct": True,
 }
 
 
@@ -87,6 +95,19 @@ try:
 except (TypeError, ValueError):
     UPDATE_TIMEOUT = 20
 UPDATE_FALLBACK_TO_GITHUB = bool(UPDATE_CONFIG["fallback_to_github"])
+
+# ---- v1.53.0：Chrome for Testing 内置浏览器下载代理派生常量 ----
+# 注意：core/embedded_browser.py 被「下载内置浏览器.bat」以脚本方式独立运行，
+# 不能依赖本模块的导入，因此它自包含读取同一份 update_config.json（同名环境变量
+# 优先级也一致）；这里的常量供服务端运行时的诊断 / 展示使用。
+CHROME_PROXY_ENABLED = bool(UPDATE_CONFIG["chrome_proxy_enabled"]) and UPDATE_PROXY_ENABLED
+CHROME_LATEST_API = f"{UPDATE_BASE_URL}{UPDATE_CONFIG['chrome_latest_path']}"
+CHROME_DOWNLOAD_API = f"{UPDATE_BASE_URL}{UPDATE_CONFIG['chrome_download_path']}"
+try:
+    CHROME_TIMEOUT = max(10, int(UPDATE_CONFIG["chrome_timeout_seconds"]))
+except (TypeError, ValueError):
+    CHROME_TIMEOUT = 30
+CHROME_FALLBACK_DIRECT = bool(UPDATE_CONFIG["chrome_fallback_direct"])
 
 # v1.36.0：改为 list —— 插件声明新网盘 provider 时由 plugins.install() 原地 append，
 # 前端通过 GET /api/plugins/meta 动态扩展页签；内置三家行为保持不变。
