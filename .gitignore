@@ -4,12 +4,19 @@ save_proj/
 # ==== 便携 Python 运行时（非代码资产） ====
 python/
 
-# ==== FFmpeg 可选组件（大体积二进制，随发布包分发、不入代码库） ====
-ffmpeg/
+# ==== FFmpeg 可选组件（大体积二进制，随插件包分发、不入代码库） ====
+# v1.51.0：FFmpeg 已迁入 plugins/ffmpeg 作为可独立安装的插件组件；
+# 旧的工程根 ffmpeg/ 仍保留忽略规则，兼容未迁移的开发环境。
+# 注意：必须写成 /ffmpeg/ 只忽略工程根目录，否则会连带忽略 plugins/ffmpeg/ 整个插件（含 plugin.json）。
+/ffmpeg/
+plugins/ffmpeg/ffmpeg.exe
 
 # ==== Python 缓存 ====
 __pycache__/
 *.pyc
+
+# ==== 构建产物：插件清单由 pack_release.py 生成，随工具包分发，不入库 ====
+passion/app/plugins_manifest.json
 
 # ==== 本地截图/调试缓存 ====
 .screenshots/

@@ -38,19 +38,27 @@ def plugins_reload():
 # ---------------------------------------------------------------- 插件安装（网盘来源）
 @router.get("/install/sources")
 def plugin_install_sources():
-    """插件安装渠道状态：百度 / 夸克是否已配置 Cookie，以及当前已安装的插件。
+    """插件安装渠道 + 插件清单状态 + 按钮态（只读本地，不发网络请求）。
 
-    只读本地凭据库，不发网络请求；真实有效性在用户点击确定后校验。
+    返回 items 里每个插件的 action：install / upgrade / none（已最新，可重装）/
+    external（本地自装、不在清单里）。
     """
     return plugin_install.sources()
 
 
 @router.post("/install")
 def plugin_install_start(body: Optional[dict] = Body(default=None)):
-    """开始安装插件（后台线程），body.source = baidu / quark。"""
-    source = str((body or {}).get("source") or "baidu")
+    """开始安装 / 升级插件（后台线程），body.source = baidu / quark，body.plugins = [id…]。"""
+    data = body or {}
+    source = str(data.get("source") or "baidu")
+    only = data.get("plugins")
+    if only is not None and not isinstance(only, list):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "PLUGIN_INSTALL_ERROR", "message": "plugins 必须是插件 id 数组"},
+        )
     try:
-        return plugin_install.start(source)
+        return plugin_install.start(source, [str(x) for x in only] if only else None)
     except plugin_install.PluginInstallError as e:
         raise HTTPException(
             status_code=409 if "进行中" in str(e) else 400,

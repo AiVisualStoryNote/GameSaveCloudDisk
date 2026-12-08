@@ -254,9 +254,17 @@ const AppRoot = {
       updateInfo: { has_update: false, latest_version: '', can_auto_update: false, notes: '' },
       dlgUpdate: { visible: false, latest: '', notes: '', source: 'github', sources: [], loading: false },
       dlgUpd: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', applyFailed: false, busy: false, source: 'github', logs: [] },
-      /* v1.50.0 插件安装（百度 / 夸克网盘转存插件包） */
-      dlgPlugin: { visible: false, sources: [], source: 'baidu', loading: false, currentVersion: '', installedVersion: '', installedTime: '', localCount: 0 },
-      dlgPlugRun: { visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '', error: '', logs: [], busy: false, source: 'baidu', version: '' },
+      /* v1.51.0 插件管理（独立插件包：安装 / 升级 / 重装） */
+      dlgPlugin: {
+        visible: false, sources: [], source: 'baidu', loading: false,
+        items: [], manifestVersion: '', manifestGenerated: '', manifestAvailable: false,
+      },
+      pluginState: { button_state: 'install', installed_count: 0, upgradable: [], items: [], loading: true },
+      dlgPlugRun: {
+        visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '',
+        error: '', logs: [], busy: false, source: 'baidu', index: 0, count: 0,
+        current: '', done: [], failed: [],
+      },
       consistencyChecking: { baidu: false, quark: false, xunlei: false },  // 一致性校验进行中标记
       dragProj: null,               // 项目拖拽中：{ name, starred }
       dropHint: null,               // 拖拽插入位置指示：{ group, idx, after }
@@ -450,26 +458,42 @@ const AppRoot = {
       }
       return s.reason || (s.name + '渠道当前不可用');
     },
-    /* v1.50.0 插件安装渠道：当前选中来源 / 是否可用 / 提示文案 */
+    /* v1.51.0 插件管理：按钮三态 / 勾选 / 渠道提示 */
+    pluginButtonState() {
+      return this.pluginState.button_state || 'install';
+    },
+    pluginButtonLabel() {
+      return { install: '插件安装', update: '更新插件', idle: '插件管理' }[this.pluginButtonState] || '插件安装';
+    },
     currentPluginSource() {
       return (this.dlgPlugin.sources || []).find((x) => x.source === this.dlgPlugin.source) || null;
     },
     pluginSourceReady() {
       return !!(this.currentPluginSource && this.currentPluginSource.ready);
     },
+    pickedPlugins() {
+      return (this.dlgPlugin.items || []).filter((p) => p.picked && p.action !== 'external').map((p) => p.id);
+    },
+    pickedCount() {
+      return this.pickedPlugins.length;
+    },
+    pickedHasAction() {
+      return (this.dlgPlugin.items || []).some((p) => p.picked && p.action !== 'external');
+    },
     canConfirmPlugin() {
-      return this.pluginSourceReady && !this.dlgPlugin.loading;
+      return this.pluginSourceReady && !this.dlgPlugin.loading && this.pickedCount > 0;
     },
     pluginHintText() {
       const s = this.currentPluginSource;
       if (!s) return '';
-      if (s.ready) {
-        return '确定后会把官方分享里的插件包转存到你自己的' + s.name + '根目录（并清理根目录里的旧版插件包），下载完成后自动安装并生效。';
+      if (!s.ready) {
+        if (!s.has_cookie) {
+          return s.name + '还没有 Cookie 凭据，无法转存插件包。请先到该网盘的「管理 Cookie」中粘贴并选用一条有效凭据。';
+        }
+        return s.reason || (s.name + '渠道当前不可用');
       }
-      if (!s.has_cookie) {
-        return s.name + '还没有 Cookie 凭据，无法转存插件包。请先到该网盘的「管理 Cookie」中粘贴并选用一条有效凭据。';
-      }
-      return s.reason || (s.name + '渠道当前不可用');
+      if (!this.pickedCount) return '请至少勾选一个插件。';
+      return '确定后会把所选插件包转存到你自己的' + s.name + '根目录（并清理该插件的旧版本包），下载完成后自动安装并生效。安装过程不可中断。';
     },
     /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */    dlTaskRunning() {
       const t = this.dlgDlTask.task;
@@ -5324,33 +5348,76 @@ const AppRoot = {
       setTimeout(tryOnce, 3000); // 先给服务退出留出时间
     },
 
-    /* ---------- v1.50.0 插件安装（百度 / 夸克网盘转存插件包） ---------- */
+    /* ---------- v1.51.0 插件管理（独立插件包批量安装 / 升级） ---------- */
+    _applyPluginState(j) {
+      this.pluginState = {
+        button_state: j.button_state || 'install',
+        installed_count: j.installed_count || 0,
+        upgradable: j.upgradable || [],
+        items: j.items || [],
+        loading: false,
+      };
+    },
+    /* 启动 / 安装结束后刷新按钮三态：安装 → 更新（高亮） → 管理（灰） */
+    async refreshPluginState() {
+      try {
+        const j = await api('GET', '/api/plugins/install/sources');
+        this._applyPluginState(j);
+      } catch (e) {
+        this.pluginState = { ...this.pluginState, loading: false };
+      }
+    },
     async openPluginDlg() {
       this.dlgPlugin.visible = true;
       this.dlgPlugin.loading = true;
       try {
         const j = await api('GET', '/api/plugins/install/sources');
+        this._applyPluginState(j);
         this.dlgPlugin.sources = j.sources || [];
-        this.dlgPlugin.currentVersion = j.current_version || '';
-        const inst = j.installed || {};
-        this.dlgPlugin.installedVersion = inst.version || '';
-        this.dlgPlugin.installedTime = inst.time || '';
-        this.dlgPlugin.localCount = (j.local || []).length;
+        this.dlgPlugin.manifestVersion = j.manifest_version || '';
+        this.dlgPlugin.manifestGenerated = j.manifest_generated || '';
+        this.dlgPlugin.manifestAvailable = !!j.manifest_available;
+        // 默认只勾选需要安装 / 升级的插件；已最新的仍可手动勾选做重装
+        this.dlgPlugin.items = (j.items || []).map((p) => ({
+          ...p,
+          picked: p.action === 'install' || p.action === 'upgrade',
+        }));
         const cur = this.dlgPlugin.sources.find((x) => x.source === this.dlgPlugin.source);
         if (!cur || !cur.ready) {
-          // 默认选中第一个已就绪的网盘，用户直接确定即可安装
           const first = this.dlgPlugin.sources.find((x) => x.ready);
           this.dlgPlugin.source = first ? first.source : (cur ? cur.source : 'baidu');
         }
       } catch (e) {
-        this.dlgPlugin.sources = [];
-        ElMessage.error(e.message || '无法读取插件安装渠道');
+        this.dlgPlugin.items = [];
+        ElMessage.error(e.message || '无法读取插件清单');
       } finally {
         this.dlgPlugin.loading = false;
       }
     },
     pickPluginSource(s) {
       if (s) this.dlgPlugin.source = s.source;
+    },
+    togglePlugin(p) {
+      if (p && p.action !== 'external') p.picked = !p.picked;
+    },
+    pickUpgradableOnly() {
+      (this.dlgPlugin.items || []).forEach((p) => {
+        p.picked = p.action === 'install' || p.action === 'upgrade';
+      });
+    },
+    pickAllPlugins() {
+      (this.dlgPlugin.items || []).forEach((p) => {
+        if (p.action !== 'external') p.picked = true;
+      });
+    },
+    unpickAll() {
+      (this.dlgPlugin.items || []).forEach((p) => { p.picked = false; });
+    },
+    pluginStatusText(p) {
+      if (p.action === 'install') return '未安装';
+      if (p.action === 'upgrade') return '有新版本';
+      if (p.action === 'none') return '已是最新';
+      return '本地插件';
     },
     gotoCookieForPlugin() {
       const s = this.dlgPlugin.source;
@@ -5362,22 +5429,27 @@ const AppRoot = {
     },
     confirmPluginInstall() {
       if (!this.canConfirmPlugin) return;
-      this.startPluginInstall(this.dlgPlugin.source);
+      this.startPluginInstall(this.dlgPlugin.source, this.pickedPlugins);
     },
-    async startPluginInstall(source) {
+    async startPluginInstall(source, ids) {
       const src = source || this.dlgPlugin.source || 'baidu';
       const info = (this.dlgPlugin.sources || []).find((x) => x.source === src);
       if (info && !info.ready) {
         ElMessage.warning(info.reason || '当前渠道不可用');
         return;
       }
+      if (!ids || !ids.length) {
+        ElMessage.warning('请至少勾选一个插件');
+        return;
+      }
       this.dlgPlugin.visible = false;
       this.dlgPlugRun = {
         visible: true, state: 'running', percent: 0, downloaded: 0, total: 0,
-        message: '正在准备安装插件…', error: '', logs: [], busy: true, source: src, version: '',
+        message: '正在准备安装插件…', error: '', logs: [], busy: true, source: src,
+        index: 0, count: ids.length, current: '', done: [], failed: [],
       };
       try {
-        await api('POST', '/api/plugins/install', { source: src });
+        await api('POST', '/api/plugins/install', { source: src, plugins: ids });
       } catch (e) {
         this.dlgPlugRun.busy = false;
         this.dlgPlugRun.state = 'error';
@@ -5386,7 +5458,7 @@ const AppRoot = {
       }
       this.pollPluginInstall();
     },
-    /* 安装进度轮询：done 时刷新插件元数据，让新插件的能力立即出现在界面 */
+    /* 进度轮询：安装过程不可中断，因此没有取消分支，只等待 done / error */
     async pollPluginInstall() {
       if (!this.dlgPlugRun.busy) return;
       try {
@@ -5396,7 +5468,11 @@ const AppRoot = {
         this.dlgPlugRun.total = j.total || 0;
         this.dlgPlugRun.message = j.message || '';
         this.dlgPlugRun.logs = j.logs || [];
-        this.dlgPlugRun.version = j.version || '';
+        this.dlgPlugRun.index = j.index || 0;
+        this.dlgPlugRun.count = j.count || 0;
+        this.dlgPlugRun.current = j.current || '';
+        this.dlgPlugRun.done = j.done || [];
+        this.dlgPlugRun.failed = j.failed || [];
         this.dlgPlugRun.state = (j.state === 'idle' || j.state === 'running') ? 'running' : j.state;
         this.$nextTick(() => {
           const box = document.querySelector('.plug-log');
@@ -5405,11 +5481,13 @@ const AppRoot = {
         if (j.state === 'done') {
           this.dlgPlugRun.busy = false;
           this.refreshPluginMeta();
+          this.refreshPluginState();
           return;
         }
         if (j.state === 'error') {
           this.dlgPlugRun.busy = false;
           this.dlgPlugRun.error = j.error || '未知错误';
+          this.refreshPluginState();
           return;
         }
       } catch (e) {
@@ -5419,6 +5497,13 @@ const AppRoot = {
         return;
       }
       setTimeout(() => this.pollPluginInstall(), 700);
+    },
+    retryFailedPlugins() {
+      const ids = (this.dlgPlugRun.failed || []).map((f) => f.id);
+      if (!ids.length) return;
+      const src = this.dlgPlugRun.source;
+      this.dlgPlugRun.visible = false;
+      this.startPluginInstall(src, ids);
     },
     refreshPluginMeta() {
       api('GET', '/api/plugins/meta').then((j) => this.applyPluginMeta(j)).catch(() => {});
@@ -5528,6 +5613,8 @@ const AppRoot = {
     api('GET', '/api/version').then((j) => { this.appVersion = j.version; }).catch(() => {});
     // 启动即检查 GitHub 最新版本（静默）：有新版本时版本号旁显示"可更新"标签
     this.checkUpdate(true);
+    // v1.51.0：读取插件清单，决定左栏按钮是「插件安装 / 更新插件 / 插件管理」
+    this.refreshPluginState();
     // v1.36.0：读取插件声明的界面扩展；空插件目录时界面零变化
     api('GET', '/api/plugins/meta').then((j) => this.applyPluginMeta(j)).catch(() => {});
     // v1.36.0 首次使用：必须点「同意并使用」接受免责声明后才能使用工具。

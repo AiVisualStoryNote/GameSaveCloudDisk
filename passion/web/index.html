@@ -35,9 +35,11 @@
           <el-button plain class="aa-sub" @click="openExport" title="把全部项目数据（含备份历史）打包导出"><el-icon><Download /></el-icon>&nbsp;导出</el-button>
         </div>
         <div class="aa-row">
-          <el-button plain class="aa-sub aa-plugin" @click="openPluginDlg"
-                     title="从百度网盘 / 夸克网盘转存并安装插件包（DLSS 5 引擎、站点解析）">
-            <el-icon><Box /></el-icon>&nbsp;插件安装
+          <el-button plain class="aa-sub aa-plugin"
+                     :class="{ 'is-update': pluginButtonState === 'update', 'is-idle': pluginButtonState === 'idle' }"
+                     @click="openPluginDlg"
+                     :title="pluginButtonState === 'update' ? '有插件可升级，点击查看并安装' : '安装或管理功能插件（DLSS 5 / 站点解析 / FFmpeg）'">
+            <el-icon><Box /></el-icon>&nbsp;{{ pluginButtonLabel }}<span v-if="pluginButtonState === 'update'" class="aa-plugin-dot"></span>
           </el-button>
         </div>
       </div>
@@ -1177,24 +1179,49 @@
         </template>
       </template>
     </el-dialog>
-    <!-- ============ 插件安装对话框（v1.50.0：百度 / 夸克网盘转存安装插件包） ============ -->
-    <el-dialog v-model="dlgPlugin.visible" title="安装插件" width="620px" align-center>
-      <div class="plug-intro">
-        <div class="plug-intro-head">
-          <span class="plug-intro-icon"><el-icon><Box /></el-icon></span>
-          <span class="plug-intro-name">系统插件包</span>
-          <el-tag v-if="dlgPlugin.currentVersion" size="small" effect="plain" type="info">配套 v{{ dlgPlugin.currentVersion }}</el-tag>
+    <!-- ============ 插件管理对话框（v1.51.0：独立插件包 + 多选安装/升级） ============ -->
+    <el-dialog v-model="dlgPlugin.visible" title="插件管理" width="640px" align-center>
+      <div class="plug-head">
+        <div class="plug-head-text">插件按需安装：<b>DLSS 5 神经渲染增强</b>、<b>部分网站特有解析</b>、<b>FFmpeg 转码组件</b>。未安装任何插件时，存档备份、网盘管理与通用直链下载完全可用。</div>
+        <div class="plug-head-meta" v-if="dlgPlugin.manifestVersion">
+          插件清单 v{{ dlgPlugin.manifestVersion }}<template v-if="dlgPlugin.manifestGenerated"> · {{ dlgPlugin.manifestGenerated }}</template>
         </div>
-        <ul class="plug-cap-list">
-          <li><b>DLSS 5 神经渲染增强</b>：全屏视频实时超分与帧生成引擎（播放器 F6 开关）</li>
-          <li><b>部分网站特有解析</b>：爱奇艺、看片狂人等站点的专用直链解析与下载</li>
-        </ul>
-        <div class="plug-cap-foot">插件包约 400 MB，安装后功能随界面自动出现；不安装插件也能正常使用存档备份、网盘管理与通用下载。</div>
       </div>
-      <div class="plug-cur" v-if="dlgPlugin.localCount">
-        当前已安装 <b>{{ dlgPlugin.localCount }}</b> 个插件<template v-if="dlgPlugin.installedVersion">（插件包 v{{ dlgPlugin.installedVersion }}<template v-if="dlgPlugin.installedTime">，{{ dlgPlugin.installedTime }}</template>）</template>
+
+      <div class="plug-list">
+        <div v-for="p in dlgPlugin.items" :key="p.id"
+             class="plug-row"
+             :class="{ 'is-picked': p.picked, 'is-external': p.action === 'external' }"
+             @click="togglePlugin(p)">
+          <el-checkbox :model-value="!!p.picked" :disabled="p.action === 'external'"
+                       @click.prevent.stop="togglePlugin(p)" />
+          <div class="plug-row-main">
+            <div class="plug-row-title">
+              <span class="plug-name">{{ p.name }}</span>
+              <span class="plug-ver" v-if="p.installed">v{{ p.installed }}</span>
+              <span class="plug-ver plug-ver-none" v-else>未安装</span>
+              <span class="plug-arrow" v-if="p.action === 'upgrade'">→</span>
+              <span class="plug-ver-new" v-if="p.action === 'upgrade'">v{{ p.target }}</span>
+              <span class="plug-tag" :class="'tag-' + p.action">{{ pluginStatusText(p) }}</span>
+            </div>
+            <div class="plug-row-desc">{{ p.description }}</div>
+          </div>
+          <div class="plug-row-size" v-if="p.size">{{ (p.size / 1048576).toFixed(0) }} MB</div>
+        </div>
+        <div class="plug-empty" v-if="!dlgPlugin.items.length">
+          未读取到插件清单：当前程序可能来自旧版本，请先更新工具包。
+        </div>
       </div>
-      <div class="upd-pick-title">选择插件包来源</div>
+
+      <div class="plug-tools">
+        <el-button link type="primary" @click="pickUpgradableOnly">只选待更新</el-button>
+        <el-button link @click="pickAllPlugins">全选</el-button>
+        <el-button link @click="unpickAll">全不选</el-button>
+        <div class="flex-sp"></div>
+        <span class="plug-picked">已选 <b>{{ pickedCount }}</b> 个</span>
+      </div>
+
+      <div class="upd-pick-title">下载来源</div>
       <div class="upd-source-grid plug-grid">
         <div v-for="s in dlgPlugin.sources" :key="s.source"
              class="upd-source-card"
@@ -1220,26 +1247,38 @@
       </div>
       <template #footer>
         <el-button @click="dlgPlugin.visible = false">取消</el-button>
-        <el-button type="primary" :disabled="!canConfirmPlugin" :loading="dlgPlugin.loading" @click="confirmPluginInstall">确定安装</el-button>
+        <el-button type="primary" :disabled="!canConfirmPlugin" :loading="dlgPlugin.loading" @click="confirmPluginInstall">
+          安装所选插件
+        </el-button>
       </template>
     </el-dialog>
 
-    <!-- ============ 插件安装进度对话框（进度条 / 阶段日志） ============ -->
+    <!-- ============ 插件安装进度对话框（不可中断 / 不可后台） ============ -->
     <el-dialog v-model="dlgPlugRun.visible" title="正在安装插件" width="580px" align-center
-               :close-on-click-modal="false" :show-close="dlgPlugRun.state === 'error' || dlgPlugRun.state === 'done'">
+               :close-on-click-modal="false" :close-on-press-escape="false" :show-close="false">
       <div class="sync-progress-box">
         <template v-if="dlgPlugRun.state === 'error'">
           <el-alert type="error" :closable="false" show-icon :title="'插件安装失败：' + dlgPlugRun.error" />
+          <div class="plug-fail-list" v-if="dlgPlugRun.failed.length">
+            <div class="plug-fail-row" v-for="f in dlgPlugRun.failed" :key="f.id">
+              <span class="plug-fail-id">{{ f.id }}</span>
+              <span class="plug-fail-msg">{{ f.error }}</span>
+            </div>
+          </div>
         </template>
         <template v-else-if="dlgPlugRun.state === 'done'">
           <el-alert type="success" :closable="false" show-icon
-                    :title="'插件 v' + (dlgPlugRun.version || '') + ' 安装完成，已生效'" />
-          <div class="sp-sub">界面已自动刷新插件信息；若播放器按钮未出现，按 Ctrl+F5 强制刷新一次页面即可。</div>
+                    :title="'插件安装完成（' + dlgPlugRun.done.length + ' 个）'" />
+          <div class="sp-sub">界面已自动刷新插件信息；若播放器按钮或下载提示未变化，按 Ctrl+F5 强制刷新一次页面即可。</div>
         </template>
         <template v-else>
           <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;{{ dlgPlugRun.message || '正在安装插件…' }}</div>
           <el-progress :percentage="dlgPlugRun.percent" :stroke-width="14" striped striped-flow />
-          <div class="sp-file">{{ fmtBytes(dlgPlugRun.downloaded) }} / {{ fmtBytes(dlgPlugRun.total) }}</div>
+          <div class="sp-file">
+            <span v-if="dlgPlugRun.count">第 {{ dlgPlugRun.index }}/{{ dlgPlugRun.count }} 个<template v-if="dlgPlugRun.current"> · {{ dlgPlugRun.current }}</template></span>
+            <span v-if="dlgPlugRun.total">&nbsp;·&nbsp;{{ fmtBytes(dlgPlugRun.downloaded) }} / {{ fmtBytes(dlgPlugRun.total) }}</span>
+          </div>
+          <div class="plug-lock"><el-icon><Lock /></el-icon>安装过程不可中断，请勿关闭窗口或退出程序</div>
         </template>
         <div class="upd-log plug-log" v-if="dlgPlugRun.logs && dlgPlugRun.logs.length">
           <div class="upl-line" v-for="(l, i) in dlgPlugRun.logs" :key="i">
@@ -1250,13 +1289,13 @@
       <template #footer>
         <template v-if="dlgPlugRun.state === 'error'">
           <el-button @click="dlgPlugRun.visible = false">关闭</el-button>
-          <el-button type="primary" @click="startPluginInstall(dlgPlugRun.source)">重新安装</el-button>
+          <el-button type="primary" v-if="dlgPlugRun.failed.length" @click="retryFailedPlugins">重试失败项</el-button>
         </template>
         <template v-else-if="dlgPlugRun.state === 'done'">
           <el-button type="primary" @click="dlgPlugRun.visible = false">完成</el-button>
         </template>
         <template v-else>
-          <el-button @click="dlgPlugRun.visible = false">后台运行</el-button>
+          <el-button disabled>安装中，请稍候…</el-button>
         </template>
       </template>
     </el-dialog>

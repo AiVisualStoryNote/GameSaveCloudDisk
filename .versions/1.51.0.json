@@ -1,0 +1,55 @@
+{
+  "version": "1.51.0",
+  "date": "2026-12-09",
+  "title": "插件独立打包与版本管理，FFmpeg 转为插件组件",
+  "summary": "发布体系改为「工具包 + 每个插件独立包 + 插件清单」三产物：FFmpeg 从工具包移入 plugins/ffmpeg 作为可独立安装的资源组件，工具包体积从 69.2 MiB 进一步降到约 47 MiB；每个插件单独打成 GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip，未改动的插件不升版本、不重打、旧包永久保留。工具包随附 plugins_manifest.json，客户端纯本地比对清单目标版本与已装版本即可判断 install / upgrade / none，不依赖联网。界面「插件安装」按钮升级为三态：未装过为「插件安装」，有插件可升级为「更新插件」（琥珀色描边 + 呼吸闪烁 + 提示圆点），全部最新时灰显为「插件管理」。对话框改为插件列表：逐项显示当前版本、目标版本（新版本琥珀高亮）与状态标签，支持勾选、只选待更新、全选、全不选；已最新的插件也可勾选做卸载重装。安装按勾选项串行执行，逐个转存下载安装，只清理该插件在网盘根目录的旧版本包（不动其它插件包），全程进度条与阶段日志，且不可中断、不提供后台运行。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "FFmpeg 迁入 plugins/ffmpeg 成为可选资源组件（plugin.json 标记 resource_only），工具包不再包含 ffmpeg/，体积 69.2 MiB → 约 47 MiB；查找路径优先 plugins/ffmpeg 并保留旧 ffmpeg/ 兼容，安装后重置 ffmpeg 缓存立即生效"
+    },
+    {
+      "type": "feature",
+      "desc": "插件独立打包：GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip，每个插件一个包；未改动插件按内容指纹判定后复用旧包、不升版本、不删除"
+    },
+    {
+      "type": "feature",
+      "desc": "工具包随附 passion/app/plugins_manifest.json（插件清单：id / 名称 / 目标版本 / 包名 / 大小 / SHA256），客户端据此纯本地判断 install / upgrade / none"
+    },
+    {
+      "type": "feature",
+      "desc": "插件管理对话框：插件列表逐项显示当前版本与目标版本（新版本琥珀高亮）、状态标签（未安装 / 有新版本 / 已最新 / 本地插件），支持勾选、只选待更新、全选、全不选；已最新的插件也可勾选重装"
+    },
+    {
+      "type": "feature",
+      "desc": "按钮三态：未装过 →「插件安装」；有可升级插件 →「更新插件」+ 琥珀描边 + 呼吸闪烁 + 圆点；全部最新 →「插件管理」灰显仍可点击"
+    },
+    {
+      "type": "feature",
+      "desc": "批量安装：按勾选项串行执行（验一次 Cookie、解析一次分享），逐插件转存下载安装，只清理该插件在网盘根目录的旧版本包；进度条 + 阶段日志，安装中禁止关闭、不提供后台运行"
+    },
+    {
+      "type": "refactor",
+      "desc": "pack_release.py 增加内容指纹校验：插件内容变了但 plugin.json 版本未递增时拒绝打包并提示；out_exe 只清理旧工具包，插件包永久保留"
+    },
+    {
+      "type": "docs",
+      "desc": "AGENTS.md 新增第 8 章「插件与工具包独立版本管理」：三类产物、版本号规则、自动校验、发版流程、新增插件步骤、FFmpeg 归属，供后续接手的 AI / 开发者直接遵循"
+    }
+  ],
+  "files": [
+    "pack_release.py",
+    "passion/app/core/plugin_install.py",
+    "passion/app/api/plugins.py",
+    "passion/app/core/downloader/engine.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "plugins/ffmpeg/plugin.json",
+    ".gitignore",
+    "AGENTS.md",
+    "README.md",
+    "docs/05-发布打包方案.md",
+    ".versions/1.51.0.json"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "ffmpeg",
+  "name": "FFmpeg 转码组件",
+  "version": "1.51.0",
+  "description": "可选资源组件：提供 HLS / m3u8 分片合并下载、音视频封装转码，以及云盘源文件编码不兼容时的播放兜底转码。本组件只是 ffmpeg.exe 本体（约 89 MB），不含任何 Python 逻辑；未安装时存档备份、网盘管理、通用直链下载与播放器基本功能完全不受影响。",
+  "enabled": true,
+  "requires_cookie": false,
+  "cookie_hint": "本组件不访问任何站点，无需录入 Cookie。",
+  "resource_only": true,
+  "capabilities": {
+    "scheme": false,
+    "platform": false,
+    "list": false,
+    "series": false,
+    "single": false,
+    "media": false,
+    "provider": false,
+    "player_enhance": false
+  }
+}

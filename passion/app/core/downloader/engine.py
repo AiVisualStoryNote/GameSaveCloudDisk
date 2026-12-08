@@ -73,8 +73,14 @@ class DownloadCancelled(Exception):
 
 
 def _find_ffmpeg() -> str | None:
-    """按 系统 PATH → 工程根目录 顺序查找 ffmpeg（可选依赖，缺失返回 None）。"""
+    """按 插件目录 → 工程根目录 → 系统 PATH 顺序查找 ffmpeg（可选依赖，缺失返回 None）。
+
+    v1.51.0：FFmpeg 已从工具包移出，作为可独立安装的插件组件放在
+    ``plugins/ffmpeg/``；旧版安装目录里的 ``ffmpeg/`` 仍然保留在候选里，
+    老用户升级后不装组件也能继续用。
+    """
     for candidate in (
+        config.ROOT_DIR / "plugins" / "ffmpeg" / "ffmpeg.exe",
         config.ROOT_DIR / "ffmpeg" / "ffmpeg.exe",
         config.ROOT_DIR / "ffmpeg.exe",
         config.ROOT_DIR / "python" / "ffmpeg.exe",
