@@ -150,7 +150,9 @@ def tasks():
     # v1.42.1：先取快照再遍历，避免前端高频轮询期间新建任务导致
     # "dictionary changed size during iteration"（多网盘同时启动备份时更易触发）
     all_jobs = engine.jobs_snapshot()
-    jobs = [j for j in all_jobs if j["status"] == "running"]
+    # v1.54.0：已请求取消的任务不再下发进度，前端进度条立即消失且刷新后不恢复；
+    # worker 仍在后台完成收尾（写历史 / 释放锁），status 保持 running 直到真正结束。
+    jobs = [j for j in all_jobs if j["status"] == "running" and not j.get("cancel")]
     # 下载器任务：全量快照（含刚结束的，供前端恢复任务对话框 / 收尾刷新）
     dl_jobs = []
     for (project, cloud), job in downloader_mod.jobs.items():

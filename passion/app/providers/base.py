@@ -146,6 +146,36 @@ class CloudProvider(ABC):
         """
         raise ProviderError(f"{self.cloud_name}暂不支持分享链接转存", "API_ERROR")
 
+    # ---------- 开发者同账号直取（v1.54.0）----------
+    def share_owner_is_self(self, snapshot: ShareSnapshot) -> bool:
+        """判断当前 Cookie 登录账号是否就是该分享的创建者本人。
+
+        同账号时网盘不允许「把自己创建的分享转存到自己网盘」，插件安装需改为
+        从开发者网盘里的实际存放目录直接读取。默认返回 False：无法判断时一律
+        保持普通用户的「解析分享 → 转存 → 下载」链路，绝不误判。
+        """
+        return False
+
+    def resolve_dir_path(self, path: str) -> str:
+        """把人类可读的网盘目录路径解析成该 provider 的目录 handle。
+
+        百度 handle 是绝对路径（由 BaiduProvider 覆盖为直接规范化，省去逐级请求）；
+        夸克 handle 是 fid，需从根目录逐级列目录解析（由 QuarkProvider 覆盖）。
+        默认实现按逐级列目录解析，任何一级找不到都抛 NOT_FOUND。
+        """
+        parts = [p for p in str(path or "").split("/") if p]
+        cur = self.root_handle or ""
+        for part in parts:
+            hit = None
+            for n in self.list_dir(cur):
+                if n["name"] == part and n["is_dir"]:
+                    hit = n
+                    break
+            if not hit:
+                raise ProviderError(f"网盘目录不存在：{path}", "NOT_FOUND")
+            cur = hit["id"]
+        return cur
+
     # ---------- 工具 ----------
     @staticmethod
     def timestamp() -> str:

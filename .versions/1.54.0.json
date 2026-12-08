@@ -1,0 +1,59 @@
+{
+  "version": "1.54.0",
+  "date": "2026-12-09",
+  "title": "插件安装同账号直取、备份取消进度条修复、播放列表时间正倒序",
+  "summary": "三项改动：①插件安装 / 更新新增「当前 Cookie 账号与官方分享是否同账号」判断——百度用 /api/gettemplatevariable 的 result.uk 与分享页 share_uk 比对、夸克用 /share/sharepage/detail 的 data.is_owner==1；判定是发布者本人时，网盘不允许把自己创建的分享转存到自己网盘，因此跳过「清理根目录旧包 + 转存」，改为经 provider.resolve_dir_path() 解析开发者网盘实际存放目录下的 plugins/ 子目录（百度 handle 为绝对路径，夸克 handle 为逐级解析得到的 fid），直接 list_dir 定位插件包并用 download_file() 下载；普通用户保持原「解析分享 → 转存根目录 → 定位 → 下载」链路完全不变。目录配置集中在 passion/app/update_shares.json 的 owner_dirs，换目录只改配置。②修复百度 / 夸克 / 迅雷备份任务点击取消后进度条残留：根因是 cancel_job() 只置 cancel=True 而 status 仍为 running，/backup/tasks 仅按 status==running 下发，前端 jobFor(c) 非空即显示进度条，再点取消又因 cancel 已置位返回 404；现改为后端不再下发已请求取消的任务（status 保持 running 直到 worker 收尾，避免并发冲突）、cancel_job 对重复取消幂等返回成功，前端请求成功后立即从本地 jobs 移除该任务并兜底过滤 job.cancel，进度条当场消失且刷新 / 切页签后不再恢复。③播放器右侧播放列表「时间」排序拆为正序（最早在前）与倒序（最晚在前）：再次点击已选中的「时间」页签切换方向，按钮旁显示极小的 ArrowUp / ArrowDown 标识，无下载时间的条目统一排在末尾；因 el-radio-group 点击已选中项不触发 update:model-value，三个页签统一改由 @click 驱动、:model-value 仅呈现选中态；方向按「项目 × 网盘」以 player.time_dir 持久化并在 store.py 中规范化（缺省 desc 兼容旧数据），名称与自定义排序行为不变。本次未改动任何 plugins/<id> 内容，4 个插件包按规范全部复用。验证：Python 语法编译、node --check、离线 mock 端到端（同账号直下 / 普通用户转存 / 取消状态机 / 设置归一化）、Node 抽取 app.js 方法实测排序、CDP 真浏览器实测页签点击与箭头渲染且无运行时错误、8766 服务接口冒烟、真实网盘 API 链路（两家同账号判定 + 开发者目录定位 + iqiyi 小插件包真实下载校验 ZIP magic）全部通过。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "providers/base.py 新增 share_owner_is_self(snapshot) 与 resolve_dir_path(path) 两个可覆盖能力：默认分别返回 False / 逐级列目录解析，无法判断时一律回退普通用户转存链路，绝不误判"
+    },
+    {
+      "type": "feature",
+      "desc": "百度 Provider 实现同账号判定（gettemplatevariable 的 uk == 分享页 share_uk）与 resolve_dir_path 直接规范化绝对路径；夸克 Provider 在 share_items 的 /share/sharepage/detail 原始响应中保留 is_owner 并写入 snapshot.context，实现同账号判定与按名称逐级解析 fid"
+    },
+    {
+      "type": "feature",
+      "desc": "plugin_install.py 编排新增 owner_mode：同账号时跳过 share_children / _purge_old / transfer_items / _locate，直接从开发者目录 plugins/ 子目录 _find_package 定位并下载；普通用户分支保持原有逻辑与错误提示不变；update_shares.json 新增 owner_dirs 配置"
+    },
+    {
+      "type": "fix",
+      "desc": "engine.cancel_job 对重复取消幂等成功并记录 cancel_at；/api/backup/tasks 不再下发 status==running 且 cancel=True 的任务，但 status 保持 running 直到 worker 完成写历史 / 释放页签锁，避免取消期间并发冲突"
+    },
+    {
+      "type": "fix",
+      "desc": "前端 cancelJob 成功后立即从 this.jobs 移除对应任务使进度条当场消失，poll() 兜底过滤 job.cancel；取消提示改为「已取消，进度条已隐藏」，刷新页面或切换网盘页签不再出现残留进度条与「不存在任务」矛盾提示"
+    },
+    {
+      "type": "feature",
+      "desc": "播放列表时间排序支持正序 / 倒序切换：dlgPlayer.timeDir + playerApplySort 方向化比较（空下载时间统一排末尾）、playerSetSort 再次点击已选中的时间页签切换方向、playerSortLabel 标注方向；三个排序页签统一改走 @click 以捕获重复点击，时间按钮旁显示 10px ArrowUp / ArrowDown"
+    },
+    {
+      "type": "refactor",
+      "desc": "playerPersist / playerSaveLast 同步提交 time_dir，store.py 的 player 设置归一化新增 time_dir（asc/desc，缺省 desc 兼容旧数据）且沿用已有 last 记录；openPlayer 从持久化设置恢复方向"
+    },
+    {
+      "type": "test",
+      "desc": "离线 mock 端到端回归 4 组（同账号跳过转存、普通用户保持转存、取消幂等与不下发、time_dir 归一化与 last 保留）、Node 抽取 app.js 排序方法断言、CDP 真浏览器点击已选中时间页签切换与箭头 svg 渲染且无运行时异常、8766 接口冒烟、真实百度 / 夸克同账号判定 + 开发者目录定位 + iqiyi 插件包真实下载（6733 字节 ZIP magic 校验）全部 PASS；node --check 与 7 个 Python 文件 py_compile 通过"
+    },
+    {
+      "type": "docs",
+      "desc": "README 徽章 / 当前版本行同步到 v1.54.0 并新增本版功能条目；本次未改动 plugins/ 下任何文件，4 个插件包按 8.2 / 8.3 规范全部复用，不上传任何插件包到网盘分享目录"
+    }
+  ],
+  "files": [
+    "passion/app/providers/base.py",
+    "passion/app/providers/baidu.py",
+    "passion/app/providers/quark.py",
+    "passion/app/update_shares.json",
+    "passion/app/core/plugin_install.py",
+    "passion/app/core/engine.py",
+    "passion/app/api/backup.py",
+    "passion/app/core/downloader/store.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "README.md",
+    ".versions/1.54.0.json"
+  ]
+}

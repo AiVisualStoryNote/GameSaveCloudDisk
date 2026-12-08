@@ -1107,6 +1107,8 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .player-side-head { padding: 10px 12px 6px; }
 .player-side-title { font-size: 13px; font-weight: 600; color: var(--text); }
 .player-side-tools { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+/* v1.54.0 时间排序方向小箭头：紧贴「时间」文字，不额外占用布局空间 */
+.pl-sort-arrow { margin-left: 2px; font-size: 10px; vertical-align: -1px; opacity: .85; }
 .player-side-hint { font-size: 11px; color: var(--text-faint); padding: 0 12px 8px; }
 .player-playlist { flex: 1; overflow-y: auto; padding: 0 8px 10px; }
 .pl-item { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }

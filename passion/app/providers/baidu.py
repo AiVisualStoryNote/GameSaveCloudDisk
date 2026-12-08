@@ -456,6 +456,30 @@ class BaiduProvider(CloudProvider):
                     f"百度转存条目失败（errno={x.get('errno')}）", "API_ERROR"
                 )
 
+    # ---------- 开发者同账号直取（v1.54.0）----------
+    def share_owner_is_self(self, snapshot) -> bool:
+        """百度：当前账号 uk 与分享页 share_uk 一致，即当前 Cookie 就是分享者本人。
+
+        当前账号 uk 取自 ``GET /api/gettemplatevariable`` 的 ``result.uk``，
+        分享者 uk 取自 ``share_items()`` 解析出的 ``context["uk"]``（share_uk）。
+        任一取不到都保守返回 False，保持普通用户的转存链路。
+        """
+        owner = str((snapshot.context or {}).get("uk") or "")
+        if not owner:
+            return False
+        try:
+            j = self._get("/api/gettemplatevariable", self._base_params(
+                {"fields": json.dumps(["uk", "bdstoken", "username"])}
+            ))
+            mine = str((j.get("result") or {}).get("uk") or "")
+        except ProviderError:
+            return False
+        return bool(mine) and mine == owner
+
+    def resolve_dir_path(self, path: str) -> str:
+        """百度网盘 handle 就是绝对路径，无需逐级列目录请求。"""
+        return self._norm_dir(path)
+
     # ---------- 上传：分片秒传 + 高并发 ----------
     @staticmethod
     def _slice_size_for(size: int) -> int:

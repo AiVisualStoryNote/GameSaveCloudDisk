@@ -235,6 +235,10 @@ def save_settings(project: str, cloud: str, patch: dict) -> dict:
                     play_mode = str(v.get("play_mode") or "list")
                     if play_mode not in ("list", "loop_list", "loop_one"):
                         play_mode = "list"
+                    # v1.54.0：时间排序方向 asc=最早在前 / desc=最晚在前（默认 desc 兼容旧数据）
+                    time_dir = str(v.get("time_dir") or "desc").lower()
+                    if time_dir not in ("asc", "desc"):
+                        time_dir = "desc"
                     order = [str(x) for x in (v.get("order") or []) if x][:500]
                     # 排序/播放模式的保存不带上 last 时，必须沿用已有记录，
                     # 否则 playerPersist() 会把「上次播放记录」抹掉。
@@ -242,6 +246,7 @@ def save_settings(project: str, cloud: str, patch: dict) -> dict:
                     last_raw = v.get("last", prev.get("last"))
                     cur[k] = {
                         "sort": sort, "order": order, "play_mode": play_mode,
+                        "time_dir": time_dir,
                         "last": _normalize_player_last(last_raw),
                     }
                 else:

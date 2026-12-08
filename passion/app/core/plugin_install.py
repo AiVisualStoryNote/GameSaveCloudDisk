@@ -32,7 +32,7 @@ import zipfile
 from pathlib import Path
 
 from .. import config
-from ..providers.base import ProviderError
+from ..providers.base import ProviderError, ShareItem
 from . import version as version_core
 from .credential_store import credential_store
 from .registry import get_provider
@@ -183,6 +183,22 @@ def _load_links() -> dict:
         return {}
     links = data.get("links") if isinstance(data, dict) else None
     return links if isinstance(links, dict) else {}
+
+
+def _load_owner_dirs() -> dict:
+    """开发者本人在网盘中实际存放发布文件的目录（同账号时直接读取，不再转存）。"""
+    try:
+        data = json.loads(SHARES_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    dirs = data.get("owner_dirs") if isinstance(data, dict) else None
+    return dirs if isinstance(dirs, dict) else {}
+
+
+def _as_share_items(nodes: list) -> list:
+    """把 list_dir 的节点字典包装成 ShareItem，复用 _find_package 的匹配逻辑。"""
+    return [ShareItem(id=str(n.get("id") or ""), name=str(n.get("name") or ""),
+                      is_dir=bool(n.get("is_dir"))) for n in nodes]
 
 
 def _cmp(a: str, b: str) -> int:
@@ -498,9 +514,39 @@ def _worker(source: str, targets: list) -> None:
         _stage(6, f"正在解析{name}官方分享…")
         try:
             snap = provider.share_items(link["url"], link.get("pwd", ""))
-            children = provider.share_children(snap, snap.folder)
         except ProviderError as e:
             raise PluginInstallError(f"解析{name}分享失败：{e.message}") from e
+
+        # v1.54.0 同账号直取：当前 Cookie 账号就是分享者本人（发布者自己）时，
+        # 网盘不允许把自己创建的分享转存到自己网盘，改为从开发者网盘实际存放目录
+        # 的 plugins 子目录直接列包下载；普通用户仍走原「解析分享 → 清理根目录旧包
+        # → 转存 → 下载」链路，行为完全不变。
+        owner_mode = False
+        owner_nodes = []
+        owner_label = ""
+        try:
+            same = bool(provider.share_owner_is_self(snap))
+        except Exception:  # noqa: BLE001 - 判断失败一律按普通用户处理
+            same = False
+        if same:
+            owner_dir = str(_load_owner_dirs().get(source) or "").strip()
+            if owner_dir:
+                plugins_dir = owner_dir.rstrip("/") + "/plugins"
+                try:
+                    handle = provider.resolve_dir_path(plugins_dir)
+                    owner_nodes = [n for n in provider.list_dir(handle) if not n["is_dir"]]
+                    owner_mode = True
+                    owner_label = plugins_dir
+                    _log(f"检测到当前账号即分享者本人，直接从开发者网盘目录读取：{plugins_dir}")
+                except ProviderError as e:
+                    _log(f"同账号直取目录不可用（{e.message}），回退到分享转存链路")
+            else:
+                _log("检测到当前账号即分享者本人，但未配置开发者目录，回退到分享转存链路")
+        if not owner_mode:
+            try:
+                children = provider.share_children(snap, snap.folder)
+            except ProviderError as e:
+                raise PluginInstallError(f"解析{name}分享失败：{e.message}") from e
 
         span = 92.0 / total
         for idx, entry in enumerate(targets, 1):
@@ -511,43 +557,58 @@ def _worker(source: str, targets: list) -> None:
             base = 6 + (idx - 1) * span
             _log(f"[{idx}/{total}] {entry['name']} → v{entry['target'] or entry['installed']}")
             try:
-                _stage(int(base + 1), f"正在{name}分享中定位 {pid} 插件包…")
-                target = _find_package(children, entry,
-                                       expand=lambda it: provider.share_children(snap, it))
-                if target is None:
-                    raise PluginInstallError(
-                        f"{name}分享中没有 {entry['package'] or pid}，"
-                        "请先把该插件包上传到分享目录"
-                    )
-
-                deleted = _purge_old(provider, root, pid, target.name)
-                if deleted:
-                    with _lock:
-                        _state["deleted"].extend(deleted)
-                    _log(f"已清理旧版 {pid} 包：{'、'.join(deleted[:4])}")
-
-                # 转存到网盘根目录
-                existing = None
-                try:
-                    for n in provider.list_dir(root):
-                        if not n["is_dir"] and n["name"] == target.name:
-                            existing = n
-                            break
-                except ProviderError:
-                    existing = None
-                if existing:
-                    _log(f"根目录已存在 {target.name}，跳过转存")
-                    node = existing
-                else:
-                    _stage(int(base + 3), f"正在转存 {target.name} 到{name}根目录…")
-                    try:
-                        provider.transfer_items([target], root, snap)
-                    except Exception as e:  # noqa: BLE001
+                if owner_mode:
+                    _stage(int(base + 1), f"正在开发者网盘目录 {owner_label} 中定位 {pid} 插件包…")
+                    hit = _find_package(_as_share_items(owner_nodes), entry)
+                    if hit is None:
                         raise PluginInstallError(
-                            f"{name}转存 {pid} 失败：{getattr(e, 'message', e)}。"
-                            "提示：网盘不允许转存自己创建的分享，若当前账号就是分享者本人，请改用其它网盘"
-                        ) from e
-                    node = _locate(provider, root, target.name)
+                            f"开发者网盘目录 {owner_label} 中没有 {entry['package'] or pid}，"
+                            "请先把该插件包上传到该目录"
+                        )
+                    pkg_name = hit.name
+                    node = next((n for n in owner_nodes if n["name"] == pkg_name), None)
+                    if node is None:
+                        raise PluginInstallError(f"无法定位 {pkg_name}，请稍后重试")
+                    _log(f"同账号直取：跳过转存，直接下载 {pkg_name}")
+                else:
+                    _stage(int(base + 1), f"正在{name}分享中定位 {pid} 插件包…")
+                    target = _find_package(children, entry,
+                                           expand=lambda it: provider.share_children(snap, it))
+                    if target is None:
+                        raise PluginInstallError(
+                            f"{name}分享中没有 {entry['package'] or pid}，"
+                            "请先把该插件包上传到分享目录"
+                        )
+                    pkg_name = target.name
+
+                    deleted = _purge_old(provider, root, pid, pkg_name)
+                    if deleted:
+                        with _lock:
+                            _state["deleted"].extend(deleted)
+                        _log(f"已清理旧版 {pid} 包：{'、'.join(deleted[:4])}")
+
+                    # 转存到网盘根目录
+                    existing = None
+                    try:
+                        for n in provider.list_dir(root):
+                            if not n["is_dir"] and n["name"] == pkg_name:
+                                existing = n
+                                break
+                    except ProviderError:
+                        existing = None
+                    if existing:
+                        _log(f"根目录已存在 {pkg_name}，跳过转存")
+                        node = existing
+                    else:
+                        _stage(int(base + 3), f"正在转存 {pkg_name} 到{name}根目录…")
+                        try:
+                            provider.transfer_items([target], root, snap)
+                        except Exception as e:  # noqa: BLE001
+                            raise PluginInstallError(
+                                f"{name}转存 {pid} 失败：{getattr(e, 'message', e)}。"
+                                "提示：网盘不允许转存自己创建的分享，若当前账号就是分享者本人，请改用其它网盘"
+                            ) from e
+                        node = _locate(provider, root, pkg_name)
 
                 size = int(node.get("size") or 0)
                 human = (f"{size / 1024 / 1024:.0f} MB" if size >= 1024 * 1024
@@ -555,7 +616,7 @@ def _worker(source: str, targets: list) -> None:
                 work = WORK_DIR / pid
                 shutil.rmtree(work, ignore_errors=True)
                 work.mkdir(parents=True, exist_ok=True)
-                dest_zip = work / target.name
+                dest_zip = work / pkg_name
                 _stage(int(base + 5), f"正在下载 {pid}（{human}）…")
                 lo, hi = int(base + 5), int(base + span - 4)
                 try:
@@ -582,7 +643,7 @@ def _worker(source: str, targets: list) -> None:
                 src_dir = extract / "GameSaveCloudDisk" / "plugins" / pid
                 files, _ = _install_plugin_dir(pid, src_dir)
                 _post_apply(pid)
-                ver = _parse_name(target.name)[1] or entry["target"]
+                ver = _parse_name(pkg_name)[1] or entry["target"]
                 installed[pid] = {
                     "version": ver,
                     "time": time.strftime("%Y-%m-%d %H:%M:%S"),

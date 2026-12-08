@@ -94,12 +94,21 @@ class BackupEngine:
         return jid
 
     def cancel_job(self, job_id: str) -> bool:
-        """请求取消运行中的任务：仅设置标志，由执行线程在文件粒度检查点响应。"""
+        """请求取消运行中的任务。
+
+        v1.54.0：只置 cancel 标志、不改 status（worker 仍需收尾并释放页签锁），
+        但 /backup/tasks 不再把「已请求取消」的任务下发给前端，进度条会立即消失；
+        刷新页面也不会重新出现。重复点取消做幂等处理，避免残留按钮报 404。
+        """
         with self._jobs_lock:
             job = self.jobs.get(job_id)
-        if not job or job["status"] != "running" or job.get("cancel"):
+        if not job or job["status"] != "running":
             return False
+        if job.get("cancel"):
+            # 已请求取消但 worker 尚在收尾：幂等成功，不重复写日志
+            return True
         job["cancel"] = True
+        job["cancel_at"] = time.time()
         self.log(job, "收到取消请求，将在当前文件完成后中断任务…")
         return True
 

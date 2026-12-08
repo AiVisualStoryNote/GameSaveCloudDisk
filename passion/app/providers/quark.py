@@ -572,6 +572,8 @@ class QuarkProvider(CloudProvider):
         if not stoken:
             raise ProviderError("夸克分享未返回 stoken（链接或提取码可能已失效）", "API_ERROR")
 
+        owner_flags = {"is_owner": 0}
+
         def detail(pdir_fid: str) -> list:
             r = self._request("GET", "/share/sharepage/detail", {
                 "pwd_id": pwd_id, "stoken": stoken, "pdir_fid": pdir_fid,
@@ -579,7 +581,15 @@ class QuarkProvider(CloudProvider):
                 "_fetch_banner": "0", "_fetch_share": "1", "_fetch_total": "1",
                 "_sort": "file_type:asc,updated_at:desc", "ver": "2",
             })
-            return (r.get("data") or {}).get("list") or []
+            d = r.get("data") or {}
+            # v1.54.0：当前登录账号就是分享者本人时，夸克在 data / data.share
+            # 返回 is_owner=1（文件本来就是自己的，无需也不能转存）。
+            if pdir_fid == ROOT_FID:
+                v = d.get("is_owner")
+                if v in (None, ""):
+                    v = (d.get("share") or {}).get("is_owner")
+                owner_flags["is_owner"] = v or 0
+            return d.get("list") or []
 
         # 2) 分享根目录：唯一的顶层文件夹
         lst = detail(ROOT_FID)
@@ -602,7 +612,26 @@ class QuarkProvider(CloudProvider):
                     parent=folder.id, ancestors=[folder.id],
                 ))
         return ShareSnapshot(folder_name=folder.name, folder=folder, readmes=readmes,
-                             context={"pwd_id": pwd_id, "stoken": stoken})
+                             context={"pwd_id": pwd_id, "stoken": stoken,
+                                      "is_owner": owner_flags["is_owner"]})
+
+    # ---------- 开发者同账号直取（v1.54.0）----------
+    def share_owner_is_self(self, snapshot) -> bool:
+        """夸克：/share/sharepage/detail 的 data.is_owner == 1 即当前账号是分享者本人。"""
+        try:
+            return int((snapshot.context or {}).get("is_owner") or 0) == 1
+        except (TypeError, ValueError):
+            return False
+
+    def resolve_dir_path(self, path: str) -> str:
+        """夸克 handle 是 fid：从根目录逐级按名称解析开发者目录。"""
+        cur = ROOT_FID
+        for part in [p for p in str(path or "").split("/") if p]:
+            hit = next((n for n in self.list_dir(cur) if n["name"] == part and n["is_dir"]), None)
+            if not hit:
+                raise ProviderError(f"夸克网盘目录不存在：{path}", "NOT_FOUND")
+            cur = hit["id"]
+        return cur
 
     def share_children(self, snapshot, item) -> list:
         """列出分享内某目录的完整子项（v1.49.0 自动更新定位版本 ZIP 用）。"""

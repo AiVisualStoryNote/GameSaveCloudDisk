@@ -332,7 +332,7 @@ const AppRoot = {
       dlgPlayer: {
         visible: false, cloud: null,
         list: [], current: null,
-        sort: 'name', order: [], playMode: 'list',
+        sort: 'name', timeDir: 'desc', order: [], playMode: 'list',
         ready: false, transcoding: false, progress: 0, stage: '', error: '',
         playing: false, curTime: 0, duration: 0, volume: 0.8,
         listVisible: true,          // 右侧播放列表默认展开
@@ -1740,7 +1740,9 @@ const AppRoot = {
       return ((r && r.sub_dir) || '') + '/' + ((r && r.file) || '');
     },
     playerSortLabel() {
-      return { name: '按名称', time: '按时间', custom: '自定义拖拽' }[this.dlgPlayer.sort] || '按名称';
+      const base = { name: '按名称', time: '按时间', custom: '自定义拖拽' }[this.dlgPlayer.sort] || '按名称';
+      if (this.dlgPlayer.sort !== 'time') return base;
+      return base + (this.dlgPlayer.timeDir === 'asc' ? '（正序·最早在前）' : '（倒序·最晚在前）');
     },
     playerApi(path) {
       return `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgPlayer.cloud}${path}`;
@@ -1769,6 +1771,7 @@ const AppRoot = {
       // 读取持久化的播放器状态（排序 / 播放模式 / 自定义顺序 / 上次播放记录）
       const st = (this.dl.settings[cloud] || {}).player || null;
       d.sort = (st && st.sort) || 'name';
+      d.timeDir = (st && st.time_dir === 'asc') ? 'asc' : 'desc';
       d.playMode = (st && st.play_mode) || 'list';
       d.order = ((st && st.order) || []).slice();
       /* 每个项目独立的「上次播放记录」：随 settings 按「项目 × 网盘」落盘，
@@ -2171,17 +2174,28 @@ const AppRoot = {
         list.sort((a, b) => String(a.title || a.file).localeCompare(String(b.title || b.file), 'zh-Hans-CN')
           || String(a.file).localeCompare(String(b.file)));
       } else if (d.sort === 'time') {
-        // 时间排序：新下载的在前
-        list.sort((a, b) => String(b.downloaded_at || '').localeCompare(String(a.downloaded_at || '')));
+        // v1.54.0 时间排序可切换方向：正序=最早下载在前，倒序=最晚下载在前。
+        // 没有下载时间的条目统一排在有时间的条目之后，避免空值抢占首位。
+        const asc = d.timeDir === 'asc';
+        list.sort((a, b) => {
+          const ka = String(a.downloaded_at || ''), kb = String(b.downloaded_at || '');
+          if (!ka || !kb) return ka === kb ? 0 : (ka ? -1 : 1);
+          return asc ? ka.localeCompare(kb) : kb.localeCompare(ka);
+        });
       } else {
         const idx = new Map((d.order || []).map((k, i) => [k, i]));
         list.sort((a, b) => (idx.has(a._key) ? idx.get(a._key) : 1e9) - (idx.has(b._key) ? idx.get(b._key) : 1e9));
       }
       d.list = list;
     },
+    /* 点击排序页签：名称 / 自定义照常切换；再点已选中的「时间」则在正序 ↔ 倒序间切换。
+       注意 el-radio-group 点击已选中项不会触发 update:model-value，因此三个按钮统一
+       走 @click 由本方法驱动，:model-value 只用于呈现选中态。 */
     playerSetSort(mode) {
       const d = this.dlgPlayer;
-      if (mode === 'custom' && !(d.order || []).length) {
+      if (mode === 'time' && d.sort === 'time') {
+        d.timeDir = d.timeDir === 'asc' ? 'desc' : 'asc';
+      } else if (mode === 'custom' && !(d.order || []).length) {
         d.order = d.list.map((x) => x._key);   // 首次切自定义：以当前顺序为基准
       }
       d.sort = mode;
@@ -2197,7 +2211,7 @@ const AppRoot = {
       try {
         // 不传 last：后端保存 player 时会沿用已有的「上次播放记录」，避免被抹掉
         await this.saveDlSettings(d.cloud, {
-          player: { sort: d.sort, order: d.order, play_mode: d.playMode },
+          player: { sort: d.sort, time_dir: d.timeDir, order: d.order, play_mode: d.playMode },
         });
       } catch (e) { /* 持久化失败不影响播放 */ }
     },
@@ -2220,7 +2234,7 @@ const AppRoot = {
       try {
         await this.saveDlSettings(d.cloud, {
           player: {
-            sort: d.sort, order: d.order, play_mode: d.playMode,
+            sort: d.sort, time_dir: d.timeDir, order: d.order, play_mode: d.playMode,
             last,
           },
         });
@@ -4029,7 +4043,9 @@ const AppRoot = {
         this.poll();
       } catch (e) { ElMessage.error(e.message); }
     },
-    /* 取消运行中的任务（文件粒度：当前文件完成后中断，已完成部分保留，重跑自动补齐） */
+    /* 取消运行中的任务（文件粒度：当前文件完成后中断，已完成部分保留，重跑自动补齐）
+       v1.54.0：请求成功后立即从本地 jobs 移除，进度条当场消失；后端也不再下发
+       已请求取消的任务，刷新页面 / 切回网盘页签后不会再出现残留进度条。 */
     async cancelJob(jobId) {
       try {
         await ElMessageBox.confirm(
@@ -4040,7 +4056,12 @@ const AppRoot = {
       } catch (_) { return; }
       try {
         await api('POST', '/api/backup/cancel', { job_id: jobId });
-        ElMessage.info('取消请求已发送，任务将在当前文件完成后中断');
+        const jobs = { ...this.jobs };
+        Object.keys(jobs).forEach((key) => {
+          if (jobs[key] && jobs[key].job_id === jobId) delete jobs[key];
+        });
+        this.jobs = jobs;   // 立即隐藏进度条，不等下一次轮询
+        ElMessage.info('已取消，进度条已隐藏；后台将在当前文件完成后结束任务');
         this.poll();
       } catch (e) { ElMessage.error(e.message); }
     },
@@ -5548,6 +5569,7 @@ const AppRoot = {
         const jobs = {};
         let changed = false;
         (j.jobs || []).forEach((job) => {
+          if (job.cancel) return;   // v1.54.0 兜底：已请求取消的任务不再写回进度条
           const key = job.project + '::' + job.cloud;
           jobs[key] = job;
           if (!this.jobs[key]) changed = true; // 新任务出现

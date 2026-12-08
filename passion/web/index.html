@@ -2171,10 +2171,15 @@
         <div class="player-side-head">
           <span class="player-side-title">播放列表（{{ dlgPlayer.list.length }}）</span>
           <div class="player-side-tools">
-            <el-radio-group :model-value="dlgPlayer.sort" size="small" @update:model-value="v => playerSetSort(v)">
-              <el-radio-button value="name">名称</el-radio-button>
-              <el-radio-button value="time">时间</el-radio-button>
-              <el-radio-button value="custom">自定义</el-radio-button>
+            <!-- v1.54.0：三个页签统一走 @click，才能捕获「再点已选中的时间」切换正序/倒序；
+                 :model-value 只用于呈现选中态（el-radio-group 点击已选中项不会 emit update）。 -->
+            <el-radio-group :model-value="dlgPlayer.sort" size="small">
+              <el-radio-button value="name" @click="playerSetSort('name')">名称</el-radio-button>
+              <el-radio-button value="time" @click="playerSetSort('time')"
+                               :title="dlgPlayer.timeDir === 'asc' ? '时间正序：最早下载的排在最前（点击切换为倒序）' : '时间倒序：最晚下载的排在最前（点击切换为正序）'">
+                时间<el-icon class="pl-sort-arrow" :size="10"><ArrowUp v-if="dlgPlayer.timeDir === 'asc'" /><ArrowDown v-else /></el-icon>
+              </el-radio-button>
+              <el-radio-button value="custom" @click="playerSetSort('custom')">自定义</el-radio-button>
             </el-radio-group>
             <el-tooltip placement="top" effect="dark">
               <template #content>
