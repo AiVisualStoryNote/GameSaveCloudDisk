@@ -67,6 +67,13 @@
 ## 7. 远程仓库与 Release 发布（仅 GitHub）
 
 - **唯一远程**：`origin` → `https://github.com/AiVisualStoryNote/GameSaveCloudDisk.git`
+- **本机已配置 HTTPS → SSH 自动重写**（本机直连 GitHub 的 HTTPS 需经本地代理，且代理对 `github.com:443` 常返回 502；SSH 443 通道稳定）：
+  ```bash
+  git config --global url."ssh://git@ssh.github.com:443/".insteadOf "https://github.com/"
+  ```
+  配置后 `git push origin main` / `git fetch origin` 会自动走 `ssh://git@ssh.github.com:443/...`，命令写法不变。
+  新环境若未配置且 `git push` 报 `CONNECT tunnel failed, response 502`，直接执行上面这条命令即可（SSH 公钥已认证为 `microlKL`，是仓库协作者）。
+  注意：`api.github.com` / `uploads.github.com` 走 HTTPS 正常，所以 `release_publish.py` 不受影响。
 - **Gitee 已移除**：本地 `gitee` 远程已删除，不再向 Gitee 推送分支、tag 或 Release；文档、脚本、对话中一律不再提双仓库同步
 - 普通提交：`git push origin main`
 - 版本发布：tag 名统一为 `v<版本号>`，`git push origin v<版本号>`
