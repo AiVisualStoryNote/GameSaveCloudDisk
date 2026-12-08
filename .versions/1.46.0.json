@@ -1,0 +1,60 @@
+{
+  "version": "1.46.0",
+  "date": "2026-12-08",
+  "title": "DLSS 5 全屏整屏捕获滤镜：修复输出全黑根因 + 延时启动与副屏架构",
+  "summary": "用户实测反馈「开关滤镜画面一模一样，根本没有 DLSS 5 的渲染效果」，本轮据此从头复查整条链路，找到并修复了真正的根因：滤镜链最后一次 Draw 时把中间纹理同时当作渲染目标与着色器资源，D3D11 运行时自动把采样槽解绑为 NULL，导致最终画面采样返回 0（compare 模式下表现为「左半原图正常、右半纯黑」，非对比模式下整屏全黑）；中间纹理导出一直是正常彩色，所以这个 bug 长期被误判成 Present 到隐藏窗口失败。同时纠正了防递归方案的历史误判——每帧「隐藏窗口→抓屏→显示窗口」会让窗口几乎没机会把 Present 合成到屏幕，用户看到的永远是原始视频，这才是「没有效果」的直接原因；改用 WDA_EXCLUDEFROMCAPTURE 常显后，用探针实测证明屏幕捕获（BitBlt GetDC(NULL)）拿到的是 100% 下层内容、0% 黑。产品形态按用户要求改为「只对全屏播放生效、整屏捕获」：播放器进入影院/全屏后才延时 1.2 秒自动启动（与 Magpie 定时缩放同构，避开全屏切换的过渡黑帧），退出全屏立即停止；内置浏览器窗口默认开在副显示器，主显示器留给用户。定量实测 1/3/5 层的画面改变量 MAD 7.71/21.99/35.02、锐度增益 1.336×/2.262×/3.527×，摄像头实拍副屏无黑块、开关差异肉眼可见。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "修复滤镜最终输出全黑的真正根因：滤镜链最后一次 Draw 把 g_texA/g_texB 设为渲染目标，而源纹理正是同一张纹理的 SRV，D3D11 检测到「同一纹理同时绑为 RTV 与 SRV」会自动把 PS 的 t0 解绑为 NULL，最终采样返回 0 —— 非对比模式整屏全黑、对比模式左半正常右半纯黑。修复为固定绑定顺序：先解绑 PS SRV → 切换 OM 渲染目标 → 重新绑定 PS SRV → Draw；中间纹理导出一直是正常彩色，此前因此被误判成 Present 到隐藏窗口或 CopyResource 到 FLIP_DISCARD 失败"
+    },
+    {
+      "type": "fix",
+      "desc": "纠正防递归方案的历史误判：删除「每帧隐藏叠加窗口→抓屏→显示窗口」的做法，恢复 WDA_EXCLUDEFROMCAPTURE 常显。隐藏窗口会让 Present 的画面来不及被 DWM 合成，用户与摄像头看到的永远是隐藏瞬间露出的原始视频，这正是「开关滤镜效果一模一样」的直接原因；WDA 的语义是「仅对屏幕捕获不可见，显示器与人眼正常可见」，因此抓屏拿到的是未经滤镜的原始视频、叠加窗口持续显示滤镜画面"
+    },
+    {
+      "type": "refactor",
+      "desc": "捕获源改为屏幕合成整屏捕获：用 GDI BitBlt(GetDC(NULL)) 抓取播放器客户区对应的屏幕区域（含 Chromium 硬件视频层），而不是 WGC 窗口纹理（拿不到硬件视频层，会抓到空白/黑），配合 SetProcessDPIAware + ClientToScreen 换算物理像素，多显示器与高 DPI 下不再错位；窗口每帧自检几何变化并重建叠加窗口位置与交换链"
+    },
+    {
+      "type": "feature",
+      "desc": "产品形态改为「仅视频全屏播放时生效、整屏捕获」：新增全屏判据（影院模式 .player-overlay.is-cinema / HTML5 fullscreen / 画面矩形占满视口三选一，兼容内置 Chromium 拒绝 requestFullscreen 的退化路径），窗口模式下一律不启动滤镜，避免区域捕获带来的裁切、递归与错位；退出全屏或关闭播放器立即停止并隐藏叠加窗口"
+    },
+    {
+      "type": "feature",
+      "desc": "新增延时启动与去抖重挂：检测到进入全屏后等待 1.2 秒再启动滤镜（与 Magpie「定时缩放」先倒数再捕获同构），避开全屏切换过程中窗口尺寸、DWM 合成与视频解码器重建产生的过渡黑帧；全屏 / 影院 / DPI 变化触发的 remount 同样去抖，避免滤镜进程被反复杀掉重建导致画面闪烁；启动 payload 在真正触发时刻重新采集，保证几何参数已稳定"
+    },
+    {
+      "type": "feature",
+      "desc": "内置 Chromium 应用窗口默认开在副显示器：embedded_browser 新增显示器选择逻辑（EnumDisplayMonitors + GetMonitorInfoW 取物理像素几何，dwFlags 判主屏），支持 GSCD_BROWSER_MONITOR=secondary/primary/auto/off，默认 secondary —— 滤镜做整屏捕获时独占副屏，主显示器可继续正常使用；单显示器环境自动退回主屏"
+    },
+    {
+      "type": "fix",
+      "desc": "总开关改为每次打开播放器默认开启：插件宿主新增字段级 session_only 能力（读配置与写配置都跳过该字段），plugin.json 的总开关声明 session_only: true。此前总开关被持久化进 config.json，用户关过一次之后每次打开播放器都是关闭状态，表现为「滤镜看起来没开」；现在总开关只属于本次播放会话，与「打开播放器默认自动开启」的诉求一致"
+    },
+    {
+      "type": "fix",
+      "desc": "修复滤镜进程被系统以 rc=5 终止：派生滤镜时不再使用 DETACHED_PROCESS（子进程脱离宿主作业对象与进程树后会被安全策略/作业对象回收直接终止，接口返回「进程启动后被系统终止」且屏幕上什么都没有），改用 CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，保留在宿主进程树内；滤镜本就靠共享内存心跳自毁，宿主退出 1.8 秒内自己收尾，不再产生孤儿黑窗口"
+    },
+    {
+      "type": "fix",
+      "desc": "瞬时黑帧容错：进入/退出全屏、视频切场景、解码器重建时屏幕合成会有 1–3 帧纯黑，此前一检测到异常就隐藏叠加窗口，肉眼会看到明显闪黑；改为已有有效帧时沿用上一帧继续显示，只有连续失败超过约 1.2 秒才判定捕获真正失效并隐藏、露出原始视频；捕获异常的日志改为按 60 帧节流输出，不再刷屏"
+    },
+    {
+      "type": "chore",
+      "desc": "更新插件描述与提示文案（整屏捕获、仅全屏生效、WDA 常显防递归、双显示器默认副屏），忽略规则补充工程根目录直接调用 cl.exe 留下的 gscd_filter.obj，README 版本号与功能条目同步至 1.46.0"
+    }
+  ],
+  "files": [
+    "plugins/dlss5/filter/gscd_filter.cpp",
+    "plugins/dlss5/plugin.py",
+    "plugins/dlss5/plugin.json",
+    "plugins/dlss5/web/ui.js",
+    "passion/app/core/embedded_browser.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    ".gitignore",
+    "README.md",
+    ".versions/1.46.0.json"
+  ]
+}

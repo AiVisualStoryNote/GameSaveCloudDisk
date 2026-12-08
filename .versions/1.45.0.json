@@ -1,0 +1,156 @@
+{
+  "version": "1.45.0",
+  "date": "2026-12-08",
+  "title": "DLSS 5 路径级重构：Magpie 式 Windows 窗口滤镜 + 内置 Chromium 应用窗口",
+  "summary": "彻底放弃浏览器内注入与 WebGL/WebGPU 着色器。用户实测确认浏览器方案只能加强对比度与颜色，无法真正重建细节，且常退回 WebGPU 兼容模式不可用。本版改为 Magpie 式 Windows 层窗口滤镜：独立 helper 进程用 Windows Graphics Capture 捕获播放器窗口，D3D11 多 pass 做 coring 降噪 / 细节重建 / 宽核局部对比 / 肤色保护 / UI 字幕保护 / 时域累积 / 1-5 层叠层，再以置顶透明窗口叠加输出，全程不注入目标进程。控制面板悬浮/拖拽/关闭/滚动/叠层形态保持不变，字段按滤镜能力重建为 20 项；全屏切换自动重挂滤镜。同时删除「打开 UI 播放器」全部代码与界面，改为集成 Chrome for Testing 内置独立应用窗口（--app=），启动服务即自动拉起，不依赖用户自带浏览器。",
+  "changes": [
+    {
+      "type": "refactor",
+      "desc": "DLSS 5 实现路径从浏览器内注入改为 Windows 层窗口滤镜：新增独立滤镜进程 plugins/dlss5/filter/gscd_filter.cpp，用 Windows Graphics Capture 捕获播放器窗口，D3D11 多 pass 处理后由置顶透明叠加窗口输出，全程不注入浏览器、不 Hook、不改目标进程内存"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 GPU 滤镜管线：3x3 高斯细节分离 + coring 软阈值降噪（只放大幅度超过阈值的差分，避免噪点被放大）、细节重建、5x5 宽核局部对比（人物轮廓与衣纹体积感）、YCbCr 肤色保护、文字与 UI 区域保护掩版、时域累积（按帧间差判运动，静态去噪/运动不拖影）、1-5 层 ping-pong 叠层、左右分屏对比；滤镜增益只作用于高频细节，刻意不做饱和度与对比度拉伸"
+    },
+    {
+      "type": "feature",
+      "desc": "全屏切换自动重挂滤镜：前端监听 fullscreenchange / 影院模式类变化 / dpr 变化自动请求重挂，滤镜端重建 WGC 会话与全部渲染目标，运行时检测捕获尺寸变化也会 Recreate 帧池与 ResizeBuffers 缓冲；面板顶部另设「重启滤镜」按钮供手动自救"
+    },
+    {
+      "type": "feature",
+      "desc": "控制面板与画面互不干扰：叠加窗口设置 WDA_EXCLUDEFROMCAPTURE 防止捕获到自身输出形成递归，并用 SetWindowRgn + RGN_DIFF 从窗口区域扣掉悬浮面板矩形，使面板区域鼠标事件正常落到网页上，面板可点、可拖拽、拖拽时扣洞位置实时跟随"
+    },
+    {
+      "type": "refactor",
+      "desc": "面板字段按滤镜能力重建为 20 项：新增叠层、风格、增强强度、细节结构、局部色调、肤色保护、降噪强度、分辨率比例、抗闪烁、自动蒙版、UI 修正、低延迟、运行模式（只读）、重启滤镜；删除后端矩阵、模型通道、预设等已无意义的字段；抗闪烁改为无/轻度/标准/强/低频时域重建五档"
+    },
+    {
+      "type": "refactor",
+      "desc": "滤镜参数下发改为命名共享内存 Local\\GSCD_DLSS5_FILTER_STATE（252 字节结构，奇数序号表示写中、偶数表示写完的防撕裂协议），后端 plugin.py 新增滤镜桥接层负责进程生命周期与参数写入，前端只上报几何矩形、面板矩形与参数，签名比对无变化不发请求"
+    },
+    {
+      "type": "refactor",
+      "desc": "删除「打开 UI 播放器」全部实现：移除 plugins/dlss5/bridge 整个目录（WebView2 原生播放器源码、编译脚本、SDK、运行时加载器、可执行文件）、app.js 中的原生模式分支与 chrome.webview 消息通道、player-launch 接口、相关样式；滤镜本就是 Windows 层直对画面，无需再做一层外壳"
+    },
+    {
+      "type": "feature",
+      "desc": "集成 Chrome for Testing 作为内置独立应用窗口：新增 embedded_browser.py 负责解析内置/系统浏览器、按需下载官方稳定版、以 --app= 应用窗口模式启动（无地址栏与标签栏、独立用户目录、独立任务栏图标与进程），启动服务或 EXE 启动器时自动拉起，下载失败才回退系统默认浏览器；另附「下载内置浏览器.bat」供手动修复"
+    },
+    {
+      "type": "fix",
+      "desc": "修复常量缓冲创建失败（0x80070057 E_INVALIDARG）：D3D11 常量缓冲区必须 16 字节整数倍，改为 5 个 float4 共 80 字节，着色器侧对应 float4 P0..P4 并用宏做语义别名，消除编译器自动打包带来的偏移歧义"
+    },
+    {
+      "type": "fix",
+      "desc": "修正 Windows Graphics Capture 互操作调用：帧池改用免 DispatcherQueue 的 CreateFreeThreaded（滤镜进程无 UI 线程与消息泵）、光标排除在会话接口 2、边框排除在会话接口 3（此前两方法对应关系搞反导致 E_NOINTERFACE）、WinRT 类名字符串长度改为运行时计算而非硬编码"
+    },
+    {
+      "type": "chore",
+      "desc": "方案文档 docs/07 重写为 v4：新增 Magpie / DLSSNR / Universal NR 逆向调研结论（不注入、三条链路、关键接口与 IID 清单、防递归防遮挡手段、多 pass 与残差还原技巧）、浏览器方案为何注定做不好的能力对比、总体架构图、捕获与叠加实现细节、滤镜管线逐 pass 说明、控制面板布局与 20 字段对照表、内置 Chromium 语义澄清与启动参数、构建部署与错误对照、验证记录、NGX 后续演进路径、变更文件清单"
+    },
+    {
+      "type": "chore",
+      "desc": "工程忽略规则新增滤镜编译产物与日志、内置浏览器目录、插件状态目录；静态资源版本参数与首页版本号同步至 1.45.0"
+    },
+    {
+      "type": "fix",
+      "desc": "修复左右对比模式下原图与增强图错位：最终合成着色器原本直接用 uv 采样整窗口捕获纹理，当播放器画面只占窗口一部分时左右分屏会对不上；改为把裁剪偏移与缩放传入最终常量缓冲（2 个 float4 共 32 字节），原图用与滤镜相同的 suv 坐标采样"
+    },
+    {
+      "type": "fix",
+      "desc": "修复 build.bat 无法编译：批处理含中文注释被 cmd 按 OEM 代码页误解析、vswhere -latest 会返回 SSMS 等非 VS 产品导致找不到 vcvars64.bat；改为纯 ASCII 脚本，优先 VS 18 Insiders 路径并用 -requires 过滤 VC++ 工具集"
+    },
+    {
+      "type": "fix",
+      "desc": "前端启动时的画面模式签名未包含影院模式，会在开播瞬间误触发一次多余的滤镜重挂；抽出统一的 modeOf() 计算函数"
+    },
+    {
+      "type": "fix",
+      "desc": "修复滤镜日志运行期间无法读取：日志文件被独占打开，导致诊断接口返回的日志始终为空、界面上看不到任何运行信息；改为共享打开（_SH_DENYNO），并加 4MB 滚动保留 .old 一份，避免长期运行写满磁盘"
+    },
+    {
+      "type": "fix",
+      "desc": "【关键】修复播放视频时画面出现纯黑矩形且 gscd_filter.exe 未响应：根因是 IDirect3D11CaptureFrame 从未调用 IClosable::Close 导致 2 缓冲帧池耗尽、同步 Present(1) 在窗口被遮挡或 GPU 繁忙时挂死消息泵、FLIP_DISCARD 模型下缓存旧 back buffer、拿不到帧仍用过期纹理输出。现改为显式 Close + 自有纹理副本、Present(DO_NOT_WAIT)、每帧重新 GetBuffer、无帧不绘制、60fps 限帧、消息泵前置、首帧成功呈现后才显示叠加窗口；实测 20 秒 40 次采样未响应 0 次"
+    },
+    {
+      "type": "fix",
+      "desc": "修复静止页面被误判为捕获失效：WGC 只在窗口内容变化时产出帧，旧逻辑按连续无帧重建会话会反复闪烁；改为仅在「建会话后一帧都没成功过」时有限次自愈"
+    },
+    {
+      "type": "fix",
+      "desc": "【画质关键】修复着色器双重衰减：detail 增益已乘 amt，最终 lerp(c, toned, amt) 又乘一次，等于 amt²，把高频细节吃掉只剩色调曲线 —— 这正是观感变成「只加强颜色」的根因，且叠层越多越接近原图。现 intensity 只在最终使用一次，叠层真实累积"
+    },
+    {
+      "type": "feature",
+      "desc": "画质增强：3x3 邻域 min/max 过冲抑制（anti-ringing）消除白边光晕、按 x/y 梯度做方向自适应抑制斜边锯齿、局部对比系数收敛；用 4K 实拍照片与应用界面截图做左右分屏 A/B 验证，边缘更干净且锐度保留，UI 文字无描边光晕"
+    },
+    {
+      "type": "feature",
+      "desc": "新增离线调参模式 gscd_filter.exe --input=图片 --out=结果.bmp [--intensity/--structure/--tone/--skin/--denoise/--layers/--compare]：用 WIC 解码任意 jpg/png/bmp 当作一帧，不依赖窗口与捕获即可批量跑参数、导出对照图"
+    },
+    {
+      "type": "fix",
+      "desc": "收敛默认参数：面板四个滑杆 max 从 2 改为 1（着色器 saturate 后 >1 的区间原本无效），强度/结构/色调/肤色/降噪/叠层默认值改为温和值并让 plugin.json、后端 _default_filter_state、离线模式三者一致；自动蒙版收敛系数由 0.74 放宽到 0.90"
+    },
+    {
+      "type": "fix",
+      "desc": "迁移旧插件配置：用户本地 config.json 仍是 v1.44 残留（含已删除的 backend/preset/multi_pass 且强度全拉满），会覆盖新默认值；已备份为 .v144.bak 并重置为 v1.45 温和参数，保留热键、开关与面板位置"
+    },
+    {
+      "type": "feature",
+      "desc": "内置浏览器启动参数加入 Chrome for Testing 官方专属 --disable-infobars（crbug 1476789 / chrome-for-testing#56），彻底移除顶部「仅用于自动化测试，请下载 Chrome」提示条；同时抑制搜索引擎选择、同步等首启横条"
+    },
+    {
+      "type": "chore",
+      "desc": "撤销 WebView2 无边框宿主窗口实验：验证过 Chromium 自绘标题栏无法通过外部清 WS_CAPTION 去掉（Electron 源码亦印证），做出自绘标题栏的无边框窗口后，用户明确表示保留系统标题栏即可、不需要完全无边框，故移除该试验工程，回到独立应用窗口 + 系统标题栏方案"
+    },
+    {
+      "type": "fix",
+      "desc": "【结构性关键修复】修正多层叠层的采样坐标系：第 0 层采样整张捕获图的视频矩形，第 1 层起采样的是已裁剪中间纹理，旧代码所有层共用裁剪常量导致每叠一层画面放大 1/cropScale 倍并切掉右下角（实测捕获 1346x853、视频矩形 900x640 时放大 1.49 倍，默认 2 层即受影响）。改为逐层写常量缓冲：第 0 层用 cropScale/uvOfs，其余层 uvScale=1 / uvOfs=0。"
+    },
+    {
+      "type": "fix",
+      "desc": "修正采样步长 texel 的坐标系：旧值 1/intW 漏乘 cropScale，视频区只占窗口一部分时 3x3 核宽被放大 1.49 倍，细节被平均掉、邻域 min/max 放宽使过冲抑制失效，是「窗口模式只加强颜色、全屏才正常」的另一根因。"
+    },
+    {
+      "type": "feature",
+      "desc": "画质增强：亮度主导细节重建（4:2:0 视频色度分量只保留 35%，避免放大压缩色噪与彩边）+ 对比度自适应增益（CAS 同类思路，高对比边缘少加锐化）。默认 2 层下强边缘增益 x1.24、过冲占比由 3.49% 降到 2.68%、平坦区噪声不变。"
+    },
+    {
+      "type": "fix",
+      "desc": "修正「降噪」滑杆语义反向：着色器原用 (1-denoise) 控制 coring 阈值，往右拉反而更吵，与面板文案相反。改为 denoise 直接控制阈值，并把默认值 0.65 迁移为 0.35 以保持等效强度（前后端、离线模式、用户本地 config.json 四处同步，旧配置备份为 .v145-denoise.bak）。"
+    },
+    {
+      "type": "feature",
+      "desc": "离线调参新增 --rect=x,y,w,h 复现「视频区只是窗口一部分」的裁剪场景；新增零依赖客观质量度量工具 quality_probe.py（6 项指标：全图/强边缘梯度、局部对比、平坦区噪声、过冲、色度扰动），用于批量 A/B 调参而非肉眼猜参数。"
+    },
+    {
+      "type": "fix",
+      "desc": "build.bat 链接列表补齐 windowscodecs.lib（WIC 离线图片解码所需），否则离线调参模式链接失败。"
+    },
+    {
+      "type": "chore",
+      "desc": "方案文档 docs/07 扩至约 1010 行：新增 5.2.4 采样坐标系与多层坐标错位、5.2.5 亮度主导与对比度自适应、5.2.6 客观度量工具，补 --rect 用法、错误对照表 6 行、验证记录 4 行，并同步所有降噪默认值与代码片段。"
+    }
+  ],
+  "files": [
+    "plugins/dlss5/filter/gscd_filter.cpp",
+    "plugins/dlss5/filter/build.bat",
+    "passion/app/core/embedded_browser.py",
+    "下载内置浏览器.bat",
+    "plugins/dlss5/plugin.py",
+    "plugins/dlss5/plugin.json",
+    "plugins/dlss5/web/ui.js",
+    "plugins/dlss5/web/ui.css",
+    "passion/app/api/plugins.py",
+    "passion/open_page.py",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "passion/web/index.html",
+    ".gitignore",
+    "README.md",
+    "docs/07-DLSS5视频播放器增强实现方案.md",
+    ".versions/1.45.0.json",
+    "plugins/dlss5/filter/quality_probe.py"
+  ]
+}

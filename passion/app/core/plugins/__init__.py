@@ -12,6 +12,9 @@
    是否需要 Cookie），通过可选 Python 钩子实现具体解析逻辑；主程序只认槽位，不认站点。
 4. **用户数据隔离**：插件只读工程内代码，不写入 ``save_proj/``；插件自行产生的缓存
    应放在系统临时目录，禁止提交任何 Cookie / 令牌等用户数据到本目录。
+5. **播放器增强槽位**：插件可在 ``plugin.json`` 顶层用 ``player_enhance`` 声明
+   工具栏按钮 / 控制面板 / 热键 / 播放列表顶部操作，宿主按 schema 通用渲染，
+   不认识任何具体插件；未声明时界面与旧版完全一致。
 
 插件目录约定::
 
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -332,6 +336,243 @@ def host_map() -> dict[str, str]:
     return out
 
 
+def plugin_dir(pid: str) -> Path | None:
+    """按插件 id 取插件目录（供资源读取使用）。"""
+    for rec in load():
+        if rec["id"] == pid:
+            return rec["dir"]
+    return None
+
+
+def read_asset(pid: str, rel: str) -> str | None:
+    """读取插件目录内的文本资源（ui.css / ui.js 等）。
+
+    安全约束：相对路径解析后必须仍位于该插件目录内，且扩展名在白名单中，
+    避免插件清单把任意路径写进来造成越权读取。
+    """
+    base = plugin_dir(pid)
+    if base is None or not str(rel or "").strip():
+        return None
+    try:
+        path = (base / str(rel).strip()).resolve()
+        path.relative_to(base.resolve())
+    except (ValueError, OSError):
+        return None
+    if not path.is_file() or path.suffix.lower() not in (".css", ".js", ".json", ".txt", ".md"):
+        return None
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def call(plugin_id: str, hook: str, *args, **kwargs):
+    """按插件 id 直接调用钩子（不走 URL 匹配）。
+
+    站点类钩子（HOOKS）需要按 URL 路由，而播放器增强这类能力与 URL 无关，
+    用本函数直调；异常同样被隔离，只记录到该插件记录上。
+    """
+    for rec in healthy():
+        if rec["id"] != plugin_id:
+            continue
+        module = rec.get("module")
+        if module is None:
+            return None
+        fn = getattr(module, hook, None)
+        if not callable(fn):
+            return None
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - 插件异常不得影响主链路
+            rec["error"] = f"{hook} 执行异常：{exc}"
+            return None
+    return None
+
+
+# 播放器增强面板允许的字段类型（白名单，坏插件的异构字段直接丢弃而不是渲染崩溃）
+_ENHANCE_FIELD_TYPES = (
+    "switch", "select", "slider", "checkbox", "readonly", "action", "text", "hotkey", "divider",
+)
+
+
+def _enhance_field(raw) -> dict | None:
+    """规整单个面板字段；缺 key 或类型不在白名单时返回 None（丢弃该字段）。"""
+    if not isinstance(raw, dict):
+        return None
+    key = str(raw.get("key") or "").strip()
+    ftype = str(raw.get("type") or "").strip()
+    if not key or ftype not in _ENHANCE_FIELD_TYPES:
+        return None
+    out = {"key": key, "type": ftype, "label": str(raw.get("label") or key)}
+    for name in ("action", "css_class", "tip", "placeholder", "group", "unit"):
+        val = raw.get(name)
+        if val is not None and str(val) != "":
+            out[name] = str(val)
+    for name in ("min", "max", "step"):
+        if raw.get(name) is not None:
+            try:
+                out[name] = float(raw[name])
+            except (TypeError, ValueError):
+                pass
+    if raw.get("default") is not None:
+        out["default"] = raw["default"]
+    options = raw.get("options")
+    if isinstance(options, list):
+        cleaned = []
+        for opt in options:
+            if isinstance(opt, dict) and "value" in opt:
+                cleaned.append({"value": opt["value"], "label": str(opt.get("label") or opt["value"])})
+            elif isinstance(opt, (int, float, str)):
+                cleaned.append({"value": opt, "label": str(opt)})
+        if cleaned:
+            out["options"] = cleaned
+    if raw.get("options_key"):
+        out["options_key"] = str(raw["options_key"])
+    out["disabled_when"] = str(raw.get("disabled_when") or "")
+    return out
+
+
+def player_enhance_items() -> list[dict]:
+    """所有插件贡献的「播放器增强」声明；空插件返回空列表。
+
+    声明来源：``plugin.json`` 的顶层 ``player_enhance`` 对象。宿主只按此处的
+    通用字段渲染按钮 / 面板 / 热键 / 列表操作，不认识任何具体插件（如 dlss5），
+    因此删掉插件目录后界面自动回到原样。
+    """
+    out: list[dict] = []
+    for rec in healthy():
+        spec = rec["meta"].get("player_enhance")
+        if not isinstance(spec, dict):
+            continue
+        eid = str(spec.get("id") or rec["id"]).strip()
+        if not eid:
+            continue
+        ui = spec.get("ui") if isinstance(spec.get("ui"), dict) else {}
+        panel = spec.get("panel") if isinstance(spec.get("panel"), dict) else {}
+
+        item = {
+            "id": eid,
+            "plugin": rec["id"],
+            "name": str(rec["meta"].get("name") or eid),
+            "version": str(rec["meta"].get("version") or ""),
+            "api_base": str(spec.get("api_base") or f"/api/plugins/{rec['id']}"),
+            "ui": {"css": str(ui.get("css") or ""), "js": str(ui.get("js") or "")},
+            "button": None,
+            "hotkeys": [],
+            "list_actions": [],
+            "panel": {"title": str(panel.get("title") or eid), "placement": str(panel.get("placement") or "after_ptrack_body"), "fields": []},
+        }
+
+        button = spec.get("button")
+        if isinstance(button, dict) and str(button.get("label") or "").strip():
+            try:
+                gap = int(button.get("gap_before_px") or 0)
+            except (TypeError, ValueError):
+                gap = 0
+            item["button"] = {
+                "label": str(button["label"]).strip(),
+                "title": str(button.get("title") or ""),
+                "css_class": str(button.get("css_class") or ""),
+                "gap_before_px": max(0, min(gap, 60)),
+                "show_props_panel_on_open": bool(button.get("show_props_panel_on_open")),
+            }
+
+        for hk in (spec.get("hotkeys") or []):
+            if not isinstance(hk, dict):
+                continue
+            code = str(hk.get("code") or "").strip()
+            if not code:
+                continue
+            item["hotkeys"].append({
+                "code": code,
+                "action": str(hk.get("action") or "toggle-panel"),
+                "prevent_default": hk.get("prevent_default") is not False,
+            })
+
+        for la in (spec.get("list_actions") or []):
+            if not isinstance(la, dict):
+                continue
+            lid = str(la.get("id") or "").strip()
+            if not lid:
+                continue
+            item["list_actions"].append({
+                "id": lid,
+                "label": str(la.get("label") or lid),
+                "title": str(la.get("title") or ""),
+                "css_class": str(la.get("css_class") or ""),
+                "placement": str(la.get("placement") or "playlist_top"),
+                "action": str(la.get("action") or lid),
+            })
+
+        for f in (panel.get("fields") or []):
+            field = _enhance_field(f)
+            if field is not None:
+                item["panel"]["fields"].append(field)
+
+        if item["button"] or item["panel"]["fields"] or item["list_actions"]:
+            out.append(item)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 插件私有配置（落在用户本机应用数据目录，绝不写 save_proj/）
+# ---------------------------------------------------------------------------
+
+def _valid_pid(pid: str) -> bool:
+    pid = str(pid or "").strip()
+    return bool(pid) and all(ch.isalnum() or ch in "-_" for ch in pid)
+
+
+def state_root() -> Path:
+    """插件配置根目录：``%LOCALAPPDATA%\\GameSaveCloudDisk\\plugins``。
+
+    不放工程目录（避免污染代码库），也不放 ``save_proj/``（用户数据红线）；
+    兼容非 Windows 环境退回 ``~/AppData/Local``。
+    """
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "GameSaveCloudDisk" / "plugins"
+
+
+def config_path(pid: str) -> Path | None:
+    """插件配置文件的绝对路径；id 非法时返回 None。"""
+    if not _valid_pid(pid):
+        return None
+    return state_root() / str(pid).strip() / "config.json"
+
+
+def read_config(pid: str) -> dict:
+    """读取插件配置；不存在或损坏时返回空对象（前端用声明默认值）。"""
+    path = config_path(pid)
+    if path is None or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_config(pid: str, data: dict) -> bool:
+    """原子写入插件配置（先写 .tmp 再 os.replace）；超限或非对象时拒绝。"""
+    path = config_path(pid)
+    if path is None or not isinstance(data, dict):
+        return False
+    try:
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+    except (TypeError, ValueError):
+        return False
+    if len(text.encode("utf-8")) > 262144:  # 单插件配置上限 256 KB
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        return False
+    return True
+
+
 def frontend_meta() -> dict:
     """``GET /api/plugins/meta`` 的响应：界面据此动态扩展下拉与网盘页签。
 
@@ -357,6 +598,7 @@ def frontend_meta() -> dict:
         "plugins": plugins,
         "platforms": [{k: v for k, v in p.items() if not k.startswith("_")} for p in platform_items()],
         "clouds": [{k: v for k, v in p.items() if not k.startswith("_")} for p in provider_items()],
+        "playerEnhancements": player_enhance_items(),
         "schemes_count": len(scheme_items()),
         "errors": errors,
         "total": len(load()),

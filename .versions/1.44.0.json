@@ -1,0 +1,77 @@
+{
+  "version": "1.44.0",
+  "date": "2026-12-08",
+  "title": "DLSS 5 悬浮控制面板与浏览器内 GPU 增强渲染",
+  "summary": "DLSS 5 控制面板不再挤在进度条下方遮挡画面，改为悬浮在播放画面中：默认左上角、表头可拖拽、位置持久化、最高 70% 高度并内部垂直滚动、可独立关闭（再点 DLSS 5 按钮重新显示），与右侧属性面板彻底解耦。面板新增「叠层」1–5 层（每层独立强度），「打开 UI 播放器」上移到总开关旁边并排。重点是让增强真正生效：新增 WebGL2 时域神经增强渲染器，面板上每一个参数都直接驱动 GPU 着色器，开关与调参立即在画面上可见（细节重建 / 局部色调 / 肤色保护 / 时域累积 / 多层叠加 / 左右对比）。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "DLSS 5 控制面板改为悬浮层：绝对定位在播放画面上（默认左上角 16/16），表头即拖拽手柄、拖动范围限制在画面内、松手写入插件配置；最高 70% 画面高度，超出部分在面板内垂直滚动，调参时不再遮挡画面"
+    },
+    {
+      "type": "feature",
+      "desc": "悬浮面板可独立关闭：右上角 ✕ 收起，再点工具栏「DLSS 5」按钮重新显示，位置与参数全部保留；与右侧跳过区域属性面板彻底解耦，两者互不影响"
+    },
+    {
+      "type": "feature",
+      "desc": "新增「叠层」参数：1–5 层图像叠加，每层独立强度滑块，层数变化时滑块自动增减，默认逐层递减（1.0 / 0.82 / 0.64…）避免叠加过曝；原「多通道」改名为「模型通道」以区分二者语义"
+    },
+    {
+      "type": "feature",
+      "desc": "「打开 UI 播放器」按钮上移到悬浮面板顶部，与总开关水平并排（洋红渐变主按钮 + 显示器图标），不再埋在面板底部被滚动忽略"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 WebGL2 时域神经增强渲染器（plugins/dlss5/web/ui.js）：3x3 高斯细节分离重建、风格曲线（默认 / 自然 / 电影）、局部色调对比、YCbCr 肤色保护、边缘与字幕带 UI 修正、跨帧时域累积与抗闪烁、多 pass 叠层、左原始右增强的对比呈现；生效参数覆盖总强度 / 局部结构 / 局部色调 / 皮肤结构 / 渲染模型 / 抗闪烁 / 自动蒙版 / UI 修正 / 左右对比 / 模型分辨率 / 叠层与各层强度"
+    },
+    {
+      "type": "feature",
+      "desc": "宿主新增渲染器桥接：onPlayerReady（src 就绪后把 video 与画面容器交给插件）、onParamsChange（面板任意参数变化立即推送）、onPlayerClose（停播或关闭播放器时释放 GPU 资源与画布）；默认值补全与配置读取完成后也各同步一次，保证「一开播就是上次的参数」；插件缺失或钩子抛错只记警告，不影响播放器本体"
+    },
+    {
+      "type": "fix",
+      "desc": "修复视频纹理上下颠倒：texImage2D 上传视频帧后 t=0 对应画面顶行，改为在顶点着色器翻转 vUv，不依赖 UNPACK_FLIP_Y_WEBGL 的驱动差异"
+    },
+    {
+      "type": "fix",
+      "desc": "修复关闭增强时画面变黑：alpha:false 的 WebGL 画布未绘制时是纯黑，现在 attach 与 setEnabled 都严格跟随开关状态显隐，关闭时画布隐藏、原视频正常显示"
+    },
+    {
+      "type": "fix",
+      "desc": "修正总开关默认被判成「关」：改为按显卡是否支持浏览器 WebGL2 增强判定（NVIDIA Turing 及以上 / AMD / Intel 默认开启，未识别到显卡或探测异常才关闭）；官方 / 社区 NGX 运行库是否可用只决定「渲染后端」下拉项，不再把本机 RTX 5070 因未放 DLL 而默认关闭"
+    },
+    {
+      "type": "feature",
+      "desc": "「打开 UI 播放器」不再提示未开发：新增独立 Win32 + WebView2 原生播放器外壳（bridge/gscd_player.cpp + build.bat），真正的独立桌面窗口进程，加载同一套网页因此界面布局 / 功能 / 标签 / 播放列表 / 播放进度与网页端完全一致；宿主新增通用 POST /api/plugins/{id}/player-launch 通道与插件 player_launch 钩子，把当前项目 / 网盘 / 视频 / 进度编码进 ?native=1 URL，原生窗口加载后自动进入播放器并定位到同一视频与进度"
+    },
+    {
+      "type": "feature",
+      "desc": "原生播放器关闭握手：宿主在 WM_CLOSE 时先 await 页面 nativeSaveProgress() 写回播放进度再销毁 WebView2（2.5 秒兜底），并预留 window.chrome.webview 消息通道；原生模式下点「关闭（Esc）」同时退出窗口，满足两端「后关闭者为准」"
+    },
+    {
+      "type": "chore",
+      "desc": "「模型分辨率」默认值 77% → 100%，避免先降采样把画面柔化掉从而抵消增强观感；提示文案同步说明「100 = 最佳画质，调低提速但更柔」"
+    },
+    {
+      "type": "docs",
+      "desc": "方案书追加附录 A「实现进展」：记录 P0/P1/P3、浏览器 WebGL2 渲染器、原生播放器已落地范围，以及视频纹理方向 / 关闭态黑屏 / 默认开关判定三项实测结论与下一阶段 P5/P7 待办"
+    }
+  ],
+  "files": [
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "passion/app/api/plugins.py",
+    "plugins/dlss5/plugin.json",
+    "plugins/dlss5/plugin.py",
+    "plugins/dlss5/web/ui.js",
+    "plugins/dlss5/web/ui.css",
+    "plugins/dlss5/bridge/gscd_player.cpp",
+    "plugins/dlss5/bridge/build.bat",
+    "plugins/dlss5/bridge/README.md",
+    ".gitignore",
+    "docs/07-DLSS5视频播放器增强实现方案.md",
+    ".versions/1.44.0.json",
+    "README.md"
+  ]
+}

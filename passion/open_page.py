@@ -147,7 +147,7 @@ def focus_page(title_marker: str) -> bool:
 
 
 def open_page(url: str, port: int) -> None:
-    """统一入口：确认本应用服务就绪 → 已有本实例页面窗口则聚焦，否则新开页签。"""
+    """统一入口：确认本应用服务就绪 → 已有本实例窗口则聚焦，否则启动独立 Chromium 应用窗口。"""
     app_id, instance, _port = _app_identity()
     app_id = app_id or "GameSaveCloudDisk"
     # 精确标题标记：页面标题由前端写入（应用名 + 本实例 ID）；前端未就绪的旧页面
@@ -165,10 +165,25 @@ def open_page(url: str, port: int) -> None:
         # run.py 会在启动前就拦截；此分支是兜底）。
         print(f"[提示] 端口 {port} 已被其他程序占用，未打开任何页面。", file=sys.stderr)
         return
+    # v1.45.0：不再用系统默认浏览器开页签。改为工程自带 / 独立配置目录的
+    # Chromium 应用窗口；首次使用且未内置时自动下载 Chrome for Testing 稳定版。
     try:
-        webbrowser.open(url)
-    except Exception:
-        pass
+        from app.core import embedded_browser
+        st = embedded_browser.status()
+        if not st.get("bundled"):
+            embedded_browser.ensure_downloaded(
+                progress=lambda m: print("[浏览器] " + m, file=sys.stderr))
+        r = embedded_browser.launch(url, port)
+        if not r.get("ok"):
+            print("[浏览器] " + str(r.get("error")), file=sys.stderr)
+            print("[浏览器] 回退到系统默认浏览器，请检查网络或运行「下载内置浏览器.bat」", file=sys.stderr)
+            webbrowser.open(url)
+    except Exception as exc:  # noqa: BLE001 - 打开失败不能拖垮服务
+        print("[浏览器] 启动异常：" + str(exc), file=sys.stderr)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
 
 
 def _cli() -> int:

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.42.2">
+  <link rel="stylesheet" href="/style.css?v=1.46.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -1766,6 +1766,115 @@
               <div class="player-decode-text">正在解析视频信息…</div>
             </template>
           </div>
+          <!-- 插件播放器增强悬浮面板（v1.43.0）：浮在画面上、可拖拽、可独立关闭，
+               内部滚动，不再占用进度条下方空间（避免遮挡视频） -->
+          <div v-for="e in pluginEnhancements" :key="'pefloat-' + e.id"
+               v-show="enhancePanelVisible(e)"
+               class="plugin-enhance-float" :class="e.button ? e.button.css_class : ''"
+               :style="enhancePanelStyle(e)"
+               @click.stop>
+            <div class="pepf-head" :title="'按住拖动面板位置'"
+                 @pointerdown="enhanceDragStart($event, e)">
+              <span class="pepf-grip">⠿</span>
+              <span class="pepf-title">{{ e.panel.title }}</span>
+              <span class="pepf-hotkey" v-if="enhanceHotkeyOf(e)"
+                    :title="'按 ' + enhanceHotkeyOf(e) + ' 开关效果'">{{ enhanceHotkeyOf(e) }}</span>
+              <span class="pepf-sp"></span>
+              <button type="button" class="pepf-x" title="关闭面板（再点 DLSS 5 按钮可重新打开）"
+                      @click.stop="enhanceClosePanel(e)">✕</button>
+            </div>
+
+            <!-- 顶部固定区：总开关 + 打开 UI 播放器并排，最显眼的位置 -->
+            <div class="pepf-top">
+              <template v-for="f in enhanceTopFields(e)" :key="'pet-' + e.id + '-' + f.key">
+                <label v-if="f.type === 'switch'" class="pepf-switch" :title="f.tip || ''">
+                  <span class="pepf-switch-label">{{ f.label }}</span>
+                  <el-switch size="small" :model-value="!!enhanceVal(e, f.key)"
+                             @update:model-value="v => enhanceSet(e, f, v)" />
+                  <span class="pepf-switch-state" :class="{ on: enhanceVal(e, f.key) }">{{ enhanceVal(e, f.key) ? '开' : '关' }}</span>
+                </label>
+                <button v-else-if="f.type === 'action'" type="button"
+                        class="pepf-open-ui" :class="f.css_class || ''" :title="f.tip || ''"
+                        @click="enhanceAction(e, f.action || f.key, f)">
+                  <el-icon><Monitor /></el-icon>{{ f.label }}
+                </button>
+              </template>
+            </div>
+
+            <!-- 叠层：1–5 层，每层独立强度，滑块随层数增减（固定区，始终可见） -->
+            <div class="pepf-layers" v-if="enhanceLayerField(e)">
+              <div class="pepf-layers-head">
+                <span class="pepf-layers-label">{{ enhanceLayerField(e).label }}</span>
+                <select class="pep-select pepf-layer-sel" :value="enhanceVal(e, 'layers')"
+                        :title="enhanceLayerField(e).tip || ''"
+                        @change="enhanceSet(e, enhanceLayerField(e), $event.target.value)">
+                  <option v-for="o in (enhanceLayerField(e).options || [])" :key="'lyo-' + o.value" :value="o.value">{{ o.label }}</option>
+                </select>
+              </div>
+              <div class="pepf-layer-row" v-for="n in enhanceLayerCount(e)" :key="'lyr-' + e.id + '-' + n">
+                <span class="pepf-layer-no">L{{ n }}</span>
+                <input type="range" class="pep-range" min="0" max="1.5" step="0.05"
+                       :value="enhanceLayerVal(e, n)"
+                       :title="'第 ' + n + ' 层增强强度'"
+                       @input="enhanceSetLayer(e, n, $event.target.value)" />
+                <span class="pep-val">{{ enhanceLayerVal(e, n).toFixed(2) }}</span>
+              </div>
+            </div>
+
+            <div class="pepf-body">
+              <template v-for="f in enhanceBodyFields(e)" :key="'pef-' + e.id + '-' + f.key">
+                <div v-if="f.type === 'divider'" class="pep-divider">
+                  <span class="pep-divider-label">{{ f.label }}</span><span class="pep-divider-line"></span>
+                </div>
+                <div v-else class="pep-row" :class="'pep-key-' + f.key">
+                  <label class="pep-label" :class="{ ro: f.type === 'readonly' }" :title="f.tip || ''">{{ f.label }}</label>
+                  <div class="pep-ctrl">
+                    <el-switch v-if="f.type === 'switch'" size="small"
+                               :model-value="!!enhanceVal(e, f.key)"
+                               @update:model-value="v => enhanceSet(e, f, v)" />
+                    <select v-else-if="f.type === 'select'" class="pep-select"
+                            :value="enhanceVal(e, f.key)"
+                            @change="enhanceSet(e, f, $event.target.value)">
+                      <option v-for="o in enhanceOptions(e, f)" :key="'peo-' + e.id + '-' + f.key + '-' + o.value" :value="o.value">{{ o.label }}</option>
+                    </select>
+                    <template v-else-if="f.type === 'slider'">
+                      <input type="range" class="pep-range"
+                             :min="f.min != null ? f.min : 0" :max="f.max != null ? f.max : 1"
+                             :step="f.step != null ? f.step : 0.05"
+                             :value="enhanceVal(e, f.key)"
+                             @input="enhanceSet(e, f, $event.target.value)" />
+                      <span class="pep-val">{{ enhanceValText(e, f) }}</span>
+                    </template>
+                    <label v-else-if="f.type === 'checkbox'" class="pep-check" :title="f.tip || ''">
+                      <input type="checkbox" :checked="!!enhanceVal(e, f.key)"
+                             @change="enhanceSet(e, f, $event.target.checked)" />
+                      <span>{{ f.tip || '启用' }}</span>
+                    </label>
+                    <span v-else-if="f.type === 'readonly'" class="pep-ro"
+                          :title="enhanceValText(e, f)">{{ enhanceValText(e, f) }}</span>
+                    <button v-else-if="f.type === 'action'" type="button"
+                            class="pep-action" :class="f.css_class || ''" :title="f.tip || ''"
+                            @click="enhanceAction(e, f.action || f.key, f)">{{ f.label }}</button>
+                    <input v-else-if="f.type === 'text'" class="pep-text" :value="enhanceVal(e, f.key)"
+                           :placeholder="f.placeholder || ''" @input="enhanceSet(e, f, $event.target.value)" />
+                    <button v-else-if="f.type === 'hotkey'" type="button" class="pep-hotkey-btn"
+                            :class="{ listening: enhanceState(e.id)._hkListening === f.key }"
+                            :title="f.tip || ''"
+                            @click="enhanceStartHotkey(e, f)">
+                      <template v-if="enhanceState(e.id)._hkListening === f.key">
+                        <span class="pep-hk-tip">请按下新按键…</span>
+                        <span class="pep-hk-cancel" @click.stop="enhanceCancelHotkey(e)">取消</span>
+                      </template>
+                      <template v-else>{{ enhanceVal(e, f.key) || '未设置' }}</template>
+                    </button>
+                  </div>
+                </div>
+              </template>
+            </div>
+            <div class="pepf-hint" v-if="enhanceState(e.id).hint">{{ enhanceState(e.id).hint }}</div>
+            <div class="pepf-hint err" v-if="enhanceState(e.id).error">{{ enhanceState(e.id).error }}</div>
+          </div>
+
           <!-- v1.38.0 视频轨道替换 range 进度条；v1.39.1 拆成「主轨道编辑跳过区域 + 矮轨道拖拽红线」双轨道 -->
           <div class="player-track-panel" v-if="dlgPlayer.ready" @click.stop>
             <div class="ptrack-toolbar">
@@ -1779,6 +1888,18 @@
               <button type="button" class="pt-btn" @click="dlgPlayer.skip.propsVisible = !dlgPlayer.skip.propsVisible">
                 {{ dlgPlayer.skip.propsVisible ? '隐藏属性面板' : '显示属性面板' }}
               </button>
+              <!-- 插件声明的播放器增强按钮（如 DLSS 5）：与上面的属性面板按钮留出间距，
+                   颜色由插件 CSS 提供，未声明扩展时不渲染任何节点 -->
+              <template v-for="e in pluginEnhancements" :key="'pebtn-' + e.id">
+                <button v-if="e.button" type="button"
+                        class="pt-btn plugin-enhance-btn"
+                        :class="[e.button.css_class, { 'is-open': enhancePanelVisible(e) }]"
+                        :style="{ marginLeft: (e.button.gap_before_px || 0) + 'px' }"
+                        :title="e.button.title || e.button.label"
+                        @click="enhanceTogglePanel(e)">
+                  <span class="pe-dot" v-if="enhanceKeyField(e, 'enabled') && enhanceVal(e, 'enabled')"></span>{{ e.button.label }}
+                </button>
+              </template>
               <span class="pt-toolbar-sp"></span>
               <span class="pt-cfg-chip" v-if="dlgPlayer.skip.currentConfigName" :title="'当前配置：' + dlgPlayer.skip.currentConfigName">
                 当前配置：{{ dlgPlayer.skip.currentConfigName }}</span>
@@ -1941,6 +2062,15 @@
         </div>
 
         <div class="player-side-hint">拖拽列表项可自定义排序（自动保存）；切换「目录 / 来源」会重新扫描该目录下的视频文件。当前排序：{{ playerSortLabel() }}</div>
+        <!-- 插件声明的播放列表顶部操作（如「刷新播放进度」）：固定在列表上方不随滚动消失 -->
+        <div v-if="pluginListActions.length" class="plugin-list-actions">
+          <button v-for="a in pluginListActions" :key="'pla-' + a.eid + '-' + a.id" type="button"
+                  class="plugin-list-action" :class="a.css_class"
+                  :title="a.title || a.label" :disabled="a.disabled"
+                  @click="enhanceAction(a.spec, a.action, null)">
+            <el-icon class="pl-act-icon"><Refresh /></el-icon>{{ a.label }}
+          </button>
+        </div>
         <div class="player-playlist">
           <div v-if="dlgPlayer.listError" class="pl-source-error">
             <el-icon class="pl-source-error-icon"><WarningFilled /></el-icon>
@@ -1972,6 +2102,41 @@
             </div>
             <div v-if="!dlgPlayer.list.length" class="pl-empty">{{ playerEmptyText() }}</div>
           </template>
+        </div>
+      </div>
+
+      <!-- 前端运行时错误诊断（v1.43.0）：意外报错时自动弹出，可一键复制完整报告 -->
+      <div class="err-mask" v-if="dlgError.visible" @click.self="dlgError.visible = false">
+        <div class="err-modal">
+          <div class="err-head">
+            <span class="err-icon"><el-icon><WarningFilled /></el-icon></span>
+            <span class="err-title">检测到页面异常</span>
+            <span class="err-badge-total">{{ dlgError.items.length }} 项</span>
+            <span class="flex-sp"></span>
+            <button type="button" class="err-x" title="关闭" @click="dlgError.visible = false">✕</button>
+          </div>
+          <div class="err-sub">以下错误已被记录（同时写入本地日志，重启不丢）。点「复制全部」可把环境信息与堆栈一并带走，便于定位问题。</div>
+          <div class="err-list">
+            <div v-for="(it, i) in dlgError.items" :key="'err-' + i + '-' + it.ts" class="err-item">
+              <div class="err-item-head">
+                <span class="err-src">{{ it.source }}</span>
+                <span class="err-time">{{ it.ts }}</span>
+                <span v-if="it.count > 1" class="err-count">×{{ it.count }}</span>
+              </div>
+              <div class="err-msg">{{ it.message }}</div>
+              <div class="err-loc" v-if="it.url">{{ it.url }}<template v-if="it.line">:{{ it.line }}</template></div>
+              <pre class="err-stack" v-if="it.stack">{{ it.stack }}</pre>
+            </div>
+            <div v-if="!dlgError.items.length" class="err-empty">暂无错误记录</div>
+          </div>
+          <div class="err-foot">
+            <button type="button" class="err-btn" :disabled="!dlgError.items.length" @click="dlgError.items = []">清空列表</button>
+            <span class="flex-sp"></span>
+            <button type="button" class="err-btn" :disabled="!dlgError.items.length" @click="copyErrorText">
+              {{ dlgError.copied ? '已复制 ✓' : '复制全部' }}
+            </button>
+            <button type="button" class="err-btn primary" @click="dlgError.visible = false">关闭</button>
+          </div>
         </div>
       </div>
 
@@ -2147,6 +2312,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.42.2"></script>
+  <script src="/app.js?v=1.46.0"></script>
 </body>
 </html>

@@ -187,6 +187,9 @@ const AppRoot = {
       /* v1.36.0 插件扩展：空插件目录时保持全空，界面不出现任何扩展说明 */
       pluginPlatforms: [],
       pluginHosts: {},
+      /* 插件声明的「播放器增强」（按钮 / 面板 / 热键 / 列表操作）；
+         宿主只按 schema 通用渲染，不认具体插件，未声明时全部为空 */
+      pluginEnhancements: [],
       /* 网盘 Web 地址（Cookie 管理对话框「网盘地址」链接） */
       cloudWebUrls: {
         baidu: 'https://pan.baidu.com/disk/main#/index?category=all',
@@ -340,6 +343,9 @@ const AppRoot = {
         _restore: null,             // 上次播放记录恢复状态（运行时，不持久化）
         _pendingTime: 0,            // 待恢复的播放进度（秒），loadedmetadata 时 seek
         _lastSaveAt: 0,             // 播放进度节流保存时间戳
+        /* 插件播放器增强的运行时状态：{ <enhanceId>: {open, loading, error, device, fields} }
+           device 为能力探测结果，fields 为面板参数当前值（P1 起持久化到插件配置） */
+        enhance: {},
         /* v1.38.0 视频轨道 / 跳过区域（播放器内运行时状态，配置本身落后端全局库） */
         skip: {
           regions: [],              // [{id, start, end, to_end, tail_offset}] 当前视频生效的跳过区域
@@ -373,9 +379,34 @@ const AppRoot = {
         tags: [], newName: '', selected: '', saving: false,
         deleteTarget: null, deleting: false,
       },
+      /* v1.43.0 前端运行时错误诊断：意外报错时弹窗展示并提供一键复制 */
+      dlgError: {
+        visible: false, items: [], submitting: false, copied: false,
+      },
     };
   },
   computed: {
+    /* 插件声明的「播放列表顶部操作」扁平列表（如 DLSS 5 的刷新播放进度）：
+       未声明时为空数组，模板据此完全不渲染，界面与旧版一致。 */
+    pluginListActions() {
+      const out = [];
+      (this.pluginEnhancements || []).forEach((e) => {
+        (e.list_actions || []).forEach((a) => {
+          if ((a.placement || 'playlist_top') !== 'playlist_top') return;
+          out.push({
+            id: a.id,
+            label: a.label,
+            title: a.title,
+            css_class: a.css_class,
+            action: a.action,
+            eid: e.id,
+            spec: e,
+            disabled: !!(this.dlgPlayer.dirLoading || this.dlgPlayer.listLoading),
+          });
+        });
+      });
+      return out;
+    },
     /* 稳定缓存每个网盘当前页数据，避免勾选触发重渲染时新数组导致表格清空选择 */
     histPageRows() {
       return {
@@ -1909,6 +1940,18 @@ const AppRoot = {
             }
             return;
           }
+          // 插件热键（如 DLSS 5 的 F6）：以面板里「当前生效」的快捷键为准（用户可改）
+          const enhs = this.pluginEnhancements || [];
+          for (let i = 0; i < enhs.length; i += 1) {
+            const eh = enhs[i];
+            const hk = (eh.hotkeys || [])[0];
+            if (!hk) continue;
+            const code = this.enhanceHotkeyOf(eh);
+            if (!code || (code !== ev.code && code !== ev.key)) continue;
+            if (hk.prevent_default !== false) ev.preventDefault();
+            this.enhanceAction(eh, hk.action, null);
+            return;
+          }
           // v1.38.0：选中跳过区域后按 Delete / Backspace 删除（输入框聚焦时上面已 return）
           if (ev.key === 'Delete' || ev.key === 'Backspace') {
             if (this.dlgPlayer.skip.selectedId) {
@@ -2182,6 +2225,8 @@ const AppRoot = {
       video.volume = d.volume;
       video.playbackRate = d.rate || 1;
       video.play().catch(() => {});
+      // v1.43.1：src 就绪后把画面交给插件渲染器（DLSS 5 GPU 增强在此挂载）
+      this.enhanceNotifyPlayerReady();
     },
     playerToggle() {
       const video = this.$refs.playerVideo;
@@ -2336,6 +2381,7 @@ const AppRoot = {
       this.playerSaveLast(d.current, d.curTime, d.duration);
       this.playerStopVideo();
       this.playerBindKeys(false);
+      this.enhanceBindHotkeyCapture(false);   // 关闭播放器时结束快捷键录制，避免残留监听
       this.playerBindCinema(false);   // 清理全屏监听与空闲计时器，恢复 UI 状态
       this.skipCleanupDrag();         // v1.38.0：清理轨道拖拽的 window 监听
       d.visible = false;
@@ -2345,6 +2391,8 @@ const AppRoot = {
       this.dlgSkipConfigs.visible = false;
       this.dlgSkipSave.visible = false;
       if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) { /* ignore */ } }
+      // v1.45.0：播放器关闭时通知插件停止 Windows 滤镜进程
+      this.enhanceNotifyPlayerClose();
     },
 
     /* ==================== v1.38.0 视频轨道 / 跳过区域 ==================== */
@@ -3075,6 +3123,698 @@ const AppRoot = {
         this.dl.concurrency[c.id] = 1; this.dl.validation[c.id] = {};
         this.dlStarting[c.id] = false;
       });
+      /* 播放器增强：初始化运行时状态，并异步加载该插件自己的 css / js。
+         加载失败只记警告，不影响播放器本身与其它插件。 */
+      const es = (m && m.playerEnhancements) || [];
+      this.pluginEnhancements = es;
+      es.forEach((e) => this.enhanceInit(e));
+      // 插件脚本是异步注入的：若「先开视频、后加载完插件」，等脚本就绪后补挂渲染器，
+      // 否则这次播放会一直没有增强效果（用户会遇到「开了 DLSS5 却没反应」）
+      if (es.length) setTimeout(() => {
+        const d = this.dlgPlayer;
+        if (d && d.visible && d.ready) this.enhanceNotifyPlayerReady();
+      }, 900);
+    },
+    /* ==================================================================
+       插件「播放器增强」通用运行时（v1.43.0）
+       宿主只按 plugin.json 的 schema 渲染，不认识任何具体插件：
+       - 按钮 / 面板 / 热键 / 列表操作全部来自 pluginEnhancements
+       - 插件专属行为通过 window.GSCDPluginUI 注册的 onAction 参与
+       - 未声明增强时数组为空，界面与旧版完全一致
+       ================================================================== */
+    enhanceBase(e) {
+      return (e && e.api_base) || ('/api/plugins/' + ((e && e.plugin) || ''));
+    },
+    /* 取（必要时创建）某个增强的运行时状态；Vue 3 的 Proxy 保证新增属性可响应 */
+    enhanceState(id) {
+      const bag = this.dlgPlayer.enhance;
+      if (!bag[id]) {
+        bag[id] = {
+          open: false, loading: false, error: '', hint: '',
+          device: null, fields: {}, _inited: false,
+          panel: { left: 16, top: 16 },   // 悬浮面板位置（拖拽后持久化）
+        };
+      }
+      return bag[id];
+    },
+    enhanceInit(e) {
+      if (!e || !e.id) return;
+      const st = this.enhanceState(e.id);
+      if (!st._inited) {
+        st._inited = true;
+        const fields = (e.panel && e.panel.fields) || [];
+        fields.forEach((f) => {
+          if (!f || !f.key) return;
+          if (f.type === 'divider' || f.type === 'action') return;
+          // auto_capability 留给能力探测结果决定，其余直接用声明默认值
+          if (f.default !== undefined && f.default !== 'auto_capability') st.fields[f.key] = f.default;
+        });
+        // 先读用户已保存的参数（例如改过的快捷键），再按硬件能力补「自动」类默认值
+        this.enhanceLoadConfig(e).then(() => this.enhanceLoadDevice(e));
+      }
+      this.enhanceLoadAssets(e);
+    },
+    /* 字段声明了 session_only: true 时，该字段不参与持久化：
+       每次都按插件声明的默认值（例如 DLSS 5 的「总开关」应该每次打开播放器
+       都是开启状态，而不是被上一次手动关闭的结果永久记住）。
+       这类字段通常是与「本次播放」绑定的开关，记住反而会让用户以为坏掉了。 */
+    enhanceSessionOnly(e, key) {
+      const list = (e && e.panel && e.panel.fields) || [];
+      return !!list.find((f) => f && f.key === key && f.session_only);
+    },
+    /* 读取插件私有配置（存 %LOCALAPPDATA%\\GameSaveCloudDisk\\plugins\\<id>\\config.json）：
+       没有配置或读取失败都沿用声明默认值，不阻断面板使用。 */
+    async enhanceLoadConfig(e) {
+      const st = this.enhanceState(e.id);
+      try {
+        const j = await api('GET', this.enhanceBase(e) + '/config');
+        const data = (j && j.data) || {};
+        Object.keys(data).forEach((k) => {
+          if (k.charAt(0) === '_') return;
+          if (this.enhanceSessionOnly(e, k)) return;
+          if (k === 'panel' && data.panel && typeof data.panel === 'object') {
+            st.panel = {
+              left: Number(data.panel.left) || 16,
+              top: Number(data.panel.top) || 16,
+            };
+            return;
+          }
+          st.fields[k] = data[k];
+        });
+      } catch (err) { /* 首次使用没有配置文件，属正常情况 */ }
+      st._cfgLoaded = true;
+      this.enhanceNotifyParams(e);
+    },
+    /* 参数变更后节流保存（300ms 合并连续拖动滑块产生的写请求） */
+    enhancePersist(e) {
+      const st = this.enhanceState(e.id);
+      clearTimeout(st._cfgTimer);
+      st._cfgTimer = setTimeout(() => {
+        const data = {};
+        Object.keys(st.fields).forEach((k) => {
+          if (k.charAt(0) === '_') return;
+          if (this.enhanceSessionOnly(e, k)) return;   // 本次会话专用开关不落盘
+          data[k] = st.fields[k];
+        });
+        if (st.panel) data.panel = { left: st.panel.left, top: st.panel.top };
+        api('PUT', this.enhanceBase(e) + '/config', data).catch((err) => {
+          console.warn('[插件] 配置保存失败：' + e.id, err);
+        });
+      }, 300);
+    },
+    /* 动态加载插件自己的 css / js：样式失效只影响该插件外观，脚本异常被隔离 */
+    enhanceLoadAssets(e) {
+      const ui = (e && e.ui) || {};
+      const base = this.enhanceBase(e);
+      window.__gscdPluginJs = window.__gscdPluginJs || {};
+      try {
+        if (ui.css) {
+          const sel = 'link[data-plugin-ui="' + e.plugin + '"]';
+          if (!document.querySelector(sel)) {
+            const link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = base + '/ui.css';
+            link.setAttribute('data-plugin-ui', e.plugin);
+            link.onerror = () => console.warn('[插件] 样式加载失败：' + e.plugin);
+            document.head.appendChild(link);
+          }
+        }
+        if (ui.js && !window.__gscdPluginJs[e.plugin]) {
+          window.__gscdPluginJs[e.plugin] = 'loading';
+          const s = document.createElement('script');
+          s.src = base + '/ui.js';
+          s.async = true;
+          s.onload = () => {
+            window.__gscdPluginJs[e.plugin] = 'ok';
+            const impl = window.GSCDPluginUI && typeof window.GSCDPluginUI.get === 'function'
+              ? window.GSCDPluginUI.get(e.id) : null;
+            if (impl && typeof impl.onReady === 'function') {
+              try { impl.onReady({ app: this, spec: e, state: this.enhanceState(e.id) }); }
+              catch (err) { console.warn('[插件] onReady 异常：' + e.id, err); }
+            }
+          };
+          s.onerror = () => {
+            window.__gscdPluginJs[e.plugin] = 'fail';
+            console.warn('[插件] 脚本加载失败：' + e.plugin);
+          };
+          document.head.appendChild(s);
+        }
+      } catch (err) {
+        console.warn('[插件] 资源加载异常：' + (e && e.plugin), err);
+      }
+    },
+    async enhanceLoadDevice(e) {
+      const st = this.enhanceState(e.id);
+      st.loading = true; st.error = '';
+      try {
+        const j = await api('GET', this.enhanceBase(e) + '/capabilities');
+        st.device = (j && j.data) || {};
+        if (j && j.ok === false) st.error = j.error || '能力探测不可用';
+      } catch (err) {
+        st.device = {};
+        st.error = '能力探测失败：' + ((err && err.message) ? err.message : err);
+      } finally {
+        st.loading = false;
+        this.enhanceApplyDefaults(e);
+      }
+    },
+    /* 能力探测回来后补齐「自动」类默认值：总开关按硬件能力、后端取推荐项 */
+    enhanceApplyDefaults(e) {
+      const st = this.enhanceState(e.id);
+      const dev = st.device || {};
+      const fields = (e.panel && e.panel.fields) || [];
+      const en = fields.find((f) => f.key === 'enabled' && f.type === 'switch');
+      if (en && en.default === 'auto_capability' && st.fields.enabled === undefined) {
+        st.fields.enabled = !!dev.default_enabled;
+      }
+      const be = fields.find((f) => f.key === 'backend');
+      if (be && (st.fields.backend === undefined || st.fields.backend === '')) {
+        const opts = this.enhanceOptions(e, be);
+        const hit = opts.find((o) => o.value === dev.recommended) || opts[0];
+        st.fields.backend = hit ? hit.value : 'none';
+      }
+      if (be) this.enhanceSyncBackendHint(e);
+      // 默认值补齐后立即同步给渲染器，保证「一开播放器就是用户上次的参数」
+      this.enhanceNotifyParams(e);
+    },
+    /* 后端不可用时把原因显示在面板底部，用户才知道该放哪个 DLL / 升哪个驱动 */
+    enhanceSyncBackendHint(e) {
+      const st = this.enhanceState(e.id);
+      const be = ((e.panel && e.panel.fields) || []).find((f) => f.key === 'backend');
+      if (!be) { st.hint = ''; return; }
+      const hit = this.enhanceOptions(e, be).find((o) => String(o.value) === String(st.fields.backend));
+      st.hint = (hit && hit.reason) || '';
+    },
+    enhanceKeyField(e, key) {
+      return !!((e && e.panel && e.panel.fields) || []).find((f) => f && f.key === key);
+    },
+    enhanceVal(e, key) {
+      if (!e || !e.id || !key) return undefined;
+      if (key === 'gpu') return this.enhanceGpuText(e);
+      return this.enhanceState(e.id).fields[key];
+    },
+    enhanceGpuText(e) {
+      const st = this.enhanceState(e.id);
+      const dev = st.device || {};
+      const g = dev.gpu || {};
+      if (!g.name) {
+        if (dev.probe === 'placeholder') return '待探测（P1 接入真实显卡信息）';
+        return '未检测到可用显卡';
+      }
+      let s = g.name;
+      if (g.driver) s += ' · 驱动 ' + g.driver;
+      if (g.cc) s += ' · CC ' + g.cc;
+      return s;
+    },
+    enhanceBackendLabel(b) {
+      const map = {
+        ngx_official: 'NVIDIA 官方 DLSS NR',
+        ngx_community: 'NVIDIA 社区 DLSS NR',
+        fsr: 'AMD FSR 超分',
+        xess: 'Intel XeSS 超分',
+        webgpu: '兼容模式（WebGPU）',
+        none: '无',
+      };
+      return map[(b && b.id) || ''] || (b && (b.name || b.id)) || '未知';
+    },
+    enhanceOptions(e, f) {
+      if (f && f.options_key === 'backends') {
+        // 不过滤不可用项：让用户能在下拉里看到「为什么这项不可用」（选中后底部显示原因）
+        const list = ((this.enhanceState(e.id).device || {}).backends || []).filter(Boolean);
+        if (!list.length) return [{ value: 'none', label: '无（未探测到渲染后端）', reason: '' }];
+        return list.map((b) => ({
+          value: b.id,
+          label: this.enhanceBackendLabel(b) + (b.available === false ? '（不可用）' : ''),
+          reason: b.reason || '',
+        }));
+      }
+      return (f && f.options) || [];
+    },
+    enhanceValText(e, f) {
+      if (!f) return '';
+      if (f.type === 'readonly' && f.key === 'gpu') return this.enhanceGpuText(e);
+      const v = this.enhanceVal(e, f.key);
+      if (v === undefined || v === null || v === '') return '—';
+      if (f.type === 'slider') {
+        const n = Number(v);
+        if (!isFinite(n)) return String(v);
+        const txt = Math.abs(n - Math.round(n)) < 1e-6 ? String(Math.round(n)) : n.toFixed(2);
+        return txt + (f.unit || '');
+      }
+      if (f.type === 'select') {
+        const hit = this.enhanceOptions(e, f).find((o) => String(o.value) === String(v));
+        return hit ? hit.label : String(v);
+      }
+      return String(v);
+    },
+    enhanceSet(e, f, raw) {
+      if (!e || !f) return;
+      const st = this.enhanceState(e.id);
+      let v = raw;
+      if (f.type === 'switch' || f.type === 'checkbox') {
+        v = !!raw;
+      } else if (f.type === 'slider') {
+        v = Number(raw);
+        if (!isFinite(v)) return;
+      } else if (f.type === 'select') {
+        const opts = this.enhanceOptions(e, f);
+        const hit = opts.find((o) => String(o.value) === String(raw));
+        v = hit ? hit.value : raw;
+      } else if (f.type === 'text') {
+        v = String(raw);
+      }
+      st.fields[f.key] = v;
+      if (f.key === 'backend') this.enhanceSyncBackendHint(e);
+      this.enhanceChanged(e, f, v);
+    },
+    /* 参数变更钩子：更新内存状态 + 节流落盘（插件私有配置）；
+       真正的渲染生效（P2 的桥接进程）通过同名配置在启动时读取。 */
+    enhanceChanged(e, f, v) {
+      if (window.console && console.debug) {
+        console.debug('[插件增强] ' + e.id + ' · ' + f.key + ' = ' + v);
+      }
+      this.enhancePersist(e);
+      // 关键：参数必须立刻推给插件实现（渲染器），否则「调参没反应」
+      this.enhanceNotifyParams(e);
+    },
+    /* ---------- 渲染器桥接（v1.43.1）----------
+       插件 ui.js 通过 window.GSCDPluginUI 注册自身实现；宿主只负责「查表 + 调用」。
+       任何插件缺失 / 抛错都被兜住，绝不牵连播放器本体。 */
+    enhancePluginImpl(id) {
+      const hub = window.GSCDPluginUI;
+      return (hub && typeof hub.get === 'function') ? hub.get(id) : null;
+    },
+    enhanceNotifyParams(e) {
+      if (!e || !e.id) return;
+      const impl = this.enhancePluginImpl(e.id);
+      if (!impl || typeof impl.onParamsChange !== 'function') return;
+      try {
+        impl.onParamsChange({ app: this, spec: e, state: this.enhanceState(e.id) });
+      } catch (err) {
+        console.warn('[插件] onParamsChange 异常：' + e.id, err);
+      }
+    },
+    /* 播放器已挂上 src：把 video + 画面容器交给插件，渲染器在此初始化/复用 */
+    enhanceNotifyPlayerReady() {
+      const video = this.$refs.playerVideo;
+      const stage = (this.$el && this.$el.querySelector) ? this.$el.querySelector('.player-stage') : null;
+      if (!video || !stage) return;
+      (this.pluginEnhancements || []).forEach((e) => {
+        const impl = this.enhancePluginImpl(e.id);
+        if (!impl || typeof impl.onPlayerReady !== 'function') return;
+        try {
+          impl.onPlayerReady({ app: this, spec: e, state: this.enhanceState(e.id), video, stage });
+        } catch (err) {
+          console.warn('[插件] onPlayerReady 异常：' + e.id, err);
+        }
+      });
+    },
+    /* 停止播放 / 关闭播放器：释放 GPU 资源，避免画布与渲染循环泄漏 */
+    enhanceNotifyPlayerClose() {
+      (this.pluginEnhancements || []).forEach((e) => {
+        const impl = this.enhancePluginImpl(e.id);
+        if (!impl || typeof impl.onPlayerClose !== 'function') return;
+        try {
+          impl.onPlayerClose({ app: this, spec: e, state: this.enhanceState(e.id) });
+        } catch (err) {
+          console.warn('[插件] onPlayerClose 异常：' + e.id, err);
+        }
+      });
+    },
+    /* 悬浮面板独立显隐（v1.43.1 起与右侧属性面板彻底解耦）：
+       关掉面板再点插件按钮即可重新打开，拖拽位置保留。 */
+    enhancePanelVisible(e) {
+      return !!this.enhanceState(e.id).open;
+    },
+    enhanceTogglePanel(e) {
+      const st = this.enhanceState(e.id);
+      st.open = !st.open;
+      if (!st.open) { this.enhanceCancelHotkey(e); return; }
+      if (!st.device && !st.loading) this.enhanceLoadDevice(e);
+    },
+    enhanceClosePanel(e) {
+      const st = this.enhanceState(e.id);
+      st.open = false;
+      this.enhanceCancelHotkey(e);   // 关闭面板时结束快捷键录制
+    },
+    /* ---------- 悬浮面板：位置与拖拽 ---------- */
+    enhancePanelStyle(e) {
+      const st = this.enhanceState(e.id);
+      const p = st.panel || {};
+      return {
+        left: (p.left != null ? p.left : 16) + 'px',
+        top: (p.top != null ? p.top : 16) + 'px',
+      };
+    },
+    /* 按住表头拖动：限制在播放画面范围内，松手后持久化到插件配置 */
+    enhanceDragStart(ev, e) {
+      if (ev.button !== 0) return;
+      const stage = this.$el && this.$el.querySelector ? this.$el.querySelector('.player-stage') : null;
+      if (!stage) return;
+      const box = stage.getBoundingClientRect();
+      const panelEl = ev.currentTarget && ev.currentTarget.parentElement;
+      if (!panelEl) return;
+      const pb = panelEl.getBoundingClientRect();
+      const offX = ev.clientX - pb.left;
+      const offY = ev.clientY - pb.top;
+      const st = this.enhanceState(e.id);
+      const clamp = (v, max) => Math.max(0, Math.min(v, Math.max(0, max)));
+      const move = (ev2) => {
+        const left = clamp(ev2.clientX - box.left - offX, box.width - pb.width);
+        const top = clamp(ev2.clientY - box.top - offY, box.height - pb.height);
+        st.panel = { left: Math.round(left), top: Math.round(top) };
+      };
+      const up = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        this.enhanceCancelHotkey(e);
+        this.enhancePersist(e);
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      ev.preventDefault();
+    },
+    /* ---------- 面板字段分组：顶部固定区 / 叠层区 / 滚动区 ---------- */
+    enhanceTopFields(e) {
+      return ((e && e.panel && e.panel.fields) || []).filter((f) => f && f.group === 'top');
+    },
+    enhanceLayerField(e) {
+      return ((e && e.panel && e.panel.fields) || []).find((f) => f && f.group === 'layers') || null;
+    },
+    enhanceBodyFields(e) {
+      return ((e && e.panel && e.panel.fields) || [])
+        .filter((f) => f && f.group !== 'top' && f.group !== 'layers');
+    },
+    /* ---------- 叠层（1–5 层，每层独立强度） ---------- */
+    enhanceLayerCount(e) {
+      const n = Number(this.enhanceVal(e, 'layers'));
+      if (!isFinite(n)) return 1;
+      return Math.max(1, Math.min(5, Math.round(n)));
+    },
+    /* 默认逐层递减（0.9 / 0.75 / 0.6 …），保证叠加后不会瞬间过曝 */
+    enhanceLayerVal(e, n) {
+      const st = this.enhanceState(e.id);
+      const key = 'layer' + n + '_intensity';
+      if (st.fields[key] !== undefined && st.fields[key] !== null && st.fields[key] !== '') {
+        return Number(st.fields[key]);
+      }
+      return Math.max(0.15, Math.round((1 - (n - 1) * 0.18) * 100) / 100);
+    },
+    enhanceSetLayer(e, n, raw) {
+      const v = Number(raw);
+      if (!isFinite(v)) return;
+      const st = this.enhanceState(e.id);
+      st.fields['layer' + n + '_intensity'] = Math.round(v * 100) / 100;
+      this.enhanceChanged(e, { key: 'layer' + n + '_intensity' }, v);
+    },
+    enhanceAction(e, action, field) {
+      if (!e || !e.id) return;
+      const act = String(action || '');
+      if (!act) return;
+      const st = this.enhanceState(e.id);
+      const ctx = {
+        action: act, app: this, spec: e, state: st, field: field || null,
+        toast: (msg, type) => this.enhanceToast(msg, type),
+      };
+      // 1) 插件自己的处理器优先（可完全接管某个 action）
+      const impl = (window.GSCDPluginUI && typeof window.GSCDPluginUI.get === 'function')
+        ? window.GSCDPluginUI.get(e.id) : null;
+      if (impl && typeof impl.onAction === 'function') {
+        try {
+          if (impl.onAction(ctx) === true) return;
+        } catch (err) {
+          console.warn('[插件] onAction 异常：' + e.id, err);
+        }
+      }
+      // 2) 宿主内置通用动作
+      if (act.indexOf('toggle-field:') === 0) {
+        const key = act.slice('toggle-field:'.length);
+        const f = ((e.panel && e.panel.fields) || []).find((x) => x && x.key === key);
+        if (!f) return;
+        this.enhanceSet(e, f, !this.enhanceVal(e, key));
+        return;
+      }
+      if (act === 'toggle-panel') { this.enhanceTogglePanel(e); return; }
+      if (act === 'refresh-progress') { this.refreshPlayProgress(); return; }
+      this.enhanceToast('该动作尚未实现：' + act, 'warning');
+    },
+    enhanceToast(msg, type) {
+      const fn = type === 'warning' ? 'warning'
+        : (type === 'error' ? 'error' : (type === 'success' ? 'success' : 'info'));
+      try { ElMessage[fn](msg); } catch (e) { console.log('[插件]', msg); }
+    },
+    /* 当前生效的快捷键：面板声明了 hotkey 字段时以字段值为准（用户可改、已持久化），
+       否则退回 plugin.json 里声明的第一个热键。保证「面板显示 = 实际生效 = 已保存」三者一致。 */
+    enhanceHotkeyOf(e) {
+      if (!e) return '';
+      const st = this.enhanceState(e.id);
+      const hk = (e.hotkeys && e.hotkeys[0]) || null;
+      if (this.enhanceKeyField(e, 'hotkey')) {
+        return String(st.fields.hotkey || (hk && hk.code) || '');
+      }
+      return hk ? String(hk.code || '') : '';
+    },
+    /* 快捷键录制：点击「快捷键」按钮后进入监听，按下任意键即绑定（Esc 取消）。
+       用捕获阶段监听并 stopPropagation，避免同时触发播放器自身的按键处理。 */
+    enhanceStartHotkey(e, f) {
+      const st = this.enhanceState(e.id);
+      st._hkListening = f.key;
+      st._hkField = f;
+      this.enhanceBindHotkeyCapture(true);
+    },
+    enhanceCancelHotkey(e) {
+      if (e && e.id) {
+        const st = this.enhanceState(e.id);
+        st._hkListening = '';
+        st._hkField = null;
+      }
+      this.enhanceBindHotkeyCapture(false);
+    },
+    enhanceBindHotkeyCapture(on) {
+      if (on) {
+        if (this._hkCapture) return;
+        this._hkCapture = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const target = (this.pluginEnhancements || [])
+            .find((x) => this.enhanceState(x.id)._hkListening);
+          if (!target) { this.enhanceBindHotkeyCapture(false); return; }
+          const st = this.enhanceState(target.id);
+          const f = st._hkField;
+          if (ev.key === 'Escape') { this.enhanceCancelHotkey(target); return; }
+          const code = ev.code || ev.key;
+          if (!code || code === 'Unidentified') return;
+          this.enhanceSet(target, f, code);
+          this.enhanceCancelHotkey(target);
+          this.enhanceToast('快捷键已改为 ' + code + '（已保存）', 'success');
+        };
+        window.addEventListener('keydown', this._hkCapture, true);
+      } else if (this._hkCapture) {
+        window.removeEventListener('keydown', this._hkCapture, true);
+        this._hkCapture = null;
+      }
+    },
+    enhanceStateText(e) {
+      if (!this.enhanceKeyField(e, 'enabled')) return '';
+      return this.enhanceVal(e, 'enabled') ? '已开启' : '已关闭';
+    },
+    /* 刷新播放进度（v1.43.0）：重新读取后端最新 player.last（可能是原生播放器
+       刚写入的），必要时切换来源 / 目录，再定位到对应视频与进度位置。
+       复用播放器原有的「pendingKey + _pendingTime」恢复链路，避免另写一套 seek 逻辑。 */
+    async refreshPlayProgress() {
+      const d = this.dlgPlayer;
+      if (!d.visible) { this.enhanceToast('请先打开播放器', 'warning'); return; }
+      if (!this.selectedName || !d.cloud) return;
+      if (d.dirLoading || d.listLoading) { this.enhanceToast('正在读取目录，请稍后再试', 'warning'); return; }
+      try {
+        // 必须重新拉一次 settings：另一个播放器可能刚写了进度，前端缓存是旧的
+        await this.loadDownloader(d.cloud);
+        const st = (this.dl.settings[d.cloud] || {}).player || null;
+        const last = (st && st.last && st.last.key) ? st.last : null;
+        if (!last) { this.enhanceToast('该网盘还没有播放记录', 'warning'); return; }
+
+        const t = Math.max(0, Number(last.cur_time) || 0);
+        const needSource = !!last.source && last.source !== d.source;
+        const needDir = (last.dir || '') !== (d.sourceDir || '');
+        const sameVideo = !!(d.current && d.current._key === last.key && this.$refs.playerVideo);
+
+        // 同一个视频正开着：只把播放位置拉过去，不重新加载（避免中断已缓冲的流）
+        if (sameVideo && !needSource && !needDir) {
+          const v = this.$refs.playerVideo;
+          try {
+            const dur = isFinite(v.duration) ? v.duration : 0;
+            v.currentTime = dur > 0.5 ? Math.min(t, dur - 0.3) : t;
+          } catch (e) { /* 元数据未就绪时忽略 */ }
+          d.curTime = t;
+          this.enhanceToast('已刷新到最近进度 ' + this.fmtDur(t), 'success');
+          return;
+        }
+
+        if (needSource) {
+          d.source = last.source;
+          d.sourceDir = last.dir || '';
+          d.sourceDirLabel = '';
+          d.dirBySource[d.source] = d.sourceDir;
+        } else if (needDir) {
+          d.sourceDir = last.dir || '';
+          d.sourceDirLabel = '';
+          d.dirBySource[d.source] = d.sourceDir;
+        }
+
+        // 交给原有恢复链路：playerLoadList 命中 pendingKey 后自动播放，并由
+        // playerOnMeta 用 _pendingTime 定位进度
+        d.pendingKey = last.key;
+        d._pendingTime = t;
+        await this.playerLoadSource();
+
+        if (d.current && d.current._key === last.key) {
+          this.enhanceToast('已刷新到最近进度 ' + this.fmtDur(t), 'success');
+        } else {
+          this.enhanceToast('播放记录里的视频不在该目录（可能已移动或删除）', 'warning');
+        }
+      } catch (e) {
+        this.enhanceToast('刷新播放进度失败：' + ((e && e.message) ? e.message : e), 'error');
+      }
+    },
+    /* ==================================================================
+       前端运行时错误诊断（v1.43.0）
+       目标：意外报错必须「看得见、复制得出、事后查得到」
+       - 捕获：window error（含资源加载失败）/ unhandledrejection / Vue errorHandler
+       - 展示：弹窗列出错误与堆栈，一键复制全部
+       - 留存：同时上报后端追加到 save_proj/data/logs/client-errors.log
+       ================================================================== */
+    installErrorCapture() {
+      if (this._errBound) return;
+      this._errBound = true;
+      const onError = (ev) => {
+        // 资源加载失败（link / script / img）没有 message，只有 target
+        const target = ev && ev.target;
+        if (target && target !== window && target.tagName && target.tagName !== 'DIV') {
+          const url = target.src || target.href || '';
+          if (ev.type === 'error' && url) {
+            this.reportClientError('资源加载失败：' + target.tagName + ' ' + url, '', 'resource');
+            return;
+          }
+        }
+        const msg = (ev && ev.message) || '未知脚本错误';
+        this.reportClientError(msg, (ev && ev.error && ev.error.stack) || '', 'window', {
+          file: (ev && ev.filename) || '',
+          line: (ev && ev.lineno) || 0,
+          col: (ev && ev.colno) || 0,
+        });
+      };
+      window.addEventListener('error', onError, true);
+      window.addEventListener('unhandledrejection', (ev) => {
+        const r = ev && ev.reason;
+        const msg = (r && (r.message || (typeof r === 'string' ? r : ''))) || '未处理的 Promise 拒绝';
+        this.reportClientError(msg, (r && r.stack) || '', 'promise');
+      });
+      this._errHandler = onError;
+    },
+    /* 明显无害的噪声：跨域脚本、浏览器扩展、ResizeObserver 提示等一律不上报 */
+    isNoiseError(msg) {
+      const m = String(msg || '');
+      if (!m) return true;
+      if (m === 'Script error.' || m === 'Script error') return true;
+      if (m.indexOf('ResizeObserver loop') === 0) return true;
+      if (m.indexOf('chrome-extension://') >= 0 || m.indexOf('moz-extension://') >= 0) return true;
+      if (m.indexOf('Non-Error promise rejection captured') === 0) return true;
+      return false;
+    },
+    reportClientError(message, stack, source, extra) {
+      const msg = String(message || '').slice(0, 2000);
+      if (this.isNoiseError(msg)) return;
+      const src = String(source || 'unknown').slice(0, 60);
+      const key = src + '|' + msg;
+      const now = Date.now();
+      this._errSeen = this._errSeen || {};
+      // 同一错误 15 秒内只记一次，避免报错风暴把弹窗刷爆
+      if (this._errSeen[key] && now - this._errSeen[key] < 15000) return;
+      this._errSeen[key] = now;
+
+      const item = {
+        ts: new Date().toLocaleString('zh-CN', { hour12: false }),
+        level: 'error',
+        source: src,
+        message: msg,
+        stack: String(stack || '').slice(0, 6000),
+        url: (extra && extra.file) || location.pathname,
+        line: (extra && extra.line) || 0,
+        col: (extra && extra.col) || 0,
+        count: 1,
+      };
+      const arr = this.dlgError.items;
+      const same = arr.find((x) => x.source === item.source && x.message === item.message);
+      if (same) {
+        same.count += 1;
+        same.ts = item.ts;
+      } else {
+        arr.unshift(item);
+        if (arr.length > 30) arr.pop();
+      }
+      this.dlgError.visible = true;
+      this.queueClientLog();
+    },
+    /* 上报节流：5 秒内的多条错误合并成一次请求 */
+    queueClientLog() {
+      if (this._logTimer) return;
+      this._logTimer = setTimeout(() => {
+        this._logTimer = null;
+        const items = this.dlgError.items.slice(0, 20);
+        if (!items.length) return;
+        this.dlgError.submitting = true;
+        api('POST', '/api/app/client-log', {
+          items: items.map((x) => ({
+            ts: x.ts, level: x.level, source: x.source,
+            message: x.count > 1 ? x.message + '（重复 ' + x.count + ' 次）' : x.message,
+            stack: x.stack, url: x.url, line: x.line,
+          })),
+        }).catch(() => { /* 日志上报失败不影响使用 */ })
+          .finally(() => { this.dlgError.submitting = false; });
+      }, 5000);
+    },
+    /* 拼装可读报告：环境信息 + 每条错误的来源 / 位置 / 堆栈 */
+    errorReportText() {
+      const head = [
+        '【GameSaveCloudDisk 前端错误报告】',
+        '时间：' + new Date().toLocaleString('zh-CN', { hour12: false }),
+        '版本：v' + (this.appVersion || '未知'),
+        '页面：' + location.pathname,
+        'UA：' + (navigator.userAgent || ''),
+        '错误数：' + this.dlgError.items.length,
+        '----------------------------------------',
+      ];
+      const body = [];
+      this.dlgError.items.forEach((it, i) => {
+        body.push('[' + (i + 1) + '] ' + it.ts + ' · ' + it.source + (it.count > 1 ? ' · 重复 ' + it.count + ' 次' : ''));
+        body.push('消息：' + it.message);
+        if (it.url) body.push('位置：' + it.url + (it.line ? ':' + it.line + (it.col ? ':' + it.col : '') : ''));
+        if (it.stack) body.push('堆栈：\n' + it.stack);
+        body.push('');
+      });
+      return head.concat(body).join('\n');
+    },
+    async copyErrorText() {
+      const text = this.errorReportText();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        this.dlgError.copied = true;
+        setTimeout(() => { this.dlgError.copied = false; }, 2000);
+        ElMessage.success('错误信息已复制，可直接粘贴反馈');
+      } catch (err) {
+        ElMessage.error('复制失败，请手动选中文本复制');
+      }
     },
     /* v1.36.0：Cookie 管理「网盘地址」旁的灰色信息图标 → 弹出凭证获取说明（点击，非悬浮） */
     openCloudHelp(cloud) { this.dlgCloudHelp.cloud = cloud; this.dlgCloudHelp.visible = true; },
@@ -4569,6 +5309,9 @@ const AppRoot = {
     },
   },
   mounted() {
+    // v1.43.0：暴露实例供全局错误钩子回调，并开始捕获运行时错误
+    window.__gscdApp = this;
+    this.installErrorCapture();
     this.loadProjects();
     this.poll();
     this.watchBootId();
@@ -4600,7 +5343,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.42.2 加载：备份历史批量删除（三网盘统一勾选 / 进度日志）');
+console.log('[GSCD] app.js v1.46.0 加载：DLSS 5 全屏整屏捕获滤镜 + 内置独立浏览器');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
@@ -4615,6 +5358,15 @@ let _lastErrKey = '';
 let _lastErrTs = 0;
 app.config.errorHandler = (err, instance, info) => {
   console.error('[Vue 渲染错误]', info, err);
+  // v1.43.0：渲染错误同样进入诊断弹窗与后端日志，便于事后定位
+  const vm = window.__gscdApp;
+  if (vm && typeof vm.reportClientError === 'function') {
+    vm.reportClientError(
+      (err && err.message) || String(err),
+      (err && err.stack) || '',
+      'vue:' + String(info || '').slice(0, 40),
+    );
+  }
   const key = (err && err.message) + '|' + info;
   const now = Date.now();
   if (key !== _lastErrKey || now - _lastErrTs > 10000) {

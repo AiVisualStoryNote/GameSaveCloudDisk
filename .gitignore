@@ -20,3 +20,16 @@ out_exe/
 
 # WorkBuddy 工具产物（不提交）
 .workbuddy/
+
+# ==== DLSS 5 Windows 滤镜与内置浏览器（大体积二进制 / 编译产物 / 运行日志） ====
+plugins/dlss5/filter/*.exe
+plugins/dlss5/filter/*.obj
+plugins/dlss5/filter/*.bmp
+plugins/dlss5/filter/dump.flag
+plugins/dlss5/filter/nowda.flag
+plugins/dlss5/filter/filter.log
+browser/
+plugins/dlss5/state/
+
+# 手动在工程根目录直接调用 cl.exe 时留下的中间文件（正常走 build.bat 会自行清理）
+/gscd_filter.obj

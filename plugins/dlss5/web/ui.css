@@ -1,0 +1,98 @@
+/* ==========================================================================
+   DLSS 5 播放器增强 —— 插件专属配色
+   通用布局类（.plugin-enhance-*、.pep-*）由宿主 style.css 提供，
+   本文件只负责「DLSS 5」这一套颜色与特殊状态，删掉本插件不影响主界面。
+   ========================================================================== */
+
+/* ---------- 轨道工具栏按钮：洋红系 ---------- */
+/* 与工具栏现有配色刻意区分：默认灰 / 主蓝(.primary) / 危险红(.danger) / 配置紫(chip) */
+.pt-btn.pe-dlss5 {
+  color: #f2b0ff;
+  border-color: rgba(232, 121, 249, .52);
+  background: rgba(232, 121, 249, .09);
+}
+.pt-btn.pe-dlss5:hover:not(:disabled) {
+  color: #ffffff;
+  border-color: #e879f9;
+  background: rgba(232, 121, 249, .26);
+}
+/* 面板已展开：实心高亮，一眼能看出当前状态 */
+.pt-btn.pe-dlss5.is-open {
+  color: #2a0b33;
+  border-color: #f6c9ff;
+  background: linear-gradient(180deg, #f6c9ff, #e879f9);
+  box-shadow: 0 0 12px rgba(232, 121, 249, .38);
+}
+.pt-btn.pe-dlss5 .pe-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: #e879f9; box-shadow: 0 0 6px rgba(232, 121, 249, .8);
+}
+.pt-btn.pe-dlss5.is-open .pe-dot { background: #2a0b33; box-shadow: none; }
+
+/* ---------- 控制面板 ---------- */
+.plugin-enhance-panel.pe-dlss5 {
+  border-color: rgba(232, 121, 249, .3);
+  background: rgba(12, 8, 16, .92);
+}
+.plugin-enhance-panel.pe-dlss5 .pep-head { border-bottom-color: rgba(232, 121, 249, .2); }
+.plugin-enhance-panel.pe-dlss5 .pep-title { color: #f2b0ff; }
+.plugin-enhance-panel.pe-dlss5 .pep-hotkey {
+  color: #f2b0ff; border-color: rgba(232, 121, 249, .42); background: rgba(232, 121, 249, .1);
+}
+.plugin-enhance-panel.pe-dlss5 .pep-divider-label { color: rgba(242, 176, 255, .82); }
+.plugin-enhance-panel.pe-dlss5 .pep-divider-line { background: linear-gradient(90deg, rgba(232,121,249,.34), transparent); }
+.plugin-enhance-panel.pe-dlss5 .pep-range::-webkit-slider-thumb { background: #e879f9; }
+.plugin-enhance-panel.pe-dlss5 .pep-range::-moz-range-thumb { background: #e879f9; }
+.plugin-enhance-panel.pe-dlss5 .pep-val { color: #f2b0ff; }
+
+/* 总开关行：最关键的控件，给更强的视觉权重 */
+.plugin-enhance-panel.pe-dlss5 .pep-row.pep-key-enabled {
+  grid-column: 1 / -1;
+  background: rgba(232, 121, 249, .07);
+  border: 1px solid rgba(232, 121, 249, .22);
+  border-radius: 7px; padding: 6px 10px; margin-bottom: 2px;
+}
+.plugin-enhance-panel.pe-dlss5 .pep-row.pep-key-enabled .pep-label {
+  color: #f6c9ff; font-weight: 700; font-size: 12px;
+}
+
+/* 面板内「重启滤镜」按钮（v1.45.0） */
+.pep-action.pe-dlss5-remount {
+  grid-column: 1 / -1;
+  height: 30px; border-radius: 7px; cursor: pointer;
+  font-size: 12px; font-weight: 700; letter-spacing: .2px;
+  color: #ffd9f6;
+  border: 1px solid rgba(232, 121, 249, .6);
+  background: linear-gradient(180deg, rgba(232, 121, 249, .22), rgba(232, 121, 249, .12));
+}
+.pep-action.pe-dlss5-remount:hover {
+  color: #fff; border-color: #f6c9ff;
+  background: linear-gradient(180deg, rgba(232, 121, 249, .38), rgba(232, 121, 249, .2));
+  box-shadow: 0 0 14px rgba(232, 121, 249, .3);
+}
+
+/* ---------- 播放列表顶部「刷新播放进度」按钮 ----------
+   要求：透明背景 + 明显边框 + 醒目但不刺眼，与暗色主题协调。
+   青色（#4fe3e8）与现有蓝/橙/红/绿全部区分，且不与任何状态色冲突。 */
+.plugin-list-action.pe-dlss5-refresh {
+  color: #4fe3e8;
+  background: transparent;
+  border: 1px solid rgba(79, 227, 232, .62);
+  box-shadow: inset 0 0 0 rgba(79, 227, 232, 0);
+}
+.plugin-list-action.pe-dlss5-refresh:hover:not(:disabled) {
+  color: #e4feff;
+  background: rgba(79, 227, 232, .12);
+  border-color: #7df0f4;
+  box-shadow: 0 0 14px rgba(79, 227, 232, .26);
+}
+.plugin-list-action.pe-dlss5-refresh:active:not(:disabled) {
+  background: rgba(79, 227, 232, .2);
+}
+.plugin-list-action.pe-dlss5-refresh .pl-act-icon {
+  color: #4fe3e8;
+  filter: drop-shadow(0 0 5px rgba(79, 227, 232, .55));
+}
+.plugin-list-action.pe-dlss5-refresh:disabled {
+  opacity: .45; cursor: not-allowed; box-shadow: none;
+}

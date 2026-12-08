@@ -263,3 +263,82 @@ def skip_configs_set_active(body: dict):
         return player_skip.set_active(str(body.get("id") or ""))
     except player_skip.SkipConfigError as e:
         raise HTTPException(status_code=400, detail={"code": "SKIP_CONFIG_ERROR", "message": str(e)})
+
+
+# ---------------------------------------------------------------------------
+# 前端运行时错误日志（v1.43.0）
+#
+# 页面出现意外报错时前端弹窗展示并一键复制，同时把条目追加到本文件，
+# 便于事后排查（重启不丢、可在服务端直接查看）。日志属运行产物，
+# 落在 save_proj/data/logs 下，不进 Git。
+# ---------------------------------------------------------------------------
+
+CLIENT_LOG_PATH = config.DATA_DIR / "logs" / "client-errors.log"
+CLIENT_LOG_MAX_BYTES = 2 * 1024 * 1024
+_CLIENT_LOG_LOCK = threading.Lock()
+
+
+def _rotate_client_log() -> None:
+    """超过 2 MB 时滚动为 .1（只保留一份历史），避免日志无限增长。"""
+    try:
+        if CLIENT_LOG_PATH.is_file() and CLIENT_LOG_PATH.stat().st_size > CLIENT_LOG_MAX_BYTES:
+            backup = CLIENT_LOG_PATH.with_suffix(".log.1")
+            if backup.exists():
+                backup.unlink()
+            CLIENT_LOG_PATH.replace(backup)
+    except OSError:
+        pass
+
+
+@router.post("/app/client-log")
+def client_log_append(body: dict):
+    """接收前端上报的运行时错误（只记错误文本与堆栈，不含任何凭据）。"""
+    items = body.get("items")
+    if not isinstance(items, list):
+        items = [body]
+    lines = []
+    for it in items[:50]:
+        if not isinstance(it, dict):
+            continue
+        ts = str(it.get("ts") or time.strftime("%Y-%m-%d %H:%M:%S"))[:32]
+        level = str(it.get("level") or "error")[:16]
+        source = str(it.get("source") or "-")[:64]
+        message = str(it.get("message") or "").replace("\n", "\\n")[:8000]
+        stack = str(it.get("stack") or "").replace("\n", "\\n")[:8000]
+        loc = str(it.get("url") or "")
+        if loc and it.get("line"):
+            loc += ":%s" % it.get("line")
+        line = "[%s] [%s] [%s] %s" % (ts, level, source, message)
+        if loc:
+            line += " @ " + loc
+        if stack:
+            line += " | stack: " + stack
+        lines.append(line)
+    if not lines:
+        return {"ok": False, "saved": 0, "error": "没有可记录的条目"}
+    try:
+        with _CLIENT_LOG_LOCK:
+            CLIENT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _rotate_client_log()
+            with CLIENT_LOG_PATH.open("a", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail={"code": "LOG_WRITE_FAILED", "message": str(exc)})
+    return {"ok": True, "saved": len(lines)}
+
+
+@router.get("/app/client-log")
+def client_log_read(tail: int = 200):
+    """读取最近的客户端错误日志（默认 200 行，最多 1000 行）。"""
+    try:
+        n = max(1, min(int(tail), 1000))
+    except (TypeError, ValueError):
+        n = 200
+    if not CLIENT_LOG_PATH.is_file():
+        return {"ok": True, "lines": [], "path": str(CLIENT_LOG_PATH)}
+    try:
+        with CLIENT_LOG_PATH.open("r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail={"code": "LOG_READ_FAILED", "message": str(exc)})
+    return {"ok": True, "lines": [ln.rstrip("\n") for ln in lines[-n:]], "path": str(CLIENT_LOG_PATH)}

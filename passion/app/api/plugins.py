@@ -3,8 +3,13 @@
 
 空插件目录时 ``GET /api/plugins/meta`` 返回全空结构，前端保持内置默认值，
 不显示任何「插件 / 扩展」说明（v1.36.0 约定）。
+
+播放器增强资源（``/{pid}/ui.css``、``/{pid}/ui.js``）与能力探测
+（``/{pid}/capabilities``）由宿主统一转发，插件因此不需要注册自己的路由，
+主程序也无须认识任何具体插件。
 """
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import PlainTextResponse
 
 from ..core import plugins as plugin_hub
 
@@ -13,7 +18,7 @@ router = APIRouter(prefix="/plugins", tags=["plugins"])
 
 @router.get("/meta")
 def plugins_meta():
-    """插件清单 / 平台下拉扩展 / 网盘页签扩展 / 诊断错误。"""
+    """插件清单 / 平台下拉扩展 / 网盘页签扩展 / 播放器增强 / 诊断错误。"""
     return plugin_hub.frontend_meta()
 
 
@@ -22,3 +27,86 @@ def plugins_reload():
     """重新扫描 plugins/ 并把声明式能力合并进主程序（开发调试用，可重复调用）。"""
     summary = plugin_hub.install()
     return {"ok": True, "installed": summary, "meta": plugin_hub.frontend_meta()}
+
+
+def _enhance_spec(pid: str) -> dict:
+    """取某插件声明的播放器增强；未声明时 404（前端据此不加载资源）。"""
+    spec = next((e for e in plugin_hub.player_enhance_items() if e["plugin"] == pid), None)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="该插件未声明播放器增强")
+    return spec
+
+
+def _ui_asset(pid: str, ext: str) -> PlainTextResponse:
+    """返回插件目录内的 ui.css / ui.js 文本。
+
+    资源路径由 ``plugin.json`` 的 ``player_enhance.ui`` 指定，读取时再次做目录
+    越界校验（见 ``plugin_hub.read_asset``），不使用静态目录挂载，避免插件目录
+    里的其它文件被直接暴露。
+    """
+    spec = _enhance_spec(pid)
+    rel = (spec.get("ui") or {}).get(ext) or ""
+    text = plugin_hub.read_asset(pid, rel)
+    if text is None:
+        raise HTTPException(status_code=404, detail=f"插件未提供 {ext} 资源")
+    media = "text/css" if ext == "css" else "application/javascript"
+    resp = PlainTextResponse(text, media_type=f"{media}; charset=utf-8")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@router.get("/{pid}/ui.css", response_class=PlainTextResponse)
+def plugin_ui_css(pid: str):
+    """插件贡献的样式文本（宿主以 <link> 引入，样式失效不影响主界面）。"""
+    return _ui_asset(pid, "css")
+
+
+@router.get("/{pid}/ui.js", response_class=PlainTextResponse)
+def plugin_ui_js(pid: str):
+    """插件贡献的脚本文本（宿主以 <script> 引入，异常被 try/catch 隔离）。"""
+    return _ui_asset(pid, "js")
+
+
+@router.get("/{pid}/capabilities")
+def plugin_capabilities(pid: str):
+    """插件能力探测（如显卡 / 运行库 / 默认开关）；钩子缺失时返回 ok=false。"""
+    data = plugin_hub.call(pid, "capabilities")
+    if data is None:
+        return {"ok": False, "data": {}, "error": "插件未提供 capabilities 钩子，或执行异常"}
+    if not isinstance(data, dict):
+        return {"ok": False, "data": {}, "error": "capabilities 返回值必须是对象"}
+    return {"ok": True, "data": data}
+
+
+@router.post("/{pid}/filter/{op}")
+def plugin_filter_op(pid: str, op: str, body: dict | None = None):
+    """Windows 窗口滤镜控制通道（通用转发，宿主不认识任何具体实现）。
+
+    op ∈ start / stop / update / remount / status；插件未实现钩子时返回 ok=false。
+    """
+    if plugin_hub.plugin_dir(pid) is None:
+        raise HTTPException(status_code=404, detail="插件不存在")
+    if op not in ("start", "stop", "update", "remount", "status"):
+        raise HTTPException(status_code=400, detail="未知的滤镜操作")
+    data = plugin_hub.call(pid, "filter_" + op, body or {})
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "插件未提供 filter_%s 钩子，或执行异常" % op}
+    return data
+
+
+@router.get("/{pid}/config")
+def plugin_config_get(pid: str):
+    """读取插件私有配置（存 %LOCALAPPDATA%\\GameSaveCloudDisk\\plugins\\<id>\\config.json）。"""
+    if plugin_hub.config_path(pid) is None:
+        raise HTTPException(status_code=400, detail="插件 id 非法")
+    return {"ok": True, "data": plugin_hub.read_config(pid)}
+
+
+@router.put("/{pid}/config")
+def plugin_config_put(pid: str, body: dict):
+    """整体覆盖插件配置；非对象、超 256 KB 或写入失败时返回 400。"""
+    if plugin_hub.config_path(pid) is None:
+        raise HTTPException(status_code=400, detail="插件 id 非法")
+    if not plugin_hub.write_config(pid, body):
+        raise HTTPException(status_code=400, detail="插件配置无效或写入失败（需为对象且不超过 256 KB）")
+    return {"ok": True}

@@ -1,0 +1,72 @@
+{
+  "version": "1.43.0",
+  "date": "2026-12-08",
+  "title": "插件播放器增强框架与 DLSS 5 插件骨架",
+  "summary": "插件体系新增「播放器增强」通用槽位：插件可在 plugin.json 里声明工具栏按钮、控制面板、热键与播放列表顶部操作，宿主按 schema 通用渲染，主程序不认识任何具体插件。首个使用该槽位的 DLSS 5 插件落地：轨道工具栏「DLSS 5」按钮打开控制面板，F6 快速开关效果，面板显示真实显卡 / 驱动 / 架构并据此决定默认开关与可用渲染后端；播放列表顶部新增青色描边的「刷新播放进度」按钮，用于在另一个播放器写入进度后重新读取并定位。未声明增强时界面与 v1.42.2 完全一致。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "插件体系新增 player_enhance 通用槽位：player_enhance_items() 校验并规整按钮 / 面板字段 / 热键 / 列表操作，frontend_meta() 输出 playerEnhancements；字段类型走白名单，坏插件的异构声明被丢弃而不是让界面渲染崩溃"
+    },
+    {
+      "type": "feature",
+      "desc": "新增插件能力与资源通道：GET /api/plugins/{id}/capabilities 直调插件钩子（不走 URL 匹配），GET /api/plugins/{id}/ui.css|ui.js 读取插件目录内资源（解析后必须仍在插件目录内，扩展名白名单）"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 plugins/dlss5 插件：声明 DLSS 5 按钮（洋红配色，与属性面板按钮留 14px 间距）、20 项控制面板字段（总开关 / 显卡 / 后端 / 渲染模型 / 强度 / 局部结构 / 局部色调 / 皮肤结构 / 模型分辨率 / 多通道 / 抗闪烁 / 预设组 / 自动蒙版 / UI 修正 / 低延迟 / 左右对比 / 打开 UI 播放器）、F6 热键与刷新进度操作"
+    },
+    {
+      "type": "feature",
+      "desc": "DLSS 5 插件能力探测：合并 CIM 显卡列表、nvidia-smi 与运行库文件三源，读出显卡型号 / 厂商 / 架构 / compute capability / 显存 / 驱动版本，按 RTX 50 + 驱动 616.56 与本地运行库矩阵判定官方 / 社区 / FSR / XeSS / WebGPU 后端与默认开关；结果缓存 10 分钟，探测异常只降级不中断播放"
+    },
+    {
+      "type": "feature",
+      "desc": "播放列表顶部新增「刷新播放进度」按钮（青色 #4fe3e8 描边 + 透明底 + 悬停微光，与蓝 / 橙 / 红 / 绿状态色区分）：重新读取后端最新 player.last，必要时切换来源与目录，复用 pendingKey + _pendingTime 恢复链路定位到对应视频与进度位置；同一视频在播时只拉播放位置不重载流"
+    },
+    {
+      "type": "feature",
+      "desc": "前端通用 schema 渲染器：switch / select / slider / checkbox / readonly / action / text / divider 八种字段类型，插件 css / js 按需动态加载（失败只记警告），action 先交由插件 onAction 处理、未处理再走宿主内置（toggle-field:* / toggle-panel / refresh-progress）"
+    },
+    {
+      "type": "docs",
+      "desc": "方案书第 8 章扩写为开发级规格（v3）：NGX / NVOFA / WebView2 真实调用序列、参数类型表、UI↔原生消息协议、关闭握手、崩溃兜底、错误码矩阵与 6 项 spike 前置验证"
+    },
+    {
+      "type": "feature",
+      "desc": "属性面板与增强面板显隐统一：DLSS5 面板与「跳过区域属性面板」共用同一状态——点 DLSS5 按钮同时开合两者，点「隐藏属性面板」DLSS5 面板一起消失，点「显示属性面板」两者一起出现，按钮文字与高亮状态同步，不再出现一个开一个关的错位"
+    },
+    {
+      "type": "feature",
+      "desc": "快捷键可自定义：面板新增「快捷键」录制框，点击后按下任意键即可绑定（Esc 取消），默认 F6；生效快捷键 = 面板显示值 = 持久化值三者一致，改了立即生效无需刷新"
+    },
+    {
+      "type": "feature",
+      "desc": "插件私有配置持久化：新增 GET/PUT /api/plugins/{id}/config，参数（快捷键 / 开关 / 各强度 / 多通道等）节流 300ms 后原子写入 %LOCALAPPDATA%\\GameSaveCloudDisk\\plugins\\<id>\\config.json，不写 save_proj，重启沿用；非法 id 与超过 256 KB 的配置直接拒绝"
+    },
+    {
+      "type": "feature",
+      "desc": "前端运行时错误诊断：捕获 window error（含资源加载失败）/ unhandledrejection / Vue errorHandler，过滤扩展与 ResizeObserver 噪声并 15 秒去重；弹窗列出错误来源、位置与堆栈，提供「复制全部」（含版本 / UA / 页面等环境信息）与「清空列表」；同批错误节流上报后端，追加到 save_proj/data/logs/client-errors.log（超 2 MB 滚动一份），并提供 GET /api/app/client-log 读取最近记录"
+    },
+    {
+      "type": "chore",
+      "desc": "gitignore 增加插件运行库与编译产物规则（plugins/dlss5/bridge/runtime、*.exe、*.dll、build、state），大体积二进制与用户自备运行库不入代码库"
+    }
+  ],
+  "files": [
+    "passion/app/core/plugins/__init__.py",
+    "passion/app/api/plugins.py",
+    "passion/app/api/misc.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "plugins/dlss5/plugin.json",
+    "plugins/dlss5/plugin.py",
+    "plugins/dlss5/web/ui.css",
+    "plugins/dlss5/web/ui.js",
+    "docs/07-DLSS5视频播放器增强实现方案.md",
+    ".gitignore",
+    ".versions/1.43.0.json",
+    "README.md"
+  ]
+}
