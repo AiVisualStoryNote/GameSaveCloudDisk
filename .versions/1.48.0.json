@@ -1,0 +1,35 @@
+{
+  "version": "1.48.0",
+  "date": "2026-12-08",
+  "title": "LZMA-9 高压缩发布包：缩小上传与下载体积，自动更新保持兼容",
+  "summary": "将默认发布 ZIP 从 Deflate-6 升级为 LZMA-9，在不删除 DLSS 5 真 NGX 引擎、FFmpeg、便携 Python、前端、插件或任何运行资源的前提下降低发布体积。打包脚本新增压缩算法/级别参数、原始与压缩体积统计、压缩率、最大条目、完整 CRC 校验和 Deflate 兼容备选模式。自动更新仍使用同一 ZIP 下载、SHA256 校验、解压与部署链路；便携 Python 自带 lzma，无需修改更新业务代码。手动更新说明同步要求使用 7-Zip 或 WinRAR 解压 LZMA ZIP。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "发布 ZIP 默认改用 ZIP_LZMA + level 9；支持 --compression deflate 与 --level 0-9，兼顾最小体积和 Windows 自带解压兼容备选"
+    },
+    {
+      "type": "chore",
+      "desc": "发布副本排除 Python 标准库测试套件、IDLE、Scripts 包装器和 pip 等非运行组件；运行时自愈基线同步排除 pip 并由 Deflate-6 提升为 Deflate-9，保持旧版 runtime_guard.py 可独立读取"
+    },
+    {
+      "type": "feature",
+      "desc": "打包报告新增压缩方式、原始/压缩体积、压缩率、节省空间、耗时、完整校验状态与 Top10 最大条目，默认打包后自动执行全包 CRC/可读性校验"
+    },
+    {
+      "type": "docs",
+      "desc": "同步发布方案与使用说明：LZMA ZIP 手动更新使用 7-Zip/WinRAR，自动更新无需安装解压软件；记录自动更新兼容性验证结论"
+    },
+    {
+      "type": "chore",
+      "desc": "发布包体积守卫调整为 700 MiB，继续拦截误带入大文件，同时为 DLSS 5 引擎后续增长保留空间"
+    }
+  ],
+  "files": [
+    "pack_release.py",
+    "docs/05-发布打包方案.md",
+    "docs/使用说明.md",
+    "README.md",
+    ".versions/1.48.0.json"
+  ]
+}
