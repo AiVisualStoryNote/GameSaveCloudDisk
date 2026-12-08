@@ -3,12 +3,15 @@
 导出包结构：
     manifest.json                     应用标识与导出信息
     registry.json                     项目注册表（与 save_proj/registry.json 同构）
+    plugins_state.json                v1.52.0：源机器插件安装状态（仅描述，不含插件文件）
     projects/<项目名>/project.json     项目完整配置（含两页签备份历史条目）
     projects/<项目名>/file_states.json 文件状态基线（如有）
     projects/<项目名>/备份历史/<快照>/  备份历史快照文件（如有）
 
 安全与边界：
     - Cookie 密文/密钥（save_proj/data、Cookie 备份）出于安全不进导出包，导入后需重新配置；
+    - v1.51.0 起插件独立成包并经网盘分发，导出包不含 `plugins/` 目录；
+      plugins_state.json 只记录装过哪些插件供换机提示，导入时绝不据此伪写已安装状态；
     - 导入为覆盖式合并：同名项目整体覆盖、新项目追加，现有不冲突项目原样保留；
     - 解压逐条校验防 zip-slip（路径穿越），目标一律限制在 save_proj 内。
 """
@@ -38,6 +41,12 @@ FAVORITES_FILE = "downloader_favorites.json"
 MODE_DATA = "data"
 MODE_FULL = "full"
 MODE_LABELS = {MODE_DATA: "仅数据", MODE_FULL: "完整版"}
+PLUGINS_STATE_FILE = "plugins_state.json"
+PLUGINS_NOTE = (
+    "插件（DLSS 5 / FFmpeg / 站点解析）自 v1.51.0 起独立打包并经网盘分享分发，"
+    "文件不在导出包内；换机后请在左栏「插件安装 / 更新插件」重新安装。"
+    "本文件仅记录源机器装过哪些插件供参考，导入时不会据此伪写已安装状态。"
+)
 
 
 class DataError(Exception):
@@ -52,6 +61,70 @@ class DataError(Exception):
 
 def _snapshot_root(name: str) -> Path:
     return project_store.save_proj_dir() / name / project_store.SNAP_DIR_NAME
+
+
+def _plugin_state_payload() -> dict:
+    """生成导出包里的插件状态描述（只有元数据，绝不含插件文件）。
+
+    v1.50/v1.51 之后插件独立成包、走百度 / 夸克网盘分享，工具包只带清单；
+    因此导出包不可能携带 plugins/ 目录（体积也不可接受）。若不记录，用户
+    「整机归档迁移」后会发现 DLSS 5 / FFmpeg 等功能没跟过来却毫无线索。
+    这里只做信息备份，导入端仅用于提示，不写回 plugins_installed.json。
+    """
+    state = {
+        "kind": "plugins-state",
+        "note": PLUGINS_NOTE,
+        "source_app_version": "",
+        "manifest_app_version": "",
+        "manifest_generated": "",
+        "installed": {},   # 由插件安装流程记录（可能含本地手工安装之外的插件）
+        "local": {},       # 实际存在于 plugins/<id>/ 的插件
+    }
+    try:
+        from . import version as version_core
+        state["source_app_version"] = str(version_core.current().get("version") or "")
+    except Exception:
+        pass
+    try:
+        from . import plugin_install
+        mf = plugin_install.expected_manifest()
+        state["manifest_app_version"] = str(mf.get("app_version") or "")
+        state["manifest_generated"] = str(mf.get("generated") or "")
+        rec = plugin_install.installed_info()
+        inst = rec.get("plugins") if isinstance(rec, dict) else {}
+        if isinstance(inst, dict):
+            for pid, val in inst.items():
+                ver = val.get("version") if isinstance(val, dict) else val
+                state["installed"][str(pid)] = str(ver or "")
+        for pid, info in (plugin_install.local_plugins() or {}).items():
+            info = info or {}
+            state["local"][str(pid)] = {
+                "name": str(info.get("name") or pid),
+                "version": str(info.get("version") or ""),
+            }
+    except Exception:
+        pass  # 插件模块异常不影响导出主流程
+    return state
+
+
+def _plugin_summary(state: dict) -> list:
+    """把插件状态描述整理成前端预览用的列表 [{id,name,version}]。"""
+    if not isinstance(state, dict):
+        return []
+    local = state.get("local") if isinstance(state.get("local"), dict) else {}
+    installed = state.get("installed") if isinstance(state.get("installed"), dict) else {}
+    ids = list(dict.fromkeys([*local.keys(), *installed.keys()]))
+    out = []
+    for pid in ids:
+        li = local.get(pid) if isinstance(local.get(pid), dict) else {}
+        iv = installed.get(pid)
+        ver = li.get("version") or (iv.get("version") if isinstance(iv, dict) else iv) or ""
+        out.append({
+            "id": str(pid),
+            "name": str(li.get("name") or pid),
+            "version": str(ver or ""),
+        })
+    return out
 
 
 def export_zip(dest_dir: str, mode: str = MODE_FULL,
@@ -93,6 +166,8 @@ def export_zip(dest_dir: str, mode: str = MODE_FULL,
         "projects": names,
         "credentials_included": True,
         "snapshots_included": mode == MODE_FULL,
+        "plugins_included": False,
+        "plugins_note": PLUGINS_NOTE,
         "note": (
             "仅数据导出：不含备份历史快照与任何实际文件，仅包含项目设置、Cookie、下载地址记录与下载凭证；"
             "请妥善保管导出文件，避免泄露"
@@ -109,6 +184,9 @@ def export_zip(dest_dir: str, mode: str = MODE_FULL,
     fav_path = downloader_favorites.favorite_file()
     if fav_path.is_file():
         add(FAVORITES_FILE, src=fav_path)
+    # v1.52.0：插件独立分发后，导出包记录源机器装过哪些插件（仅描述，不含文件），
+    # 便于换机导入时提示用户用「插件安装」重新装；两种导出模式都带。
+    add(PLUGINS_STATE_FILE, payload=json.dumps(_plugin_state_payload(), ensure_ascii=False, indent=2))
 
     for name in names:
         base = project_store.save_proj_dir() / name
@@ -303,10 +381,20 @@ def _read_zip_meta(z: zipfile.ZipFile) -> dict:
                 favorites_payload = raw_fav
         except Exception:
             favorites_payload = {}
+    # v1.52.0：旧导出包没有这个文件，缺失时返回空列表，保持向后兼容
+    plugins_state = {}
+    if PLUGINS_STATE_FILE in names:
+        try:
+            raw_plugins = json.loads(z.read(PLUGINS_STATE_FILE).decode("utf-8"))
+            if isinstance(raw_plugins, dict):
+                plugins_state = raw_plugins
+        except Exception:
+            plugins_state = {}  # 描述文件损坏不影响项目导入
     return {
         "manifest": manifest, "reg_names": reg_names, "project_names": project_names,
         "credentials": credentials, "export_mode": export_mode, "tags": tags_payload,
-        "favorites": favorites_payload,
+        "favorites": favorites_payload, "plugins": _plugin_summary(plugins_state),
+        "plugins_note": str(plugins_state.get("note") or PLUGINS_NOTE),
     }
 
 
@@ -376,6 +464,8 @@ def stage_import(data: bytes, filename: str) -> dict:
         "credentials": cred_preview,
         "tags": tag_count,
         "favorites": fav_count,
+        "plugins": meta.get("plugins") or [],
+        "plugins_note": meta.get("plugins_note") or PLUGINS_NOTE,
     }
 
 
@@ -521,6 +611,7 @@ def apply_import(token: str,
         "cookies": cred_result,
         "tags": tags_result,
         "favorites": favorites_result,
+        "plugins": meta.get("plugins") or [],
     }
 
 
