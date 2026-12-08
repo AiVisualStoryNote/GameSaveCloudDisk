@@ -66,7 +66,10 @@ body {
   border-right: 1px solid var(--border-soft);
   display: flex; flex-direction: column;
 }
-.layout .el-main { padding: 20px 24px; overflow-y: auto; }
+/* 顶部间距改由 .main-top-space 占位块提供：滚动时占位块会滚走，
+   粘性条才能真正贴到滚动容器顶部（padding 会在 sticky 上方留出透出内容的缝隙）。 */
+.layout .el-main { padding: 0 24px 20px; overflow-y: auto; }
+.main-top-space { height: 20px; }
 
 .brand { position: relative; padding: 18px 18px 12px; border-bottom: 1px solid var(--border-soft); }
 .brand .t { font-size: 15px; font-weight: 600; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; }
@@ -257,6 +260,49 @@ body {
   margin-bottom: 12px; display: flex; align-items: center; gap: 8px;
 }
 .card-title .el-icon { color: var(--primary); }
+
+/* ===== v1.52.0 分层堆叠 sticky：同步目录上下文条 + 网盘页签头 =====
+   滚动容器是 .layout .el-main（overflow-y:auto）。粘性条必须是它的直接子元素，
+   包含块覆盖整个内容区，滚动越过同步目录卡片后仍钉在视口顶部；
+   页签头 sticky 到「粘性条实测高度」处（--gscd-sync-sticky-h 由 app.js 动态测量），
+   两条同时存在时上下堆叠、互不遮挡。背景必须不透明，否则下层内容会透出来。 */
+:root { --gscd-sync-sticky-h: 44px; }
+
+.sync-sticky {
+  position: sticky; top: 0; z-index: 30;
+  display: block; width: 100%; box-sizing: border-box;
+  padding: 10px 18px; margin: 0;
+  background: var(--card);
+  border: 1px solid var(--border-soft);
+  border-bottom-color: transparent;   /* 预留 1px，固定态只换颜色，不改变高度 */
+  border-radius: 10px 10px 0 0;
+  transition: box-shadow .18s ease, border-bottom-color .18s ease;
+}
+.sync-sticky.is-pinned {
+  border-bottom-color: var(--border);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .42);
+  border-radius: 10px;
+}
+.ss-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.ss-label { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.ss-label .el-icon { color: var(--primary); font-size: 15px; }
+/* 当前项目名称：中文中括号【】+ 琥珀高亮，完整显示（过长自动换行，不截断） */
+.ss-proj {
+  font-size: 13.5px; font-weight: 700; color: #e6b45c;
+  background: rgba(230, 180, 92, .10);
+  border: 1px solid rgba(230, 180, 92, .30);
+  border-radius: 5px; padding: 1px 7px; line-height: 20px;
+  word-break: break-all; white-space: normal;
+}
+.ss-path {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 200px;
+  font-size: 11.5px; color: var(--text-dim); font-family: Consolas, "Courier New", monospace;
+}
+.ss-path .el-icon { flex-shrink: 0; color: var(--text-faint); }
+.ss-path-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-missing { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--danger); white-space: nowrap; }
+/* 粘性条已充当卡片标题，卡片本体去掉上边框与上圆角，静止时两者拼成一张完整卡片 */
+.sync-card { border-top: none; border-radius: 0 0 10px 10px; margin-top: 0; }
 /* 可折叠卡片（凭据卡）：标题可点击，箭头指示展开/收起状态 */
 .card-toggle { cursor: pointer; user-select: none; border-radius: 6px; padding: 2px 6px; margin: -2px -6px 12px; transition: background .15s; }
 .card-toggle:hover { background: var(--card-hover); }
@@ -379,7 +425,17 @@ body {
 .progress-inline { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-dim); }
 
 /* ===== 网盘页签 ===== */
-.cloud-tabs .el-tabs__header { margin-bottom: 14px; }
+/* v1.52.0：页签头 sticky 到同步目录粘性条下方，滚动越过后仍钉在视口顶部。
+   top 用 JS 实测变量（粘性条可随项目名换行变高），固定值只作为兜底。
+   background 必须不透明，否则卡片内容滚动到页签下方会透出来。 */
+.cloud-tabs .el-tabs__header {
+  position: sticky;
+  top: var(--gscd-sync-sticky-h, 44px);
+  z-index: 20;
+  background: var(--bg);
+  padding-top: 4px;
+  margin-bottom: 14px;
+}
 .cloud-tabs .el-tabs__nav-wrap::after { background: var(--border-soft); }
 .cloud-tabs .el-tabs__item { color: var(--text-dim); font-size: 14px; }
 .cloud-tabs .el-tabs__item.is-active { color: var(--primary); }
@@ -1312,6 +1368,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .emc-title { font-size: 14px; font-weight: 700; color: var(--text); }
 .emc-desc { font-size: 12.5px; line-height: 1.85; color: var(--text-dim); }
 .emc-desc b { color: var(--primary); }
+.emc-plugin-note { display: block; margin-top: 4px; color: var(--warn); opacity: .95; }
 .export-mode-note { margin-top: 12px; font-size: 11.5px; line-height: 1.7; color: var(--text-dim); opacity: .85; }
 .export-progress-wrap { padding: 2px 0; }
 /* 导出完成对话框底部：两个按钮水平排列、左右分列且保持间距。

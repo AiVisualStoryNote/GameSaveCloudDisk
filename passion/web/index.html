@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.46.0">
+  <link rel="stylesheet" href="/style.css?v=1.52.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -95,9 +95,24 @@
     <!-- ============ 右侧内容面板 ============ -->
     <el-main>
       <template v-if="selectedName && projectDetail">
-        <!-- 同步目录卡 -->
-        <div class="card">
-          <div class="card-title"><el-icon><FolderChecked /></el-icon>同步目录</div>
+        <!-- 顶部留白占位块：随内容滚走，使下方粘性条滚动时能贴到视口最顶部 -->
+        <div class="main-top-space" aria-hidden="true"></div>
+        <!-- 粘性上下文条（v1.52.0）：直属于 el-main（滚动容器），包含块覆盖整个内容区，
+             滚动越过同步目录后仍固定在视口顶部；与下方网盘页签组成分层堆叠 sticky。
+             项目名用中文中括号【】括起并高亮，显示完整名称。 -->
+        <div class="sync-sticky" :class="{ 'is-pinned': stickyPinned }" ref="syncSticky">
+          <div class="ss-line">
+            <span class="ss-label"><el-icon><FolderChecked /></el-icon>同步目录</span>
+            <span class="ss-proj" :title="selectedName">【{{ selectedName }}】</span>
+            <span class="ss-path" :title="projectDetail.sync_path || '尚未选择同步目录'">
+              <el-icon><Document /></el-icon><span class="ss-path-text">{{ projectDetail.sync_path || '尚未选择同步目录' }}</span>
+            </span>
+            <span v-if="syncMissing" class="ss-missing"><el-icon><WarningFilled /></el-icon>目录不存在</span>
+          </div>
+        </div>
+
+        <!-- 同步目录卡（标题已上移为粘性条，视觉上与粘性条拼成一张卡） -->
+        <div class="card sync-card">
           <el-alert v-if="syncMissing" type="error" :closable="false" show-icon style="margin-bottom:12px"
                     title="同步目录不存在（可能已被移动、重命名或删除）"
                     description="请重新选择有效的同步目录；在此之前，下方网盘备份功能已全部禁用。" />
@@ -801,10 +816,11 @@
           <div class="emc-desc">
             导出所有数据与相关文件，包括备份历史快照、封面缓存及项目目录下的其它文件。
             导出的文件后缀为 <b>__完整版</b>。适合整机数据归档迁移。
+            <span class="emc-plugin-note">插件（DLSS 5 / FFmpeg / 站点解析）不在导出包内，换机后请用左栏「插件安装 / 更新插件」重新安装；导出包会记录源机器装过哪些插件供参考。</span>
           </div>
         </div>
       </div>
-      <div class="export-mode-note">导出包含明文 Cookie 与平台凭证，请妥善保管导出文件，避免泄露。两种模式均可用本程序的「导入」功能直接恢复。</div>
+      <div class="export-mode-note">导出包含明文 Cookie 与平台凭证，请妥善保管导出文件，避免泄露。两种模式均可用本程序的「导入」功能直接恢复；插件文件不随导出包分发，请在新机器通过插件安装按钮安装。</div>
       <template #footer>
         <el-button @click="dlgExportMode.visible = false">取消</el-button>
         <el-button type="primary" @click="exportModeConfirm">下一步：选择保存目录</el-button>
@@ -2469,6 +2485,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.46.0"></script>
+  <script src="/app.js?v=1.52.0"></script>
 </body>
 </html>

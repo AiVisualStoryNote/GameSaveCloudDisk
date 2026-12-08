@@ -243,6 +243,8 @@ const AppRoot = {
         error: '', result: null, cloud: '', count: 0, _timer: null,
       },
       appVersion: '—',
+      /* v1.52.0 粘性上下文条：滚动越过同步目录后切换为「浮动态」样式 */
+      stickyPinned: false,
       dlgDonate: { visible: false, mode: 'normal' },   // mode: consent=首次强制同意 / normal=常规查看
       donateQrUrl: '',
       donateQrFailed: false,
@@ -592,6 +594,8 @@ const AppRoot = {
       const j = await api('GET', '/api/projects/' + encodeURIComponent(this.selectedName));
       this.histSel = { baidu: [], quark: [], xunlei: [] };   // 项目数据刷新后旧勾选失效
       this.projectDetail = j.project;
+      // v1.52.0：项目切换后粘性条里的项目名会变，重新测量高度与固定态
+      this.$nextTick(() => this.setupSticky());
       this.consistency = { baidu: null, quark: null, xunlei: null };
       const c = this.activeCloud;
       if (this.projectDetail.clouds[c]) this.intervalDraft[c] = this.fmtInterval(this.projectDetail.clouds[c].interval || '00:05:00');
@@ -4680,6 +4684,13 @@ const AppRoot = {
         if (credLines.length) detail += `Cookie 记录合并导入（同名覆盖、异名追加，现有 Cookie 不会被删除）\n${credLines.join('\n')}\n`;
         else detail += '导出包内无 Cookie 记录\n';
         if (j.tags) detail += `标签库：${j.tags} 个标签（按 id 合并导入）\n`;
+        // v1.52.0：插件独立分发，导出包不含插件文件；提示用户换机后自行安装
+        if (j.plugins && j.plugins.length) {
+          const plugLine = j.plugins.map((p) => '「' + (p.name || p.id) + (p.version ? ' v' + p.version : '') + '」').join('、');
+          detail += `源机器装过的插件：${plugLine}\n插件文件不在导出包内，导入后请在左栏「插件安装 / 更新插件」重新安装\n`;
+        } else {
+          detail += '插件文件不随导出包分发；如在新机器使用，请在左栏「插件安装」安装所需插件\n';
+        }
         try {
           await ElMessageBox.confirm(h('p', { style: 'white-space:pre-line;line-height:1.7;margin:0' }, detail), '确认导入', {
             confirmButtonText: '开始导入', cancelButtonText: '取消', type: 'warning',
@@ -5596,6 +5607,50 @@ const AppRoot = {
       const busy = j && ((j.jobs || []).length > 0 || (j.dl_jobs || []).some((x) => x.status === 'running'));
       setTimeout(() => this.poll(), busy ? 1500 : 5000);
     },
+
+    /* ---------- v1.52.0 分层堆叠 sticky：同步目录条 + 网盘页签头 ----------
+       .layout .el-main 是唯一滚动容器；同步目录粘性条是它的直接子元素，
+       所以在整个内容区滚动过程中都能钉在 top:0。页签头 sticky 到粘性条实测高度处，
+       项目名过长换行 / 窗口缩放时由 ResizeObserver + MutationObserver 重新测量，
+       避免两条重叠或出现缝隙。 */
+    setupSticky() {
+      const scroll = document.querySelector('.layout .el-main');
+      if (!scroll) return;
+      this._stickyScroll = scroll;
+      if (!this._stickyBound) {
+        this._stickyBound = true;
+        const schedule = () => {
+          if (this._stickyRAF) return;
+          this._stickyRAF = requestAnimationFrame(() => {
+            this._stickyRAF = 0;
+            this.measureSticky();
+          });
+        };
+        scroll.addEventListener('scroll', schedule, { passive: true });
+        window.addEventListener('resize', schedule);
+        // Vue 切换项目 / v-if 重建 / 文本更新后自动复测，不必在业务方法里逐个埋点
+        if (window.MutationObserver) {
+          new MutationObserver(schedule).observe(scroll, {
+            childList: true, subtree: true, characterData: true,
+          });
+        }
+        if (window.ResizeObserver) {
+          new ResizeObserver(schedule).observe(scroll);
+        }
+      }
+      this.measureSticky();
+    },
+    measureSticky() {
+      const scroll = this._stickyScroll || document.querySelector('.layout .el-main');
+      if (!scroll) return;
+      const bar = scroll.querySelector('.sync-sticky');
+      if (bar) {
+        const h = Math.ceil(bar.getBoundingClientRect().height);
+        document.documentElement.style.setProperty('--gscd-sync-sticky-h', h + 'px');
+      }
+      const pinned = !!bar && scroll.scrollTop > 2;
+      if (pinned !== this.stickyPinned) this.stickyPinned = pinned;
+    },
   },
   mounted() {
     // v1.43.0：暴露实例供全局错误钩子回调，并开始捕获运行时错误
@@ -5615,6 +5670,8 @@ const AppRoot = {
     this.checkUpdate(true);
     // v1.51.0：读取插件清单，决定左栏按钮是「插件安装 / 更新插件 / 插件管理」
     this.refreshPluginState();
+    // v1.52.0：绑定滚动容器，测量同步目录粘性条高度（页签 sticky 的 top 依赖它）
+    this.$nextTick(() => this.setupSticky());
     // v1.36.0：读取插件声明的界面扩展；空插件目录时界面零变化
     api('GET', '/api/plugins/meta').then((j) => this.applyPluginMeta(j)).catch(() => {});
     // v1.36.0 首次使用：必须点「同意并使用」接受免责声明后才能使用工具。
@@ -5634,7 +5691,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.46.0 加载：DLSS 5 全屏整屏捕获滤镜 + 内置独立浏览器');
+console.log('[GSCD] app.js v1.52.0 加载：分层堆叠 sticky 同步目录条 + 插件状态导出');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
