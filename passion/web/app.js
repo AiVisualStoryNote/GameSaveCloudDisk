@@ -2588,15 +2588,26 @@ const AppRoot = {
     skipSelectedIndex() {
       return (this.dlgPlayer.skip.regions || []).findIndex((r) => r.id === this.dlgPlayer.skip.selectedId);
     },
+    /* v1.59.4 属性面板只要处于显示状态，就必须始终有一个选中的跳过区域：
+       面板打开 / 区域被删 / 换配置后调用，自动补选第一个区域，
+       保证面板内容不塌陷、高度不跳动。 */
+    skipEnsureSelection() {
+      const s = this.dlgPlayer.skip;
+      if (!s.propsVisible) return;
+      if (!(s.regions || []).length) { s.selectedId = ''; return; }
+      if (!this.skipSelected()) s.selectedId = s.regions[0].id;
+    },
+    skipToggleProps() {
+      const s = this.dlgPlayer.skip;
+      s.propsVisible = !s.propsVisible;
+      this.skipEnsureSelection();
+    },
 
     /* ---------- 主轨道（跳过区域编辑区） ----------
-       v1.39.1 职责分离：主轨道只负责跳过区域的选中 / 编辑，点击空白仅取消选中，
-       不再定位播放。红线定位与拖拽全部交给下方专用矮轨道，
-       这样拖红线与拖区域互不抢占指针、不会互相误触。 */
-    skipTrackClear(ev) {
-      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-      this.dlgPlayer.skip.selectedId = '';
-    },
+       v1.39.1 职责分离：主轨道只负责跳过区域的选中 / 编辑，红线定位与拖拽
+       全部交给下方专用矮轨道，拖红线与拖区域互不抢占指针、不会互相误触。
+       v1.59.4 点击轨道空白不再取消选中——选中只随区域增删 / 换配置变化，
+       属性面板一旦显示就始终有内容，高度不会塌陷。 */
 
     /* ---------- v1.39.1 矮轨道：红线 / 当前播放位置的点选定位 + 按住拖拽 ---------- */
     /* 由指针 x 换算时间；末尾保留余量，避免 currentTime === duration 触发 ended 误切下一集 */
@@ -2861,7 +2872,9 @@ const AppRoot = {
       const i = s.regions.findIndex((r) => r.id === s.selectedId);
       if (i < 0) return;
       s.regions.splice(i, 1);
-      s.selectedId = '';
+      // v1.59.4 删除后自动选中相邻区域（下一个，没有则上一个），
+      // 属性面板保持有内容、高度不塌陷；全部删完才允许空
+      s.selectedId = ((s.regions[i] || s.regions[i - 1]) || {}).id || '';
       s.dirty = true;
       ElMessage.success('已删除该跳过区域');
     },
@@ -2940,6 +2953,7 @@ const AppRoot = {
       s.currentConfigName = cfg.name;
       s.regions = this.skipRegionsFromConfig(cfg, this.skipDur());
       s.selectedId = '';
+      this.skipEnsureSelection();   // v1.59.4 面板开着时换配置，自动补选第一个
       s.dirty = false;
     },
     skipSerializeRegions() {
@@ -2973,6 +2987,7 @@ const AppRoot = {
         s.currentConfigName = cfg.name;
         s.regions = this.skipRegionsFromConfig(cfg, this.skipDur());
         s.selectedId = '';
+        this.skipEnsureSelection();   // v1.59.4 面板开着时换配置，自动补选第一个
         s.dirty = false;
         s._settleUntil = Date.now() + SKIP_SETTLE_MS;
         c.visible = false;

@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DLVPlayer</title>
-  <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.59.2">
+  <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.59.4">
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.59.2">
+  <link rel="stylesheet" href="/style.css?v=1.59.4">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -23,7 +23,7 @@
           </div>
           <span class="donate-label">捐助</span>
         </div>
-        <div class="t"><img class="brand-logo" src="/assets/brand/dlvp_icon.png?v=1.59.2" alt="DLVPlayer 品牌图标" />DLVPlayer</div>
+        <div class="t"><img class="brand-logo" src="/assets/brand/dlvp_icon.png?v=1.59.4" alt="DLVPlayer 品牌图标" />DLVPlayer</div>
         <div class="s">大力画质播放器 · save_proj 项目库</div>
         <div class="v">当前版本 <span class="v-num">v{{ appVersion }}</span><el-tag v-if="updateInfo.has_update" class="upd-tag" type="warning" effect="dark" size="small" @click="openUpdateDlg" title="发现新版本，点击查看并更新">可更新 v{{ updateInfo.latest_version }}</el-tag></div>
       </div>
@@ -516,7 +516,7 @@
         <div class="donate-main">
           <!-- v1.57.0 品牌主视觉：圆角图标 + 品牌名，符合 DLVPlayer 品牌规范 -->
           <div class="brand-hero">
-            <img class="brand-hero-icon" src="/assets/brand/dlvp_icon.png?v=1.59.2" alt="DLVPlayer 品牌图标" />
+            <img class="brand-hero-icon" src="/assets/brand/dlvp_icon.png?v=1.59.4" alt="DLVPlayer 品牌图标" />
             <div class="brand-hero-text">
               <div class="brand-hero-en">DLVPlayer</div>
               <div class="brand-hero-cn">大力画质播放器</div>
@@ -2202,7 +2202,7 @@
                       :title="dlgPlayer.skip.currentConfigId ? '更新当前配置，或另存为新配置' : '把当前轨道上的区域保存为一个新配置'">
                 {{ dlgPlayer.skip.currentConfigId ? '更新配置' : '保存配置' }}
               </button>
-              <button type="button" class="pt-btn" @click="dlgPlayer.skip.propsVisible = !dlgPlayer.skip.propsVisible">
+              <button type="button" class="pt-btn" @click="skipToggleProps">
                 {{ dlgPlayer.skip.propsVisible ? '隐藏属性面板' : '显示属性面板' }}
               </button>
               <!-- 插件声明的播放器增强按钮（如 DLSS 5）：与上面的属性面板按钮留出间距，
@@ -2227,9 +2227,10 @@
             </div>
             <div class="ptrack-body">
               <div class="ptrack-main">
-                <!-- 主轨道：只负责跳过区域编辑；红线保留为只读展示，点击空白仅取消选中 -->
-                <div class="ptrack-lane" ref="skipTrack" @pointerdown="skipTrackClear"
-                     title="跳过区域编辑轨道：点击空白取消选中；拖拽彩色区域的左右边缘调整起止、拖拽中间整体移动。红线定位与拖拽请用下方细轨道">
+                <!-- 主轨道：只负责跳过区域编辑；红线保留为只读展示。
+                     v1.59.4 点击空白不再取消选中——选中只随区域增删 / 换配置变化 -->
+                <div class="ptrack-lane" ref="skipTrack"
+                     title="跳过区域编辑轨道：拖拽彩色区域的左右边缘调整起止、拖拽中间整体移动，点击空白不会取消选中。红线定位与拖拽请用下方细轨道">
                   <div class="ptrack-ticks">
                     <span v-for="i in 9" :key="i" class="ptrack-tick" :style="{ left: (i * 10) + '%' }"></span>
                   </div>
@@ -2263,7 +2264,7 @@
                 </div>
                 <div class="ptrack-scale">
                   <span>00:00</span>
-                  <span class="ptrack-hint">上轨＝跳过区域（可拖拽编辑，最多 10 个，选中后按 Delete 删除）　·　下轨＝单击 / 拖拽红线定位播放</span>
+                  <span class="ptrack-hint">上轨＝跳过区域（可拖拽编辑，最多 10 个，选中后按 Delete 删除，点击空白不会取消选中）　·　下轨＝单击 / 拖拽红线定位播放</span>
                   <span>{{ fmtDur(dlgPlayer.duration) }}</span>
                 </div>
               </div>
@@ -2634,6 +2635,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.59.2"></script>
+  <script src="/app.js?v=1.59.4"></script>
 </body>
 </html>
