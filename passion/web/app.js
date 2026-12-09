@@ -5954,7 +5954,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[DLVPlayer] app.js v1.57.0 加载：品牌化界面（支持开发者对话框精简 + 品牌标识）');
+console.log('[DLVPlayer] app.js v1.57.1 加载：品牌化界面（支持开发者对话框精简 + 品牌标识）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

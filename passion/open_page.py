@@ -7,7 +7,7 @@
 - 服务识别：不只测端口连通——端口上可能跑着其他程序（例如 8765 也被别的
   工具的服务占用）。必须请求 /api/app/identify 校验 app_id 与 instance_id，
   只有本应用才认为"服务已在运行"；端口被其他程序占用时明确区分并报错。
-- 页签识别：前端把 instance_id 写进页面标题（"游戏存档云备份管理器 · <id>"），
+- 页签识别：前端把 instance_id 写进页面标题（"DLVPlayer · <id>"），兼容旧版标题（"游戏存档云备份管理器 · <id>"），
   枚举顶层窗口按"完整标题标记"匹配，只会聚焦本应用本实例的页签，
   不会认错其他服务的窗口。窗口类名过滤进一步排除终端、资源管理器等。
 
@@ -23,7 +23,9 @@ import time
 import urllib.request
 import webbrowser
 
-PAGE_TITLE = "游戏存档云备份管理器"
+PAGE_TITLE = "DLVPlayer"   # v1.57.0 品牌化改名
+# 兼容升级前仍开着旧标题页面 / 尚未刷新的窗口，避免重复开页签
+LEGACY_PAGE_TITLES = ("游戏存档云备份管理器",)
 # Chromium 系主窗口类名（Chrome 与 Edge 主窗口同名，_2 是弹层不算）+ Firefox 主窗口类名
 BROWSER_CLASSES = {"Chrome_WidgetWin_1", "MozillaWindowClass"}
 SW_SHOW = 5
@@ -108,19 +110,27 @@ def wait_app_ready(port: int, app_id: str, timeout: float = 10.0) -> str:
     return "timeout"
 
 
-def browser_page_windows(title_marker: str) -> list:
+def title_markers(instance: str) -> list:
+    """本应用本实例的精确标题标记：新品牌名 + 历史名称，均带实例 ID。"""
+    names = (PAGE_TITLE,) + LEGACY_PAGE_TITLES
+    return [f"{name} · {instance}" if instance else name for name in names]
+
+
+def browser_page_windows(title_marker) -> list:
     """枚举可见顶层窗口，返回标题含指定标记的浏览器窗口句柄（Z 序从前到后）。
 
-    title_marker 是完整精确的标题片段（应用名 + 本实例 ID），不会匹配到
-    其他应用或其他实例的同名窗口。
+    title_marker 可为单个字符串或一组标记；标记是「应用名 + 本实例 ID」的完整片段，
+    不会匹配到其他应用或其他实例的同名窗口。
     """
+    markers = (title_marker,) if isinstance(title_marker, str) else tuple(title_marker)
     user32 = _user32()
     hits = []
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def _on_window(hwnd, _lparam):
+        title = _window_title(hwnd)
         if user32.IsWindowVisible(hwnd) and _window_class(hwnd) in BROWSER_CLASSES \
-                and title_marker in _window_title(hwnd):
+                and any(marker in title for marker in markers):
             hits.append(hwnd)
         return True
 
@@ -152,11 +162,11 @@ def open_page(url: str, port: int) -> None:
     app_id = app_id or "GameSaveCloudDisk"
     # 精确标题标记：页面标题由前端写入（应用名 + 本实例 ID）；前端未就绪的旧页面
     # 匹配不到时会新开页签，新页签加载后标题即带标记。
-    marker = f"{PAGE_TITLE} · {instance}" if instance else PAGE_TITLE
+    markers = title_markers(instance)
     status = wait_app_ready(port, app_id)
     if status == "ours":
         try:
-            if focus_page(marker):
+            if focus_page(markers):
                 return
         except Exception:
             pass
@@ -207,9 +217,8 @@ def _cli() -> int:
             return PROBE_FOREIGN
         return PROBE_DOWN
     if "--focus" in argv:
-        marker = f"{PAGE_TITLE} · {instance}" if instance else PAGE_TITLE
         try:
-            focus_page(marker)
+            focus_page(title_markers(instance))
         except Exception:
             pass
         return PROBE_OURS

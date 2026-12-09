@@ -27,7 +27,8 @@ from .. import config
 # 用户数据：显示器的选择属个人偏好，落在 save_proj/data，绝不进 Git
 SETTINGS_PATH = config.DATA_DIR / "display_settings.json"
 
-_TITLE_MARK = "游戏存档云备份管理器"   # 与 open_page.PAGE_TITLE 一致
+# v1.57.0 品牌化：同时匹配新标题与升级前遗留的旧标题窗口，避免设置显示器时移动失败
+_TITLE_MARKS = ("DLVPlayer", "游戏存档云备份管理器")
 _BROWSER_CLASS = "Chrome_WidgetWin_1"  # Chromium 系主窗口类名
 
 
@@ -182,7 +183,7 @@ def move_app_windows(monitor_id: str) -> int:
                 return True
             buf = ctypes.create_unicode_buffer(512)
             u.GetWindowTextW(hwnd, buf, 512)
-            if _TITLE_MARK in buf.value:
+            if any(mark in buf.value for mark in _TITLE_MARKS):
                 hits.append(hwnd)
             return True
 

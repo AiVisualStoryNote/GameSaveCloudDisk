@@ -1,0 +1,28 @@
+{
+  "version": "1.57.1",
+  "date": "2026-12-09",
+  "title": "修复品牌改名后的窗口标题匹配：页面聚焦与显示器移动保持有效",
+  "summary": "v1.57.0 把页面标题改为 DLVPlayer，但 open_page.py 的页签聚焦与 display_settings.py 的显示器移动仍按旧标题「游戏存档云备份管理器」匹配窗口，会导致启动时重复开页签、设置里切换显示器移动不到界面窗口。本版改为新品牌名优先、同时兼容旧标题；标题标记统一由 open_page.title_markers(instance) 生成（新名 + 旧名，各自附加实例 ID，仍只匹配本实例），browser_page_windows 支持传一组标记；display_settings 的窗口匹配改为新/旧标题任一命中。实测当前浏览器窗口标题「DLVPlayer · e54b0bed」在新标记下命中 1 个、旧标记 0 个、合并标记 1 个，py_compile 通过。纯功能回归修复，界面与品牌改动不变。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "open_page.py：PAGE_TITLE 改 DLVPlayer，新增 LEGACY_PAGE_TITLES 与 title_markers(instance)，browser_page_windows 支持多标记；启动聚焦与 --focus 同时匹配新/旧标题，避免重复开页签"
+    },
+    {
+      "type": "fix",
+      "desc": "display_settings.py：显示器切换后的 MoveWindow 匹配改为 DLVPlayer / 旧名任一命中，避免品牌改名后设置不生效"
+    },
+    {
+      "type": "docs",
+      "desc": "README 版本徽章与当前版本行、前端资源版本参数与日志同步 v1.57.1"
+    }
+  ],
+  "files": [
+    "passion/open_page.py",
+    "passion/app/core/display_settings.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "README.md",
+    ".versions/1.57.1.json"
+  ]
+}
