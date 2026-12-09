@@ -4,7 +4,7 @@
 
 **DLVPlayer（DaLi Vivid Player）** —— 把 **网盘同步 / 视频下载 / AI 画质播放** 做在一处的桌面播放器：既能把本地任意文件夹（游戏存档、文档、配置目录、工作资料）定时 / 手动备份到 **百度网盘 / 夸克网盘 / 迅雷云盘**，也能从 B 站、抖音、小红书、YouTube、爱奇艺等平台下载视频（支持单视频 / 列表 / 剧集、分片并发提速），还能用内置 **DLSS 5 神经渲染播放器** 全屏观影——AI 重建画质、影院模式、跳过片头片尾、自定义快捷键。工程原名 GameSaveCloudDisk，一切都由自己做主。
 
-![版本](https://img.shields.io/badge/当前版本-v1.59.2-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440) [![视频演示](https://img.shields.io/badge/视频演示-Bilibili-FB7299)](https://bilibili.com/video/BV1x6y2zqESN/)
+![版本](https://img.shields.io/badge/当前版本-v1.59.2-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440) [![相关教学](https://img.shields.io/badge/相关教学-Bilibili课程-FB7299)](https://www.bilibili.com/cheese/play/ss513353063)
 
 > **当前版本：v1.59.2**（发布日期 2026-12-09）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
 
@@ -12,15 +12,13 @@
 
 ## 应用预览
 
-| 主界面 · 项目与网盘备份 | 备份历史 · 收藏 / 别名 / 筛选 |
+| 首页菜单 · 项目与同步配置 | 视频播放器 · DLSS 5 画质增强定格画面 |
 | :---: | :---: |
-| ![主界面 · 项目与网盘备份](docs/images/app-main.jpg) | ![备份历史 · 收藏/别名/筛选](docs/images/app-history.jpg) |
+| ![首页菜单 · 项目与同步配置](docs/images/app-main.jpg) | ![视频播放器 · DLSS 5 画质增强定格画面](docs/images/app-player.jpg) |
 
-## 视频演示
+## 相关教学
 
-<a href="https://bilibili.com/video/BV1x6y2zqESN/"><img src="https://i2.hdslb.com/bfs/archive/c6785e53e9b7149de0e4a1d7319a846a1687455e.jpg" alt="Bilibili 视频演示封面" width="640" referrerpolicy="no-referrer"/></a>
-
-▶️ **[【自研】与众不同的网盘同步工具，一切都由自己做主！](https://bilibili.com/video/BV1x6y2zqESN/)**（Bilibili 视频演示：应用完整操作流程 + GitHub 开源玩法介绍，点击封面或标题观看）
+▶️ **[Bilibili 课程：DLVPlayer 工具使用教学（含凭证获取、网盘同步、视频下载与 DLSS 5 播放器等）](https://www.bilibili.com/cheese/play/ss513353063)**（点击标题前往课程页面观看）
 
 ## 相关链接与下载
 
