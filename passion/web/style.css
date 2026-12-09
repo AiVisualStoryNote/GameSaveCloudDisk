@@ -162,6 +162,23 @@ body {
   -webkit-text-fill-color: transparent;
 }
 .brand-hero-cn { margin-top: 4px; font-size: 12px; font-weight: 500; color: #E8EDF5; letter-spacing: 2px; }
+/* v1.59.2 左栏顶部「工具使用教学视频」：只显示文字、不展示 URL。
+   沿用品牌电光青 → 紫罗兰，纯文字 + 细下划线，不做按钮 / 卡片 / 背景块，
+   既醒目又不与下方「免费」主视觉争夺视觉重心，保持现有暗色主题层次。 */
+.tutorial-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  margin: 0 0 12px; padding: 1px 2px 3px;
+  font-size: 13px; font-weight: 600; letter-spacing: .4px; line-height: 1.5;
+  text-decoration: none; color: #35E0FF;
+  border-bottom: 1px solid rgba(53, 224, 255, .45);
+  transition: color .15s, border-color .15s, text-shadow .15s;
+}
+.tutorial-link .el-icon { font-size: 14px; }
+.tutorial-link:hover {
+  color: #7B5CFF; border-color: #7B5CFF;
+  text-shadow: 0 0 10px rgba(53, 224, 255, .3);
+}
+.tutorial-link:focus-visible { outline: 2px solid rgba(53, 224, 255, .65); outline-offset: 3px; border-radius: 3px; }
 .brand-intro { margin: 0 0 12px; font-size: 12.5px; line-height: 1.7; color: var(--text-dim); }
 .donate-side-title {
   font-size: 13px; font-weight: 700; color: #E8EDF5; letter-spacing: .5px;

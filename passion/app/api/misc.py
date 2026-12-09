@@ -33,6 +33,9 @@ _REJECTED = DISCLAIMER_REJECTED_PATH.exists()
 # 内置 Chrome 应用窗口里的 target="_blank" 由浏览器自行决定在哪个窗口打开，无法保证
 # 调用用户系统默认浏览器；由本地后端调用 webbrowser.open 才能可靠走 ShellExecute。
 EXTERNAL_LINKS = {
+    # v1.59.2：支持开发者对话框「工具使用教学视频」入口，语义独立于凭证获取教程，
+    # 两者当前指向同一课程，将来任一侧换课都不会互相牵连。
+    "tool_tutorial": "https://www.bilibili.com/cheese/play/ss513353063",
     "cookie_tutorial": "https://www.bilibili.com/cheese/play/ss513353063",
     "authorization_tutorial": "https://www.bilibili.com/cheese/play/ep3499038",
     "baidu_web": "https://pan.baidu.com/disk/main#/index?category=all",

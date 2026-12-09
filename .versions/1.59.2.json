@@ -1,0 +1,44 @@
+{
+  "version": "1.59.2",
+  "date": "2026-12-09",
+  "title": "支持开发者对话框新增工具使用教学视频链接",
+  "summary": "不少初次使用的用户不知道怎么上手工具，因此在「支持开发者」对话框左栏顶部（品牌主视觉正下方）新增一个醒目的「工具使用教学视频」纯文字超链接。只显示文字、不展示任何 URL 地址，点击后经本地后端白名单调用用户系统默认浏览器打开教学课程。视觉上沿用 DLVPlayer 品牌电光青 → 紫罗兰的克制高亮与暗色主题，纯文字 + 细下划线 + 小视频图标，不做按钮或卡片，不改动原有「免费」主视觉与两栏布局，保持用户满意现有设计不变。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "支持开发者对话框左栏顶部新增「工具使用教学视频」文字超链接：href=# 且只显示文字，不暴露 URL；点击调用 openToolTutorial → 后端 /api/app/open-external → webbrowser.open 用系统默认浏览器打开教学课程"
+    },
+    {
+      "type": "feature",
+      "desc": "后端外链白名单新增语义独立的 tool_tutorial 用途标识，与凭证获取教程 cookie_tutorial 解耦；两者当前指向同一课程，将来任一侧换课互不影响，旧 key 行为保持不变"
+    },
+    {
+      "type": "refactor",
+      "desc": "前端新增 toolTutorialUrl 常量与 openToolTutorial() 方法，模板只引用方法名、不出现任何 URL；沿用 v1.59.0 既有的 openExternalLink 默认浏览器链路，后端不可用时仍能回退新页签"
+    },
+    {
+      "type": "style",
+      "desc": "新增 .tutorial-link 样式：13px 电光青加粗文字 + VideoCamera 小图标 + 半透明青色细下划线，hover 转紫罗兰并带轻微辉光，含 :focus-visible 键盘焦点轮廓；与 .official-link / .brand-hero-en 的品牌配色一致，窄屏单列布局下仍居中"
+    },
+    {
+      "type": "chore",
+      "desc": "前端静态资源版本参数统一更新到 v1.59.2"
+    },
+    {
+      "type": "docs",
+      "desc": "README 顶部版本徽章、当前版本行与发布日期同步 v1.59.2；功能特性新增「支持开发者对话框新增工具使用教学入口」条目；新增本版本记录"
+    },
+    {
+      "type": "test",
+      "desc": "py_compile 与 node --check 通过；8766 实测外链接口 400 非法 key / 403 外部 Origin / 200 tool_tutorial 返回正确 URL，且旧 cookie_tutorial 未受影响；CDP 真浏览器验证链接文字、href=#、左栏顶部位置、计算样式、对话框可见文字无 URL、点击发出 {key:tool_tutorial} 请求而页面不跳转、零 JS 异常，并截图目视确认暗色主题协调"
+    }
+  ],
+  "files": [
+    "passion/app/api/misc.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "README.md",
+    ".versions/1.59.2.json"
+  ]
+}

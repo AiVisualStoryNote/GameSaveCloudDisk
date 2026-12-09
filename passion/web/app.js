@@ -219,6 +219,8 @@ const AppRoot = {
         quark: 'https://pan.quark.cn/list#/list/all',
         xunlei: 'https://pan.xunlei.com/',
       },
+      /* v1.59.2 支持开发者对话框的「工具使用教学视频」，只展示文字、不展示 URL */
+      toolTutorialUrl: 'https://www.bilibili.com/cheese/play/ss513353063',
       /* v1.59.0 凭证获取教学视频：百度/夸克 = Cookie，迅雷 = Authorization */
       cookieTutorialUrl: 'https://www.bilibili.com/cheese/play/ss513353063',
       authorizationTutorialUrl: 'https://www.bilibili.com/cheese/play/ep3499038',
@@ -3992,6 +3994,11 @@ const AppRoot = {
     },
     cloudWebKey(cloud) {
       return cloud === 'baidu' ? 'baidu_web' : (cloud === 'quark' ? 'quark_web' : 'xunlei_web');
+    },
+    /* v1.59.2：支持开发者对话框的教学视频入口。链接文字由模板写死，
+       URL 只作为参数传给后端白名单，界面与状态栏都不会暴露具体地址。 */
+    openToolTutorial() {
+      return this.openExternalLink('tool_tutorial', this.toolTutorialUrl);
     },
     /* 外链统一走本地后端 webbrowser.open（系统默认浏览器）；失败时退回新页签 */
     async openExternalLink(key, fallbackUrl) {
