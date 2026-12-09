@@ -1,0 +1,39 @@
+{
+  "version": "1.59.1",
+  "date": "2026-12-09",
+  "title": "修复首次安装启动内置 Chromium 白屏",
+  "summary": "首次安装使用时，终端自动下载完内置 Chromium 后打开的独立应用窗口停在 about:blank（纯白画面），必须手动按 F5 才会显示工具界面。根因不是服务未就绪、也不是 --app= 参数写法：Chrome 首次拿到空的 --user-data-dir 时会把「profile 初始化」与「--app=URL 首次导航」压在同一次进程启动里，初次导航被重置；--no-first-run 只抑制欢迎界面，压不掉目录初始化，因此只有首次、且只有全新配置目录必现。本版在可见窗口启动前先做一次无界面预热完成初始化，把两个动作拆成串行步骤；同时在下载完成后复检服务就绪、并以页面标题轮询加一次自动重启兜底，确保首屏直接显示 DLVPlayer，无需用户 F5。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "embedded_browser.launch() 首次启动时先用 headless 模式完整启动一次并退出，完成独立配置目录初始化（生成 Local State / Default/Preferences）后再打开 --app= 可见窗口，消除首次 about:blank 白屏；写 .gscd-profile-ready 标记，后续启动不再重复预热"
+    },
+    {
+      "type": "fix",
+      "desc": "open_page() 在内含浏览器下载完成后再次调用 wait_app_ready() 确认服务仍是本应用且已就绪；launch 后以窗口标题（应用名 + 实例 ID）轮询判断用户是否真的看到工具画面，超时只重启本次启动的 Chromium 进程树一次，正常路径零影响"
+    },
+    {
+      "type": "refactor",
+      "desc": "profile_dir() 新增 GSCD_BROWSER_PROFILE_DIR 覆盖便于隔离复现首次启动；新增 GSCD_BROWSER_SKIP_WARMUP=1 应急开关；预热兼容 --headless=new 与老版 --headless，失败或超时只记日志不阻断启动"
+    },
+    {
+      "type": "chore",
+      "desc": "前端静态资源版本参数统一更新到 v1.59.1"
+    },
+    {
+      "type": "docs",
+      "desc": "README 顶部版本徽章、当前版本行与发布日期同步 v1.59.1；功能特性新增「首次安装启动不再白屏」条目；新增本版本记录"
+    },
+    {
+      "type": "test",
+      "desc": "py_compile 与 node --check 通过；8766 真服务对照实验确认全新配置目录原样启动必白屏、headless 预热后首屏即正常；真实 launch() 全新 profile 端到端 0.8 秒命中工具标题，完整 open_page() 链路 1.2 秒完成，二次启动跳过预热，关闭预热降级路径不报错"
+    }
+  ],
+  "files": [
+    "passion/app/core/embedded_browser.py",
+    "passion/open_page.py",
+    "passion/web/index.html",
+    "README.md",
+    ".versions/1.59.1.json"
+  ]
+}

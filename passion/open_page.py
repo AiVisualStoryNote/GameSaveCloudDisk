@@ -17,7 +17,9 @@
 import ctypes
 import ctypes.wintypes as wt
 import json
+import os
 import socket
+import subprocess
 import sys
 import time
 import urllib.request
@@ -156,6 +158,39 @@ def focus_page(title_marker: str) -> bool:
     return False
 
 
+def wait_page_window(instance: str, timeout: float = 15.0) -> bool:
+    """等本应用本实例的页面窗口出现（标题由前端写入「应用名 · 实例 ID」）。
+
+    页面真正渲染完成后前端才会调用 applyTitleInstanceId() 改写标题，
+    所以命中该标记 = 用户眼前确实已经出现工具画面，而不是空白窗口。
+    """
+    markers = title_markers(instance)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if browser_page_windows(markers):
+                return True
+        except Exception:
+            pass
+        time.sleep(0.4)
+    return False
+
+
+def _kill_browser_tree(pid) -> None:
+    """只结束本次刚启动的 Chromium 进程树（独立配置目录，不碰用户其它浏览器）。"""
+    if not pid or os.name != "nt":
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
+
+
 def open_page(url: str, port: int) -> None:
     """统一入口：确认本应用服务就绪 → 已有本实例窗口则聚焦，否则启动独立 Chromium 应用窗口。"""
     app_id, instance, _port = _app_identity()
@@ -183,11 +218,32 @@ def open_page(url: str, port: int) -> None:
         if not st.get("bundled"):
             embedded_browser.ensure_downloaded(
                 progress=lambda m: print("[浏览器] " + m, file=sys.stderr))
+            # v1.59.1：下载可能耗时数分钟，开窗口前再确认一次服务仍是本应用且已就绪，
+            # 不能用「下载之前」的探测结果代表「打开那一刻」的状态
+            status = wait_app_ready(port, app_id, timeout=20.0)
+            if status == "foreign":
+                print(f"[提示] 端口 {port} 已被其他程序占用，未打开页面。", file=sys.stderr)
+                return
+            if status != "ours":
+                print("[浏览器] 服务尚未就绪，未打开页面；服务启动后请访问 " + url, file=sys.stderr)
+                return
         r = embedded_browser.launch(url, port)
         if not r.get("ok"):
             print("[浏览器] " + str(r.get("error")), file=sys.stderr)
             print("[浏览器] 回退到系统默认浏览器，请检查网络或运行「下载内置浏览器.bat」", file=sys.stderr)
             webbrowser.open(url)
+            return
+        # v1.59.1 兜底：极端情况下 Chrome 仍可能停在空白页（预热失败、系统
+        # Chrome 行为差异等）。以页面标题判断用户是否真的看到了工具画面，
+        # 超时只重启本次启动的这个 Chromium 进程树一次，正常路径零影响。
+        if not wait_page_window(instance, timeout=15.0):
+            print("[浏览器] 未检测到工具画面，自动重新打开一次…", file=sys.stderr)
+            _kill_browser_tree(r.get("pid"))
+            time.sleep(0.5)
+            r2 = embedded_browser.launch(url, port)
+            if not r2.get("ok"):
+                print("[浏览器] 重新打开失败：" + str(r2.get("error")), file=sys.stderr)
+                webbrowser.open(url)
     except Exception as exc:  # noqa: BLE001 - 打开失败不能拖垮服务
         print("[浏览器] 启动异常：" + str(exc), file=sys.stderr)
         try:

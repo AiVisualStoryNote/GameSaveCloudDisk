@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +44,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 BROWSER_DIR = ROOT / "browser"
 VERSION_FILE = BROWSER_DIR / "version.json"
+# 首次 profile 预热标记：写进独立配置目录，只表示"本工具已完成一次完整启动初始化"
+PROFILE_READY_MARK = ".gscd-profile-ready"
+WARMUP_TIMEOUT_SECONDS = 25
 # 本文件位于 passion/app/core/，parents[1] 即 passion/app/（update_config.json 所在目录）
 UPDATE_CONFIG_FILE = Path(__file__).resolve().parents[1] / "update_config.json"
 
@@ -101,8 +105,91 @@ def resolve() -> tuple[str, str]:
 
 
 def profile_dir() -> Path:
+    """独立配置目录；GSCD_BROWSER_PROFILE_DIR 可覆盖，便于隔离复现首次启动。"""
+    override = os.environ.get("GSCD_BROWSER_PROFILE_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return Path(base) / "GameSaveCloudDisk" / "browser-profile"
+
+
+# ---------------------------------------------------------------------------
+# v1.59.1：首次启动前预热独立配置目录（修复首次安装白屏）
+# ---------------------------------------------------------------------------
+
+def _profile_ready(prof: Path) -> bool:
+    """是否已完成过一次完整初始化。
+
+    同时校验 Chrome 自己生成的 Local State：用户手动删掉配置目录后，
+    即使标记文件还残留也要重新预热，避免判断失效。
+    """
+    return (prof / PROFILE_READY_MARK).is_file() and (prof / "Local State").is_file()
+
+
+def _warm_up_profile(exe: str, prof: Path) -> bool:
+    """用无界面模式完整启动一次并退出，让 Chrome 先把配置目录初始化好。
+
+    根因：Chrome 首次拿到空的 --user-data-dir 时，会把「生成 Local State /
+    Default/Preferences 等首次运行文件」与「--app=URL 的首次导航」压在同一次
+    进程启动里，初次导航会被重置成 about:blank，独立应用窗口表现为白屏
+    （用户按 F5 才恢复）。--no-first-run 只抑制欢迎界面，压不掉目录初始化。
+    实测：全新目录直接 --app=URL 必现白屏；先 headless 跑一次再启动必正常。
+    这里把「初始化」与「可见窗口导航」拆成两个串行步骤，用户无感。
+
+    同时兼容刚解压完的浏览器二进制冷启动：预热会强制 Chrome 完整加载一次
+    DLL 与组件，避免可见窗口渲染进程尚未就绪。
+    """
+    if os.environ.get("GSCD_BROWSER_SKIP_WARMUP") == "1":
+        return False
+    base = [
+        exe,
+        "--user-data-dir=" + str(prof),
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--dump-dom",
+        "about:blank",
+    ]
+    flags = 0
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # 新版 Chrome 用 --headless=new，老版本回退 --headless；任一成功即可
+    for headless_flag in ("--headless=new", "--headless"):
+        args = [base[0], headless_flag] + base[1:]
+        try:
+            r = subprocess.run(
+                args, cwd=str(Path(exe).parent), creationflags=flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=WARMUP_TIMEOUT_SECONDS,
+            )
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return False
+
+
+def _ensure_profile_initialized(exe: str, prof: Path) -> bool:
+    """确保配置目录已初始化；返回本次是否执行了预热。失败不阻断启动。"""
+    if _profile_ready(prof):
+        return False
+    if not _warm_up_profile(exe, prof):
+        print("[浏览器] 配置目录预热未成功，继续按原方式启动", file=sys.stderr)
+        return False
+    # 等 profile 文件落盘（预热进程已退出，通常立即可见）
+    for _ in range(20):
+        if (prof / "Local State").is_file():
+            break
+        time.sleep(0.1)
+    try:
+        (prof / PROFILE_READY_MARK).write_text(
+            time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+    except OSError:
+        pass
+    print("[浏览器] 首次使用：已完成配置目录初始化", file=sys.stderr)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +617,9 @@ def launch(url: str, port: int) -> dict:
         prof.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
+    # v1.59.1：首次使用先完成 profile 初始化，再打开可见应用窗口，
+    # 避免 Chrome 把初始化与首次导航挤在同一次启动导致 about:blank 白屏
+    _ensure_profile_initialized(exe, prof)
 
     args = [
         exe,
