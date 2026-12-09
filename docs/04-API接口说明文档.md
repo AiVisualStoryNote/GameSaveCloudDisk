@@ -895,7 +895,7 @@ History 条目（实测结构）：
 
 **插件包校验规则**：必须是有效 ZIP；所有条目都在 `GameSaveCloudDisk/plugins/<id>/` 下且只能有一个 `<id>`；含 `plugin.json`，其中 `id` 与目录名一致；拒绝绝对路径 / `..` / 反斜杠路径。工具包误选为插件包会提示缺少 `GameSaveCloudDisk/plugins/<id>/` 结构。
 
-**工具包校验规则**：必须是有效 ZIP；含 `GameSaveCloudDisk/` 顶层目录；至少包含 `passion/`、`python/` 或 `启动器.exe` 之一（插件包误选为工具包时提示「更像插件包」）；拒绝非法路径。`version` 从文件名 `GameSaveCloudDisk_vX.Y.Z.zip` 解析，解析不到时留空，版本标签回退为 `manual`。
+**工具包校验规则**：必须是有效 ZIP；含 `GameSaveCloudDisk/` 顶层目录；至少包含 `passion/`、`python/` 或 `DLVPlayer启动器.exe` 之一（插件包误选为工具包时提示「更像插件包」）；拒绝非法路径。`version` 从文件名 `GameSaveCloudDisk_vX.Y.Z.zip` 解析，解析不到时留空，版本标签回退为 `manual`。
 
 **进度与状态机**：插件安装复用 `POST /api/plugins/install/status`（`state=running|done|error`，含 `count` / `index` / `current` / `done[]` / `failed[]` / `logs[]`）；工具包更新复用 7.3 的 `GET /api/update/download/status`（`source=manual`，`downloading → extracting → ready`），`ready` 后由既有 `pollUpdate()` 自动调 7.4 完成部署与重启。手动安装失败时前端「重新选择更新包」直接回到导入对话框，不会用 `source=manual` 去调 7.2。
 

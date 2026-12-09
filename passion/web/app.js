@@ -5446,7 +5446,7 @@ const AppRoot = {
           if (Date.now() - t0 > 8 * 60 * 1000) {
             this.dlgUpd.busy = false;
             this.dlgUpd.state = 'error';
-            this.dlgUpd.error = '等待服务重启超时，请手动打开「启动器.exe」重新启动服务';
+            this.dlgUpd.error = '等待服务重启超时，请手动打开「DLVPlayer启动器.exe」重新启动服务';
             return;
           }
           setTimeout(tryOnce, 2000);
@@ -5954,7 +5954,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[DLVPlayer] app.js v1.57.1 加载：品牌化界面（支持开发者对话框精简 + 品牌标识）');
+console.log('[DLVPlayer] app.js v1.57.2 加载：品牌化界面（支持开发者对话框精简 + 品牌标识）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

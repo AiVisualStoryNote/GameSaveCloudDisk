@@ -1,0 +1,38 @@
+{
+  "version": "1.57.2",
+  "date": "2026-12-09",
+  "title": "启动器改名 DLVPlayer启动器.exe 并嵌入品牌 ICO 图标",
+  "summary": "按用户要求把启动器从「启动器.exe」改名为「DLVPlayer启动器.exe」，并用品牌素材 docs/品牌资料/dlvp_icon.ico 重新构建 EXE，让桌面 / 资源管理器 / 任务栏显示 DLVPlayer 菱形播放图标。构建在临时 venv 用 PyInstaller 6.22.3 完成（不污染便携运行时），--icon 必须使用绝对路径（PyInstaller 相对 specpath 解析）；新 EXE 8.6MB，ExtractIconEx 能提取 2 个图标句柄，32×32 图标像素 SHA256 与源 ICO 完全一致（5b293e80a099478d），隔离目录冒烟测试确认双击后能正确转发启动 一键启动.bat 并写出标记。全局同步新名称：pack_release.py、release_publish.py、update.py（新增历史名称兼容列表）、前端超时提示、README、docs/04、docs/05、docs/使用说明；README 徽章与当前版本行同步 v1.57.2。界面与业务逻辑不变，4 个插件包均未改动继续复用。",
+  "changes": [
+    {
+      "type": "chore",
+      "desc": "用品牌 ICO 重建 launcher：PyInstaller --onefile --noconsole --name DLVPlayer启动器 --icon=<绝对路径>/docs/品牌资料/dlvp_icon.ico，产物 DLVPlayer启动器.exe 替换旧 EXE"
+    },
+    {
+      "type": "fix",
+      "desc": "update.py 启动器名改 DLVPlayer启动器.exe，_LEGACY_LAUNCHER_EXES 兼容 启动器.exe 与 启动游戏存档云备份.exe（部署排序、手动 ZIP 工具包校验）"
+    },
+    {
+      "type": "docs",
+      "desc": "pack_release.py / release_publish.py / app.js 超时提示 / README / docs/04 / docs/05 / docs/使用说明 同步新启动器名；docs/05 构建命令改临时 venv + 绝对路径 ICO"
+    },
+    {
+      "type": "test",
+      "desc": "从新 EXE 提取图标与源 ICO 像素哈希一致；隔离目录冒烟验证 EXE 确实拉起 一键启动.bat；py_compile 与 node --check 通过"
+    }
+  ],
+  "files": [
+    "DLVPlayer启动器.exe",
+    "launcher/launcher.py",
+    "pack_release.py",
+    "release_publish.py",
+    "passion/app/core/update.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    "docs/05-发布打包方案.md",
+    "docs/使用说明.md",
+    ".versions/1.57.2.json"
+  ]
+}

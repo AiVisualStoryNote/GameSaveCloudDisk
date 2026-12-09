@@ -79,7 +79,7 @@ def _release_notes(ver: str) -> str:
         lines.append(f"- `{c.get('type', 'chore')}` {c.get('desc', '')}")
     lines += ["", "## 安装说明", "",
               "1. 下载本页的 `GameSaveCloudDisk_v%s.zip`（**工具包**，不含插件）并用 7-Zip / WinRAR 解压；" % ver,
-              "2. 双击 `启动器.exe` 启动，浏览器自动打开管理页面；",
+              "2. 双击 `DLVPlayer启动器.exe` 启动，浏览器自动打开管理页面；",
               "3. 插件（DLSS 5 神经渲染增强 / FFmpeg 转码组件 / 站点解析等）**不在 GitHub 分发**——"
               "在界面左栏点「插件安装 / 更新插件」，选择百度或夸克网盘即可从官方分享自动转存下载并安装；",
               "4. 不安装任何插件也不影响存档备份、网盘管理与通用下载。", "",

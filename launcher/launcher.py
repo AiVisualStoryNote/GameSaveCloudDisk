@@ -1,8 +1,9 @@
 """发布包启动器：双击后在自身所在目录调用 一键启动.bat 启动服务。
 
 构建（在临时 venv 中执行，避免污染便携运行时）：
-    python -m PyInstaller --onefile --noconsole --name GameSaveCloudDisk launcher.py
-产物改名/复制为包根目录下的 启动器.exe（v1.57.0 品牌化改名）。
+    python -m PyInstaller --onefile --noconsole --name DLVPlayer启动器 ^
+        --icon=docs/品牌资料/dlvp_icon.ico launcher.py
+产物复制到包根目录，文件名为 DLVPlayer启动器.exe（v1.57.2 品牌图标版）。
 """
 import os
 import subprocess
