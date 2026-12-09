@@ -1,0 +1,38 @@
+{
+  "version": "1.58.0",
+  "date": "2026-12-09",
+  "title": "首次启动自动创建桌面快捷方式（同名 + 品牌图标）",
+  "summary": "启动器新增首次启动自动建桌面快捷方式：双击 DLVPlayer启动器.exe 首次运行时，在当前用户桌面创建 DLVPlayer启动器.lnk，目标指向 EXE 自身、工作目录为安装目录、图标直接复用 EXE 内嵌的品牌 ICO（索引 0）。用纯 ctypes 调用 Windows IShellLinkW + IPersistFile 实现，不依赖 WScript 脚本宿主或任何第三方库，不改变 EXE 体积级别（8.64MB，与上一版相当）。首次创建后写入 save_proj/.desktop_shortcut_created 标记，后续启动跳过；用户主动删除快捷方式后不会反复重建；已有同名快捷方式时只补标记、绝不覆盖。桌面路径优先用 SHGetKnownFolderPath 获取真实桌面（兼容 OneDrive 重定向），GSCD_DESKTOP_DIR 可覆盖用于测试/特殊部署；所有异常静默忽略，绝不影响服务启动。验证：单元级覆盖首次创建、目标/图标读回、删除不重建、已存在不覆盖；端到端用冻结 EXE + 隔离桌面目录实测首次生成 2388 字节 .lnk 并且 一键启动.bat 正常拉起、二次启动不重建；新 EXE 32×32 图标与源 ICO 像素 SHA256 一致。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "launcher/launcher.py 新增 ensure_desktop_shortcut：首次启动在用户桌面创建同名 .lnk，目标/工作目录/图标均指向安装目录下的 DLVPlayer启动器.exe"
+    },
+    {
+      "type": "feature",
+      "desc": "纯 ctypes 封装 IShellLinkW::SetPath/SetDescription/SetWorkingDirectory/SetIconLocation 与 IPersistFile::Save，无 WScript / pywin32 / comtypes 依赖"
+    },
+    {
+      "type": "fix",
+      "desc": "用 SHGetKnownFolderPath 定位真实桌面（兼容重定向），标记 save_proj/.desktop_shortcut_created 保证只建一次，用户删除后不重建；异常不影响启动"
+    },
+    {
+      "type": "docs",
+      "desc": "README 版本徽章 / 当前版本行 / 功能条目，docs/使用说明.md 快速开始、docs/05 包结构说明同步；前端资源版本参数 v1.58.0"
+    },
+    {
+      "type": "test",
+      "desc": "快捷方式创建/读回/幂等单测通过；冻结 EXE 隔离桌面端到端首次创建 + 二次不重建通过；品牌图标像素哈希一致"
+    }
+  ],
+  "files": [
+    "DLVPlayer启动器.exe",
+    "launcher/launcher.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "README.md",
+    "docs/使用说明.md",
+    "docs/05-发布打包方案.md",
+    ".versions/1.58.0.json"
+  ]
+}
