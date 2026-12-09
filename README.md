@@ -2,13 +2,13 @@
 
 # DLVPlayer（大力画质播放器）
 
-**DLVPlayer（DaLi Vivid Player）** —— 支持网盘资源同步、云端直连播放，并对画面做 AI 画质增强的桌面播放器。工程原名 GameSaveCloudDisk，仍是把本地任意文件夹定时 / 手动备份到 **百度网盘 / 夸克网盘 / 迅雷云盘** 的通用文件同步工具，一切都由自己做主。
+**DLVPlayer（DaLi Vivid Player）** —— 把 **网盘同步 / 视频下载 / AI 画质播放** 做在一处的桌面播放器：既能把本地任意文件夹（游戏存档、文档、配置目录、工作资料）定时 / 手动备份到 **百度网盘 / 夸克网盘 / 迅雷云盘**，也能从 B 站、抖音、小红书、YouTube、爱奇艺等平台下载视频（支持单视频 / 列表 / 剧集、分片并发提速），还能用内置 **DLSS 5 神经渲染播放器** 全屏观影——AI 重建画质、影院模式、跳过片头片尾、自定义快捷键。工程原名 GameSaveCloudDisk，一切都由自己做主。
 
 ![版本](https://img.shields.io/badge/当前版本-v1.59.2-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440) [![视频演示](https://img.shields.io/badge/视频演示-Bilibili-FB7299)](https://bilibili.com/video/BV1x6y2zqESN/)
 
 > **当前版本：v1.59.2**（发布日期 2026-12-09）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
 
-**它不只是游戏存档同步工具，更是一套通用的「本地 ↔ 网盘」文件同步方案**：游戏存档、文档、配置目录、工作资料……任何本地文件夹都能项目化管理。自动校验一致性防止误备份，本地快照随时还原任意旧版本，全量打包一键迁移换机。纯本地运行，数据只落在你自己的网盘，无需命令行，界面所见即所得。
+**它不只是游戏存档同步工具，而是一套「本地 ↔ 网盘 ↔ 视频」的完整工作流**：同步侧把任何本地文件夹项目化管理、自动校验一致性防止误备份、本地快照随时还原任意旧版本、全量打包一键迁移换机；下载侧内置多平台视频下载器，列表 / 剧集解析、断点续传与高并发分片让整季资源快速落盘；播放侧配备 DLSS 5 神经渲染增强与影院模式，画面更清晰、观看更沉浸。纯本地运行，数据只落在你自己的网盘，无需命令行，界面所见即所得。
 
 ## 应用预览
 
@@ -21,6 +21,18 @@
 <a href="https://bilibili.com/video/BV1x6y2zqESN/"><img src="https://i2.hdslb.com/bfs/archive/c6785e53e9b7149de0e4a1d7319a846a1687455e.jpg" alt="Bilibili 视频演示封面" width="640" referrerpolicy="no-referrer"/></a>
 
 ▶️ **[【自研】与众不同的网盘同步工具，一切都由自己做主！](https://bilibili.com/video/BV1x6y2zqESN/)**（Bilibili 视频演示：应用完整操作流程 + GitHub 开源玩法介绍，点击封面或标题观看）
+
+## 相关链接与下载
+
+| 用途 | 链接 |
+| :--- | :--- |
+| 官网 | [https://www.winvpet.top/](https://www.winvpet.top/) |
+| 相关教学（凭证获取方式、视频播放器等使用教程） | [Bilibili 课程：ss513353063](https://www.bilibili.com/cheese/play/ss513353063) |
+| 夸克网盘（工具包 / 插件下载） | [https://pan.quark.cn/s/3ebdedcef2c2?pwd=p4u6](https://pan.quark.cn/s/3ebdedcef2c2?pwd=p4u6)（提取码 `p4u6`） |
+| 百度网盘（工具包 / 插件下载） | [https://pan.baidu.com/s/1BkgumoBt-o9rz5Hhc2IIsw?pwd=4g25](https://pan.baidu.com/s/1BkgumoBt-o9rz5Hhc2IIsw?pwd=4g25)（提取码 `4g25`） |
+| 迅雷云盘（工具包 / 插件下载） | [https://pan.xunlei.com/s/VP8KmQAuab6QSpfjmU8hNcrlA1?pwd=jwvd](https://pan.xunlei.com/s/VP8KmQAuab6QSpfjmU8hNcrlA1?pwd=jwvd)（提取码 `jwvd`） |
+
+> 三个网盘地址均提供工具包与插件包；网盘名称与软件内「百度网盘 / 夸克网盘 / 迅雷云盘」三个页签一一对应。
 
 ## 功能特性
 
@@ -85,12 +97,12 @@
 
 ## 快速开始
 
-1. 从 Release 下载 `GameSaveCloudDisk_v*.zip` 并解压（或自行打包）——这是**工具包**，不含插件；DLSS 5 引擎、FFmpeg、站点解析等插件由界面左栏按钮按需安装（`GameSaveCloudDisk_Plugin_<id>_v*.zip` 放在百度 / 夸克网盘分享目录，程序自动转存下载）；
+1. 从 [GitHub Release](https://github.com/AiVisualStoryNote/GameSaveCloudDisk/releases) 或上方[相关链接与下载](#相关链接与下载)中的百度网盘 / 夸克网盘 / 迅雷云盘下载 `GameSaveCloudDisk_v*.zip` 并解压——这是**工具包**，不含插件；DLSS 5 引擎、FFmpeg、站点解析等插件由界面左栏按钮按需安装（`GameSaveCloudDisk_Plugin_<id>_v*.zip` 放在百度 / 夸克网盘分享目录，程序自动转存下载）；
 2. 双击 **`DLVPlayer启动器.exe`**（工程内为 `一键启动.bat`）——黑色终端窗口是服务进程，关闭即停止服务与定时备份；
 3. 浏览器自动打开管理页面 `http://127.0.0.1:8765/`；
 4. 按顺序：**新建项目 → 选择同步目录 → 配置 Cookie → 浏览网盘选定备份目标 → 立即备份**。
 
-> 详细图文步骤：[docs/使用说明.md](docs/使用说明.md) ｜ Cookie 获取教程（F12 → Network → Fetch/XHR → Headers 复制）：[docs/Cookie获取教程.md](docs/Cookie获取教程.md)
+> 详细图文步骤：[docs/使用说明.md](docs/使用说明.md) ｜ Cookie 获取教程（F12 → Network → Fetch/XHR → Headers 复制）：[docs/Cookie获取教程.md](docs/Cookie获取教程.md) ｜ 视频教学课程：[Bilibili 课程 ss513353063](https://www.bilibili.com/cheese/play/ss513353063)
 
 ## 数据安全
 
