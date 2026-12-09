@@ -1,0 +1,38 @@
+{
+  "version": "1.59.5",
+  "date": "2026-12-09",
+  "title": "下载任务取消中 loading 状态",
+  "summary": "修复下载任务对话框点「停止下载」后缺少「取消中」反馈的问题：停止请求发出后，后端需要一段时间才能中断当前下载并收尾（status 仍是 running、cancel=true），此前前端对此毫无表现——按钮仍可重复点、界面像呆住，用户不知道要等多久。现在停止请求受理后立即切换为禁用的「正在取消中…」loading 按钮，状态标签变黄色「正在取消中…」，footer 提示同步说明中断可能需要一段时间；直到后端真正终止任务（status 离开 running）才恢复「关闭」按钮。停止接口本身无需改动（任务快照本就携带 cancel 标志，此前前端未使用）。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "下载任务对话框新增「取消中」状态：computed dlTaskCancelling = status==='running' && cancel===true（后端任务快照本就下发 cancel 标志，此前前端未消费）；停止请求受理后本地立即置位 task.cancel，按钮零延迟切换，不等下一轮轮询"
+    },
+    {
+      "type": "feature",
+      "desc": "footer 按钮三态：运行中=「停止下载」；取消中=禁用的「正在取消中…」loading 按钮（重复点击与重复确认框被彻底阻断）；后端终态（stopped/failed 等）后恢复「关闭」。取消中不显示关闭按钮，与「后端确实取消后才可关闭」语义一致"
+    },
+    {
+      "type": "style",
+      "desc": "状态标签取消中显示黄色 warning「正在取消中…」；footer 提示文案切换为「正在取消当前下载任务，请稍候（中断当前下载可能需要一段时间）…」"
+    },
+    {
+      "type": "chore",
+      "desc": "前端静态资源版本参数统一更新到 v1.59.5"
+    },
+    {
+      "type": "docs",
+      "desc": "README 顶部版本徽章、当前版本行与发布日期同步 v1.59.5，功能特性新增本条目；新增本版本记录"
+    },
+    {
+      "type": "test",
+      "desc": "node --check 通过；headless Chrome + CDP 真浏览器实测三态：running 显示可点「停止下载」/「下载中」标签；cancel=true 切换为 loading 禁用「正在取消中…」按钮 + warning 标签「正在取消中…」+ 取消中提示文案且无关闭按钮；status=stopped 恢复「关闭」按钮与「已停止」info 标签；截图目视确认。stopDlTask 增加取消中重复点击守卫。插件未改动"
+    }
+  ],
+  "files": [
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "README.md",
+    ".versions/1.59.5.json"
+  ]
+}

@@ -539,9 +539,17 @@ const AppRoot = {
       const z = this.dlgZipImport;
       return !z.busy && z.files.some((f) => f.status !== 'bad');
     },
-    /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */    dlTaskRunning() {
+    /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */
+    dlTaskRunning() {
       const t = this.dlgDlTask.task;
       return !!t && t.status === 'running';
+    },
+    /* v1.59.5 取消中：停止请求已受理（task.cancel=true）但后端仍在中断当前
+       下载 / 等待线程收尾。此期间必须展示「正在取消中」loading 并禁用停止
+       按钮，直到后端把 status 置为 stopped/failed 等终态为止。 */
+    dlTaskCancelling() {
+      const t = this.dlgDlTask.task;
+      return !!t && t.status === 'running' && t.cancel === true;
     },
     cfg() {
       if (!this.projectDetail) return null;
@@ -1373,6 +1381,7 @@ const AppRoot = {
       this.dlgDlTask._timer = setTimeout(() => this.dlTaskPoll(), 1000);
     },
     async stopDlTask() {
+      if (this.dlTaskCancelling()) return;   // 已在取消中：不重复发停止请求
       try {
         await ElMessageBox.confirm(
           '停止后：已下载完成的文件保留，未完成的条目终止。确认停止当前下载任务？',
@@ -1381,7 +1390,10 @@ const AppRoot = {
       } catch (_) { return; }
       try {
         await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlTask.cloud}/stop`);
-        ElMessage.info('停止请求已发送，正在中断下载…');
+        // v1.59.5 停止请求已受理：立即进入「正在取消中」loading 态（轮询也会带回
+        // 后端的 cancel=true，这里先本地置位让按钮状态零延迟切换，不傻等下一轮）
+        if (this.dlgDlTask.task) this.dlgDlTask.task.cancel = true;
+        ElMessage.info('停止请求已受理，正在取消当前下载任务…');
       } catch (e) { ElMessage.error(e.message); }
     },
     closeDlTaskDlg() {
@@ -1405,9 +1417,12 @@ const AppRoot = {
       if (status === 'failed') return 'danger';
       if (status === 'completed_with_errors') return 'warning';
       if (status === 'stopped') return 'info';
+      if (status === 'cancelling') return 'warning';   // v1.59.5 取消中
       return 'primary';
     },
     dlTaskStatusText(task) {
+      // v1.59.5 取消中优先展示：停止请求已受理但任务尚未真正终止
+      if (task.status === 'running' && task.cancel === true) return '正在取消中…';
       const map = {
         running: task.phase === 'uploading' ? '上传中' : task.phase === 'downloading' ? '下载中' : '准备中',
         completed: '已完成', completed_with_errors: '部分失败', failed: '失败', stopped: '已停止',
