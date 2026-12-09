@@ -1,0 +1,56 @@
+{
+  "version": "1.57.0",
+  "date": "2026-12-09",
+  "title": "DLVPlayer 品牌化界面：品牌素材归档、支持对话框精简与启动器改名",
+  "summary": "按 DLVPlayer（大力画质播放器）品牌规范做纯界面与标识改动，不改变任何业务功能。① 品牌素材（完整主视觉、方形图标 PNG、图标 ICO、品牌规范文档）归档到 docs/品牌资料/，前端运行时副本放 passion/web/assets/brand/；浏览器页签 favicon 改用品牌 ICO，左栏顶部以 38px 圆角品牌图标 + 电光青→紫罗兰渐变标题「DLVPlayer」替代旧 Cpu 图标与旧名称，副标题改为「大力画质播放器 · save_proj 项目库」；全局斜向水印由旧文字换成 DLVPlayer。② 「支持开发者」对话框从 520px 加宽为 760px 两栏：左侧品牌主视觉 + 一句话简介 + 大字号「免费」+ 缩小二维码，右侧品牌说明、官网「抽象吧应用」超链接与免责声明；删除冗余长文案与警告框，保留自愿捐助说明。免责声明文案压缩为 4 条，新增第三方开源署名：DLSS 画质增强集成了 Blinue/Magpie 的部分能力（GPL-3.0），附源码仓库超链接，说明本工具其余代码仍为 MIT；未升 DISCLAIMER_VERSION，已同意用户不会被强制重新确认。③ 启动器 EXE 由「启动游戏存档云备份.exe」改名为「启动器.exe」，打包脚本、更新部署与手动 ZIP 校验兼容新旧两个名称；终端标题与 README 同步品牌名。协议结论：Magpie 以独立进程方式随插件分发，已附完整 GPL-3.0 文本，属于聚合分发，主程序无需整体改用 GPL-3.0；被修改的 Magpie 组件仍须按其协议保留署名、变更说明与源码。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "品牌素材归档 docs/品牌资料/（dlvp.png、dlvp_icon.png、dlvp_icon.ico、DLVPlayer品牌规范.md），前端运行时副本放 passion/web/assets/brand/"
+    },
+    {
+      "type": "style",
+      "desc": "浏览器页签 favicon 换品牌 ICO；左栏顶部用圆角品牌图标 + 青紫渐变「DLVPlayer」标题；水印文字换成 DLVPlayer；FastAPI 文档标题改「DLVPlayer 管理接口」"
+    },
+    {
+      "type": "refactor",
+      "desc": "支持开发者对话框加宽到 760px 两栏重构：品牌一句话简介、突出「免费」、缩小二维码、官网「抽象吧应用」超链接、删除冗余声明文案"
+    },
+    {
+      "type": "docs",
+      "desc": "免责声明精简为 4 条并加入 Magpie（GPL-3.0）开源署名与源码仓库超链接；保持 DISCLAIMER_VERSION=1.36.0，不强制已同意用户重新确认"
+    },
+    {
+      "type": "chore",
+      "desc": "启动器 EXE 改名为「启动器.exe」，更新打包 / 更新部署 / 手动 ZIP 校验（兼容旧名称）与文档中相关引用"
+    },
+    {
+      "type": "docs",
+      "desc": "README 顶部品牌化、版本徽章与当前版本行同步 v1.57.0，新增品牌与 Magpie 协议说明条目"
+    }
+  ],
+  "files": [
+    "docs/品牌资料/dlvp.png",
+    "docs/品牌资料/dlvp_icon.png",
+    "docs/品牌资料/dlvp_icon.ico",
+    "docs/品牌资料/DLVPlayer品牌规范.md",
+    "passion/web/assets/brand/dlvp_icon.png",
+    "passion/web/assets/brand/dlvp_icon.ico",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "passion/app/api/misc.py",
+    "passion/app/main.py",
+    "passion/app/core/update.py",
+    "launcher/launcher.py",
+    "pack_release.py",
+    "release_publish.py",
+    "一键启动.bat",
+    "启动器.exe",
+    "README.md",
+    "docs/使用说明.md",
+    "docs/04-API接口说明文档.md",
+    "docs/05-发布打包方案.md",
+    ".versions/1.57.0.json"
+  ]
+}

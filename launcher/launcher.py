@@ -2,7 +2,7 @@
 
 构建（在临时 venv 中执行，避免污染便携运行时）：
     python -m PyInstaller --onefile --noconsole --name GameSaveCloudDisk launcher.py
-产物改名/复制为包根目录下的 启动游戏存档云备份.exe。
+产物改名/复制为包根目录下的 启动器.exe（v1.57.0 品牌化改名）。
 """
 import os
 import subprocess

@@ -1,5 +1,5 @@
 @echo off
-title GameSaveCloudDisk - 一键启动
+title DLVPlayer - 一键启动
 cd /d "%~dp0"
 
 set "PY=%~dp0python\python.exe"
@@ -23,7 +23,7 @@ if "%PROBE%"=="0" goto ALREADY
 if "%PROBE%"=="2" goto PORT_BUSY
 
 echo ==============================================
-echo   GameSaveCloudDisk
+echo   DLVPlayer
 echo   地址：http://127.0.0.1:8765/
 echo   关闭本窗口即停止服务与定时备份
 echo ==============================================

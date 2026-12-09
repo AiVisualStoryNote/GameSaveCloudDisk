@@ -11,9 +11,9 @@ from .core.scheduler import scheduler
 from .providers.base import ProviderError
 
 app = FastAPI(
-    title="GameSaveCloudDisk 游戏存档云备份管理器",
+    title="DLVPlayer 管理接口",
     version="1.1.0",
-    description="项目化管理本地存档目录，备份到百度网盘 / 夸克网盘。Swagger 可直接调试全部接口。",
+    description="DLVPlayer（大力画质播放器）管理接口：项目化本地存档目录同步到百度 / 夸克 / 迅雷网盘。Swagger 可直接调试全部接口。",
 )
 
 app.include_router(projects.router, prefix="/api")

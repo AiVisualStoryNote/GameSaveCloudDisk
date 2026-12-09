@@ -47,7 +47,7 @@ OUT_DIR = ROOT / "out_exe"
 PLUGIN_OUT = OUT_DIR / "plugins"
 FINGERPRINT_PATH = PLUGIN_OUT / ".fingerprints.json"
 MANIFEST_NAME = "plugins_manifest.json"
-EXE_NAME = "启动游戏存档云备份.exe"
+EXE_NAME = "启动器.exe"
 
 PLUGIN_ROOT = "plugins"
 APP_ZIP_TPL = "GameSaveCloudDisk_v{v}.zip"
@@ -452,12 +452,12 @@ def _manifest_payload(entries: list, app_ver: str) -> dict:
 # ---------------------------------------------------------------- 工具包构建
 def _usage_text(vnum: str) -> str:
     return (
-        "【游戏存档云备份管理器 · 使用说明】\r\n"
+        "【DLVPlayer（大力画质播放器）· 使用说明】\r\n"
         f"版本：v{vnum}\r\n\r\n"
         "1. 本压缩包必须先完整解压到电脑上任意文件夹（不要在压缩软件里直接双击运行）。\r\n"
         "   默认发布包使用 LZMA 高压缩算法，请使用 7-Zip 或 WinRAR 解压；\r\n"
         "   若系统自带解压提示不支持，请安装 7-Zip 后右键选择「7-Zip → 提取到这里」。\r\n"
-        "2. 双击「启动游戏存档云备份.exe」，会弹出一个黑色终端窗口，几秒后浏览器自动打开管理页面。\r\n"
+        "2. 双击「启动器.exe」，会弹出一个黑色终端窗口，几秒后浏览器自动打开管理页面。\r\n"
         "3. 首次打开会先弹出《免责声明》，请阅读后点「同意并使用」；不同意将停止本地服务且无法使用。\r\n"
         "4. 然后点击左上角「新建项目」创建项目 → 选择本地游戏存档目录 → 到对应网盘页签粘贴 Cookie 登录 → 选择备份目标目录 → 点击「立即备份」。\r\n"
         "5. 关闭黑色终端窗口 = 停止服务与定时备份。\r\n"

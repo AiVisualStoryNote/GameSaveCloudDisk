@@ -72,8 +72,20 @@ body {
 .main-top-space { height: 20px; }
 
 .brand { position: relative; padding: 18px 18px 12px; border-bottom: 1px solid var(--border-soft); }
-.brand .t { font-size: 15px; font-weight: 600; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; }
-.brand .t .el-icon { color: var(--primary); font-size: 18px; }
+/* v1.57.0 品牌标题：Inter/SF Pro 无衬线 SemiBold + 电光青→紫罗兰渐变（品牌规范第四/五章） */
+.brand .t {
+  font-family: Inter, "SF Pro Display", "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 17px; font-weight: 700; letter-spacing: .6px;
+  display: flex; align-items: center; gap: 10px;
+  background: linear-gradient(90deg, #35E0FF, #7B5CFF);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+}
+.brand .t .brand-logo {
+  width: 38px; height: 38px; flex: 0 0 auto; object-fit: cover;
+  border-radius: 11px; border: 1px solid rgba(53, 224, 255, .5);
+  box-shadow: 0 0 0 3px rgba(53, 224, 255, .08), 0 4px 14px rgba(5, 7, 15, .7);
+}
 .brand .s { color: var(--text-faint); font-size: 12px; margin-top: 4px; }
 .brand .v { margin-top: 8px; font-size: 12px; color: var(--text-dim); display: flex; align-items: center; gap: 5px; }
 .brand .v::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); opacity: .8; }
@@ -118,12 +130,13 @@ body {
   pointer-events: none;
   z-index: 0;
   background-repeat: repeat;
-  background-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='460' height='300'%3E%3Ctext x='230' y='155' font-size='28' font-family='serif' fill='%23999999' fill-opacity='0.055' text-anchor='middle' transform='rotate(-22 230 150)' letter-spacing='8'%3E%E7%9B%96%E4%BA%9A%E7%82%AE%E6%9F%AF%E6%A8%82%3C/text%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='460' height='300'%3E%3Ctext x='230' y='155' font-size='30' font-family='Arial,sans-serif' font-weight='700' fill='%2335E0FF' fill-opacity='0.06' text-anchor='middle' transform='rotate(-22 230 150)' letter-spacing='6'%3EDLVPlayer%3C/text%3E%3C/svg%3E");
 }
 
-/* ===== 支持开发者对话框 ===== */
+/* ===== 支持开发者对话框（v1.57.0 品牌化：青紫渐变 + 两栏精简布局） ===== */
 .donate-dialog .el-dialog__title {
-  background: linear-gradient(90deg, #ffd08a, #ff8a65 55%, #ff6b9d);
+  font-family: Inter, "SF Pro Display", "Microsoft YaHei", sans-serif;
+  background: linear-gradient(90deg, #35E0FF, #7B5CFF);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -131,80 +144,81 @@ body {
   letter-spacing: 1px;
 }
 .donate-body { text-align: center; padding: 2px 6px; }
-
-/* ===== v1.49.1 免费声明：「免费」超大、独立字体、高对比配色，一眼可见 ===== */
-.donate-free {
-  display: flex; align-items: center; justify-content: center; gap: 14px;
-  margin: 0 0 14px; padding: 10px 16px; border-radius: 14px;
-  background: linear-gradient(120deg, rgba(255, 138, 76, .18), rgba(255, 196, 0, .12));
-  border: 1.5px solid rgba(255, 149, 79, .55);
-  box-shadow: 0 6px 20px rgba(255, 120, 60, .18);
+.donate-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 20px; text-align: center; }
+.donate-main, .donate-side { min-width: 0; }
+.donate-side { text-align: left; }
+.brand-hero { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 2px 0 10px; }
+.brand-hero-icon {
+  width: 52px; height: 52px; flex: 0 0 auto; object-fit: cover;
+  border-radius: 14px; border: 1px solid rgba(53, 224, 255, .55);
+  box-shadow: 0 0 0 4px rgba(53, 224, 255, .07), 0 6px 18px rgba(5, 7, 15, .75);
 }
-.donate-free .dfb-word {
-  font-family: "STKaiti", "KaiTi", "STHeiti", "Microsoft YaHei", serif;
-  font-size: 44px; font-weight: 900; line-height: 1; letter-spacing: 3px;
-  background: linear-gradient(135deg, #ffe08a 0%, #ff8a3d 55%, #ff5a7a 100%);
+.brand-hero-text { text-align: left; line-height: 1.2; }
+.brand-hero-en {
+  font-family: Inter, "SF Pro Display", "Microsoft YaHei", sans-serif;
+  font-size: 23px; font-weight: 700; letter-spacing: .6px;
+  background: linear-gradient(90deg, #35E0FF, #7B5CFF);
   -webkit-background-clip: text; background-clip: text;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 3px 8px rgba(255, 120, 60, .45));
+}
+.brand-hero-cn { margin-top: 4px; font-size: 12px; font-weight: 500; color: #E8EDF5; letter-spacing: 2px; }
+.brand-intro { margin: 0 0 12px; font-size: 12.5px; line-height: 1.7; color: var(--text-dim); }
+.donate-side-title {
+  font-size: 13px; font-weight: 700; color: #E8EDF5; letter-spacing: .5px;
+  margin: 4px 0 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border-soft);
+}
+.donate-oneline { font-size: 12.5px; line-height: 1.8; margin: 0 0 12px; color: var(--text-dim); }
+.donate-oneline strong { color: #35E0FF; font-weight: 800; }
+.official-link {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 12px; margin-bottom: 12px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 600; text-decoration: none;
+  color: #35E0FF; border: 1px solid rgba(53, 224, 255, .4);
+  background: rgba(53, 224, 255, .08);
+  transition: background .15s, border-color .15s, transform .15s;
+}
+.official-link:hover { background: rgba(53, 224, 255, .16); border-color: #35E0FF; transform: translateY(-1px); }
+@media (max-width: 820px) {
+  .donate-grid { grid-template-columns: 1fr; gap: 10px; }
+  .donate-side { text-align: center; }
+  .disclaimer-box { text-align: left; }
+}
+
+/* 「免费」为唯一视觉重点：品牌青紫渐变大字，一眼可见 */
+.donate-free {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  margin: 0 0 12px; padding: 9px 14px; border-radius: 12px;
+  background: linear-gradient(120deg, rgba(53, 224, 255, .14), rgba(123, 92, 255, .14));
+  border: 1px solid rgba(53, 224, 255, .42);
+  box-shadow: 0 6px 20px rgba(53, 224, 255, .12);
+}
+.donate-free .dfb-word {
+  font-family: Inter, "Microsoft YaHei", sans-serif;
+  font-size: 38px; font-weight: 900; line-height: 1; letter-spacing: 2px;
+  background: linear-gradient(135deg, #35E0FF 0%, #7B5CFF 100%);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 3px 8px rgba(53, 224, 255, .35));
 }
 .donate-free .dfb-side { text-align: left; }
-.donate-free .dfb-title { font-size: 15px; font-weight: 800; color: #ffe1b0; letter-spacing: .5px; }
-.donate-free .dfb-sub { margin-top: 3px; font-size: 12px; color: #ffb98a; }
+.donate-free .dfb-title { font-size: 14px; font-weight: 800; color: #E8EDF5; letter-spacing: .5px; }
+.donate-free .dfb-sub { margin-top: 3px; font-size: 11.5px; color: var(--text-faint); }
 .donate-line1 b { font-weight: 800; }
-.donate-warn {
-  display: flex; align-items: flex-start; gap: 8px; text-align: left;
-  margin: 4px 0 14px; padding: 10px 12px; border-radius: 10px;
-  background: rgba(245, 108, 108, .10); border: 1px solid rgba(245, 108, 108, .42);
-  color: #ffb4b4; font-size: 12.5px; line-height: 1.75;
-}
-.donate-warn .el-icon { margin-top: 3px; flex-shrink: 0; color: #ff7b7b; }
-.donate-warn b { color: #ff6b6b; }
-
-/* 心跳动画：双跳节奏（跳两下→停顿），忽大忽小 + 忽明忽暗 */
-@keyframes heartbeat {
-  0%, 100% { transform: scale(1); filter: brightness(1); box-shadow: 0 4px 14px rgba(255, 107, 157, .35); }
-  10% { transform: scale(1.16); filter: brightness(1.4); box-shadow: 0 6px 24px rgba(255, 140, 130, .65); }
-  20% { transform: scale(0.98); filter: brightness(1); box-shadow: 0 4px 14px rgba(255, 107, 157, .4); }
-  30% { transform: scale(1.12); filter: brightness(1.28); box-shadow: 0 6px 22px rgba(180, 120, 240, .55); }
-  40% { transform: scale(1); filter: brightness(1); box-shadow: 0 4px 14px rgba(255, 107, 157, .35); }
-}
-/* 支持开发者对话框内的大爱心（专属类名 donate-heart，保留心跳动画；不得与顶部静态按钮类名冲突） */
-.donate-heart {
-  width: 52px; height: 52px; margin: 0 auto 12px;
-  border-radius: 50%;
-  display: flex; align-items: center; justify-content: center;
-  color: #fff;
-  font-size: 26px;
-  background: linear-gradient(135deg, #ff6b9d, #a56bf7);
-  box-shadow: 0 4px 14px rgba(255, 107, 157, .35);
-  animation: heartbeat 1.8s ease-in-out infinite;
-  will-change: transform;
-}
-.donate-heart svg { width: 1em; height: 1em; }
-/* 暖色调文案：主文案金橙→珊瑚渐变亮字，副文案柔和暖杏色 */
-.donate-line1 {
-  font-size: 13.5px; line-height: 1.8; margin: 0 0 8px; font-weight: 600;
-  background: linear-gradient(90deg, #ffcf87, #ff9a6b 55%, #ff7a8f);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-.donate-line2 { font-size: 12.5px; color: #f3c9a0; line-height: 1.7; margin: 0 0 14px; }
+/* 捐助二维码：缩小留出两栏空间，冷色边框贴合品牌 */
 .donate-qr {
-  width: 220px; margin: 0 auto;
-  padding: 10px;
-  border: 1px solid rgba(255, 150, 110, 0.35); border-radius: 14px;
+  width: 168px; margin: 0 auto;
+  padding: 8px;
+  border: 1px solid rgba(53, 224, 255, .28); border-radius: 12px;
   background: var(--card);
 }
-.donate-qr img { width: 200px; height: 200px; display: block; border-radius: 10px; object-fit: contain; background: #fff; }
-.donate-qr-fail { width: 200px; height: 200px; line-height: 200px; color: var(--text-faint); font-size: 12px; }
+.donate-qr img { width: 150px; height: 150px; display: block; border-radius: 8px; object-fit: contain; background: #fff; }
+.donate-qr-fail { width: 150px; height: 150px; line-height: 150px; color: var(--text-faint); font-size: 12px; }
 .donate-platform {
-  margin-top: 10px; font-size: 12px;
-  color: #ffb27a;
+  margin-top: 8px; font-size: 11.5px;
+  color: var(--text-faint);
   display: flex; align-items: center; justify-content: center; gap: 4px;
 }
-.donate-platform .el-icon { color: #ff8a5c; }
+.donate-platform .el-icon { color: #35E0FF; }
 
 /* Cookie 凭据：生效别名展示 */
 .ck-alias { font-family: Consolas, monospace; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
@@ -1576,7 +1590,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
    与上方暖色支持语区分：冷灰字体 + 独立描边框 + 暗色底
    ========================================================================== */
 .disclaimer-box {
-  margin-top: 18px;
+  margin-top: 0;
   padding: 12px 14px 11px;
   text-align: left;
   border: 1px solid var(--border);
@@ -1592,14 +1606,22 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 }
 .disclaimer-title .el-icon { font-size: 14px; color: var(--warn); }
 .disclaimer-text {
-  max-height: 190px; overflow-y: auto;
+  max-height: 265px; overflow-y: auto;
   white-space: pre-line;
-  font-size: 11.8px; line-height: 1.85;
-  color: #8494a8;                 /* 冷灰：与 donate-line1/2 的暖色明显不同 */
+  font-size: 11.6px; line-height: 1.7;
+  color: #8494a8;                 /* 冷灰：与支持语明显区分 */
   padding-right: 4px;
 }
 .disclaimer-text::-webkit-scrollbar { width: 6px; }
 .disclaimer-text::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+/* 第三方开源署名：Magpie（GPL-3.0）源码超链接，冷蓝强调 */
+.third-party-notice {
+  margin-top: 9px; padding-top: 9px;
+  border-top: 1px dashed var(--border-soft);
+  font-size: 11.5px; line-height: 1.75; color: #8397b3;
+}
+.third-party-notice a { color: #35E0FF; text-decoration: none; border-bottom: 1px solid rgba(53, 224, 255, .4); }
+.third-party-notice a:hover { color: #7B5CFF; border-bottom-color: #7B5CFF; }
 .disclaimer-agreed {
   display: flex; align-items: center; gap: 6px;
   margin-top: 10px; padding-top: 9px;

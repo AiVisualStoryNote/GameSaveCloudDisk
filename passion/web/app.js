@@ -3935,7 +3935,7 @@ const AppRoot = {
     /* 拼装可读报告：环境信息 + 每条错误的来源 / 位置 / 堆栈 */
     errorReportText() {
       const head = [
-        '【GameSaveCloudDisk 前端错误报告】',
+        '【DLVPlayer 前端错误报告】',
         '时间：' + new Date().toLocaleString('zh-CN', { hour12: false }),
         '版本：v' + (this.appVersion || '未知'),
         '页面：' + location.pathname,
@@ -5446,7 +5446,7 @@ const AppRoot = {
           if (Date.now() - t0 > 8 * 60 * 1000) {
             this.dlgUpd.busy = false;
             this.dlgUpd.state = 'error';
-            this.dlgUpd.error = '等待服务重启超时，请手动打开「启动游戏存档云备份.exe」重新启动服务';
+            this.dlgUpd.error = '等待服务重启超时，请手动打开「启动器.exe」重新启动服务';
             return;
           }
           setTimeout(tryOnce, 2000);
@@ -5954,7 +5954,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.56.0 加载：设置对话框（UI 窗口显示器选择）');
+console.log('[DLVPlayer] app.js v1.57.0 加载：品牌化界面（支持开发者对话框精简 + 品牌标识）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：

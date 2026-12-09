@@ -96,7 +96,9 @@ _DL_HEADERS = {"User-Agent": "GameSaveCloudDisk-Updater", "Accept": "application
 # 启动脚本名称（部署完成后由脚本直接以新控制台拉起，跳过启动器 exe）
 _START_BAT = "一键启动.bat"
 # 启动器 exe 名称（更新包内容之一，部署时最后覆盖）
-_LAUNCHER_EXE = "启动游戏存档云备份.exe"
+# v1.57.0 改名为「启动器.exe」；旧名称仅用于兼容校验历史包与部署排序
+_LAUNCHER_EXE = "启动器.exe"
+_LEGACY_LAUNCHER_EXE = "启动游戏存档云备份.exe"
 # 更新工作目录（TEMP 下独立目录：下载的 ZIP / 解压结果 / 部署脚本都放这里）
 WORK_DIR = Path(os.environ.get("TEMP", str(config.ROOT_DIR))) / "gscd_update"
 
@@ -918,7 +920,8 @@ def _write_updater_bat(new_pkg_dir: Path, wait_pid: int) -> Path:
     # 目录项在前（robocopy 耗时，趁早执行）；exe 排在文件最后（确保旧启动器进程已退出解锁）
     dirs = [p for p in pkg_root.iterdir() if p.is_dir()]
     files = [p for p in pkg_root.iterdir() if not p.is_dir()]
-    files.sort(key=lambda p: p.name == _LAUNCHER_EXE)  # False 在前，exe 排到最后
+    # False 在前，新旧名称的启动器 exe 都排到最后，避免覆盖仍被占用的旧进程文件
+    files.sort(key=lambda p: p.name in (_LAUNCHER_EXE, _LEGACY_LAUNCHER_EXE))
 
     lines = [
         "@echo off",
@@ -1050,7 +1053,8 @@ def manual_analyze_saved(token: str, path: Path, filename: str, size: int) -> di
                     error = "不是本程序的更新包（缺少 GameSaveCloudDisk 顶层目录）"
                 else:
                     core_marks = ("GameSaveCloudDisk/passion/", "GameSaveCloudDisk/python/",
-                                  "GameSaveCloudDisk/启动游戏存档云备份.exe")
+                                  "GameSaveCloudDisk/启动器.exe",
+                                  "GameSaveCloudDisk/启动游戏存档云备份.exe")  # 兼容历史工具包
                     if not any(n.startswith(core_marks) for n in names):
                         error = "这不是完整工具包（更像插件包）：未找到 passion / python / 启动器，请到官网下载 GameSaveCloudDisk_vX.Y.Z.zip"
                     else:

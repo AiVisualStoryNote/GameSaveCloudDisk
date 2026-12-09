@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>游戏存档云备份管理器</title>
+  <title>DLVPlayer</title>
+  <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.57.0">
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.56.0">
+  <link rel="stylesheet" href="/style.css?v=1.57.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -22,8 +23,8 @@
           </div>
           <span class="donate-label">捐助</span>
         </div>
-        <div class="t"><el-icon><Cpu /></el-icon>游戏存档云备份管理器</div>
-        <div class="s">GameSaveCloudDisk · save_proj 项目库</div>
+        <div class="t"><img class="brand-logo" src="/assets/brand/dlvp_icon.png?v=1.57.0" alt="DLVPlayer 品牌图标" />DLVPlayer</div>
+        <div class="s">大力画质播放器 · save_proj 项目库</div>
         <div class="v">当前版本 <span class="v-num">v{{ appVersion }}</span><el-tag v-if="updateInfo.has_update" class="upd-tag" type="warning" effect="dark" size="small" @click="openUpdateDlg" title="发现新版本，点击查看并更新">可更新 v{{ updateInfo.latest_version }}</el-tag></div>
       </div>
       <div class="aside-actions">
@@ -506,41 +507,54 @@
     </el-dialog>
 
     <!-- ============ 支持开发者 / 首次免责声明同意对话框 ============ -->
-    <el-dialog v-model="dlgDonate.visible" title="支持开发者" width="520px" align-center class="donate-dialog"
+    <el-dialog v-model="dlgDonate.visible" title="支持开发者" width="760px" align-center class="donate-dialog"
                :close-on-click-modal="dlgDonate.mode !== 'consent'"
                :close-on-press-escape="dlgDonate.mode !== 'consent'"
                :show-close="dlgDonate.mode !== 'consent'"
                @closed="onDonateClosed">
-      <div class="donate-body">
-        <div class="donate-heart">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
-        </div>
-        <!-- v1.49.1：「免费」放大加粗、独立字体与配色，一眼可见 -->
-        <div class="donate-free">
-          <span class="dfb-word">免费</span>
-          <div class="dfb-side">
-            <div class="dfb-title">本工具完全免费</div>
-            <div class="dfb-sub">不售卖 · 无付费版 · 仅接受自愿捐助</div>
+      <div class="donate-grid">
+        <div class="donate-main">
+          <!-- v1.57.0 品牌主视觉：圆角图标 + 品牌名，符合 DLVPlayer 品牌规范 -->
+          <div class="brand-hero">
+            <img class="brand-hero-icon" src="/assets/brand/dlvp_icon.png?v=1.57.0" alt="DLVPlayer 品牌图标" />
+            <div class="brand-hero-text">
+              <div class="brand-hero-en">DLVPlayer</div>
+              <div class="brand-hero-cn">大力画质播放器</div>
+            </div>
           </div>
+          <p class="brand-intro">网盘同步、云端直连播放与 AI 画质增强的桌面播放器。</p>
+          <!-- 「免费」为视觉重点：品牌青紫渐变大字 -->
+          <div class="donate-free">
+            <span class="dfb-word">免费</span>
+            <div class="dfb-side">
+              <div class="dfb-title">完全免费 · 无付费版</div>
+              <div class="dfb-sub">无需激活码，功能全部开放</div>
+            </div>
+          </div>
+          <div class="donate-qr">
+            <img v-if="donateQrUrl && !donateQrFailed" :src="donateQrUrl" alt="微信捐助二维码" @error="donateQrFailed = true" />
+            <div v-else-if="donateQrFailed" class="donate-qr-fail">二维码图片加载失败</div>
+          </div>
+          <div class="donate-platform"><el-icon><Coin /></el-icon>自愿捐助 · 微信</div>
         </div>
-        <p class="donate-line1">这是一款<b>完全免费</b>的工具：所有功能都可以直接使用，没有付费版、不需要激活码，也不存在任何「高级解锁」。如果您喜欢它、希望它持续发展，欢迎通过下方二维码<b>自愿捐助</b>支持开发者。</p>
-        <p class="donate-line2">无论是否捐助，功能与使用体验完全一致；感谢您的每一份信任与使用，这是我们继续维护下去的动力。</p>
-        <div class="donate-warn">
-          <el-icon><WarningFilled /></el-icon>
-          <span><b>请勿在任何平台付费购买本工具。</b>本工具从未在电商、网盘、论坛、社群或公众号出售，唯一接受的是本页的<b>自愿捐助</b>；若有人向您收费，请立即停止，只从官方渠道获取本工具。</span>
-        </div>
-        <div class="donate-qr">
-          <img v-if="donateQrUrl && !donateQrFailed" :src="donateQrUrl" alt="微信捐赠二维码" @error="donateQrFailed = true" />
-          <div v-else-if="donateQrFailed" class="donate-qr-fail">二维码图片加载失败</div>
-        </div>
-        <div class="donate-platform"><el-icon><Coin /></el-icon>微信平台</div>
 
-        <!-- v1.36.0 免责声明：独立框、冷灰字体，与上方支持语明显区分 -->
-        <div class="disclaimer-box">
-          <div class="disclaimer-title"><el-icon><Warning /></el-icon>免责声明</div>
-          <div class="disclaimer-text">{{ disclaimer.text }}</div>
-          <div v-if="disclaimer.agreed && dlgDonate.mode === 'normal'" class="disclaimer-agreed">
-            <el-icon><CircleCheckFilled /></el-icon>用户已同意
+        <div class="donate-side">
+          <div class="donate-side-title">关于 DLVPlayer</div>
+          <p class="donate-oneline">所有功能<strong>免费</strong>使用，是否捐助不影响任何体验。请勿在任何平台付费购买本工具。</p>
+          <a class="official-link" href="https://www.winvpet.top/" target="_blank" rel="noopener noreferrer" title="在新窗口打开官方网站">
+            <el-icon><Link /></el-icon>官方网站 · 抽象吧应用
+          </a>
+          <div class="disclaimer-box">
+            <div class="disclaimer-title"><el-icon><Warning /></el-icon>免责声明</div>
+            <div class="disclaimer-text">{{ disclaimer.text }}</div>
+            <div class="third-party-notice">
+              DLSS 画质增强集成了开源项目
+              <a href="https://github.com/Blinue/Magpie" target="_blank" rel="noopener noreferrer" title="查看 Magpie 开源项目源码">Magpie</a>
+              （GPL-3.0）的部分能力，遵循其协议保留署名与源码链接；本工具其余代码为 MIT 许可。
+            </div>
+            <div v-if="disclaimer.agreed && dlgDonate.mode === 'normal'" class="disclaimer-agreed">
+              <el-icon><CircleCheckFilled /></el-icon>用户已同意
+            </div>
           </div>
         </div>
       </div>
