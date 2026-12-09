@@ -891,19 +891,31 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .plug-ver { font-size: 11px; color: var(--text-faint); font-family: Consolas, "Courier New", monospace; }
 .plug-ver-none { color: var(--text-faint); font-style: italic; }
 .plug-arrow { font-size: 11px; color: var(--text-faint); }
+/* v1.55.0 状态色规范：灰=无需操作 / 琥珀=待安装（醒目但非绿） / 绿=可更新 / 灰蓝=外部插件 */
 .plug-ver-new {
   font-size: 11px; font-weight: 600; font-family: Consolas, "Courier New", monospace;
-  color: #e6a23c; background: rgba(230, 162, 60, .14);
+  color: #7ee2a8; background: rgba(46, 190, 112, .16);
   border-radius: 4px; padding: 0 5px; line-height: 16px;
 }
 .plug-tag {
   font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: 4px;
-  border: 1px solid transparent; white-space: nowrap;
+  border: 1px solid transparent; white-space: nowrap; font-weight: 600;
 }
-.plug-tag.tag-install { color: #8ea6c0; background: rgba(142, 166, 192, .12); border-color: rgba(142, 166, 192, .28); }
-.plug-tag.tag-upgrade { color: #e6a23c; background: rgba(230, 162, 60, .14); border-color: rgba(230, 162, 60, .32); }
-.plug-tag.tag-none { color: #67c23a; background: rgba(103, 194, 58, .12); border-color: rgba(103, 194, 58, .28); }
-.plug-tag.tag-external { color: var(--text-faint); background: rgba(255, 255, 255, .05); border-color: var(--border-soft); }
+.plug-tag.tag-install {
+  color: #ffc46b; background: rgba(255, 168, 46, .16); border-color: rgba(255, 176, 64, .48);
+  box-shadow: 0 0 0 1px rgba(255, 176, 64, .10);
+}
+.plug-tag.tag-upgrade {
+  color: #7ee2a8; background: rgba(46, 190, 112, .16); border-color: rgba(64, 200, 124, .45);
+}
+.plug-tag.tag-none {
+  color: #8794a6; background: rgba(135, 148, 166, .10); border-color: rgba(135, 148, 166, .22);
+  font-weight: 500; opacity: .85;
+}
+.plug-tag.tag-external {
+  color: var(--text-faint); background: rgba(255, 255, 255, .05);
+  border-color: var(--border-soft); font-weight: 500;
+}
 .plug-row-desc {
   margin-top: 4px; font-size: 11px; line-height: 1.6; color: var(--text-faint);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -929,6 +941,59 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 @media (max-width: 760px) {
   .upd-source-grid.plug-grid { grid-template-columns: 1fr; }
 }
+
+/* ===== v1.55.0 手动更新：ZIP 拖拽导入（插件批量 / 工具包单选共用） ===== */
+.zip-manual-btn { color: var(--primary) !important; border-color: rgba(74, 158, 255, .45) !important; }
+.zip-manual-btn:hover { background: rgba(74, 158, 255, .10) !important; }
+.zip-manual-btn .el-icon { margin-right: 2px; }
+.zip-imp-tip { font-size: 12px; line-height: 1.75; color: var(--text-dim); margin-bottom: 14px; }
+.zip-dl-card {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 14px;
+  border-radius: 12px; border: 1px solid rgba(74, 158, 255, .42);
+  background: linear-gradient(135deg, rgba(74, 158, 255, .14), rgba(74, 158, 255, .04));
+}
+.zip-dl-icon {
+  width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(74, 158, 255, .18); color: var(--primary); font-size: 18px;
+}
+.zip-dl-main { flex: 1; min-width: 0; }
+.zip-dl-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 3px; }
+.zip-dl-desc { font-size: 11.5px; line-height: 1.6; color: var(--text-dim); }
+.zip-dl-link { display: inline-block; margin-top: 5px; font-size: 11px; color: var(--primary); word-break: break-all; text-decoration: none; }
+.zip-dl-link:hover { text-decoration: underline; }
+.zip-drop {
+  border: 1.5px dashed rgba(74, 158, 255, .48); border-radius: 14px;
+  padding: 26px 18px; text-align: center; cursor: pointer;
+  background: rgba(74, 158, 255, .035);
+  transition: border-color .18s ease, background .18s ease, transform .18s ease;
+}
+.zip-drop:hover, .zip-drop.is-dragover {
+  border-color: var(--primary); background: rgba(74, 158, 255, .12); transform: translateY(-1px);
+}
+.zip-drop.is-busy { opacity: .6; pointer-events: none; }
+.zip-drop-icon { font-size: 34px; color: var(--primary); }
+.zip-drop-title { font-size: 14px; font-weight: 600; color: var(--text); margin-top: 8px; }
+.zip-drop-sub { font-size: 12px; color: var(--text-faint); margin-top: 5px; }
+.zip-drop-link { color: var(--primary); font-weight: 600; }
+.zip-hidden-input { display: none; }
+.zip-file-head { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 6px; font-size: 12px; color: var(--text-dim); }
+.zip-file-list { max-height: 190px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.zip-file-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--border-soft); }
+.zip-file-row:last-child { border-bottom: none; }
+.zip-file-row.is-bad { background: rgba(230, 90, 90, .07); }
+.zip-file-icon { font-size: 18px; color: var(--text-faint); flex-shrink: 0; }
+.zip-file-row.is-ok .zip-file-icon { color: #4ac87e; }
+.zip-file-row.is-bad .zip-file-icon { color: #e66a5a; }
+.zip-file-main { flex: 1; min-width: 0; }
+.zip-file-name { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zip-file-meta { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+.zip-ok { color: #4ac87e; }
+.zip-bad { color: #e6907f; }
+.zip-pending { color: var(--text-faint); }
+.zip-imp-foot { display: flex; align-items: flex-start; gap: 6px; margin-top: 12px; font-size: 11.5px; line-height: 1.6; color: var(--text-faint); }
+.zip-imp-foot .el-icon { color: var(--primary); margin-top: 2px; flex-shrink: 0; }
+
 
 /* ===== 视频下载器（网盘页签内置，三页签独立） ===== */
 .card-dl { border: 1px solid rgba(74, 158, 255, 0.28); }

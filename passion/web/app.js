@@ -115,6 +115,29 @@ async function api(method, url, body) {
   }
   return j;
 }
+/* v1.55.0 手动更新：ZIP 以 raw body 流式上传（插件包可达 400MB，
+   绝不走 JSON / base64，避免浏览器内存爆掉）；文件名放在 ASCII header 里。 */
+async function uploadManualZip(file, kind) {
+  const url = kind === 'update' ? '/api/update/manual/upload' : '/api/plugins/manual/upload';
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-GSCD-Filename': encodeURIComponent(file.name || 'package.zip'),
+    },
+    body: file,
+  });
+  let j = {};
+  try { j = await r.json(); } catch (e) { /* ignore */ }
+  if (!r.ok) {
+    const msg = (j.detail && j.detail.message) || j.message || ('HTTP ' + r.status);
+    const err = new Error(msg);
+    err.code = (j.detail && j.detail.code) || '';
+    err.status = r.status;
+    throw err;
+  }
+  return j;
+}
 const KEY_FIELDS = {
   baidu: { required: ['BDUSS'], optional: ['STOKEN', 'PTOKEN'] },
   quark: { required: ['__pus', '__puus', '__kp'], optional: ['kps', 'sign', 'vcode'] },
@@ -266,6 +289,11 @@ const AppRoot = {
         visible: false, state: 'idle', percent: 0, downloaded: 0, total: 0, message: '',
         error: '', logs: [], busy: false, source: 'baidu', index: 0, count: 0,
         current: '', done: [], failed: [],
+      },
+      /* v1.55.0 手动更新：插件批量 / 工具包单选共用一套拖拽导入面板 */
+      dlgZipImport: {
+        visible: false, kind: 'plugin', single: false,
+        files: [], busy: false, dragover: false,
       },
       consistencyChecking: { baidu: false, quark: false, xunlei: false },  // 一致性校验进行中标记
       dragProj: null,               // 项目拖拽中：{ name, starred }
@@ -496,6 +524,13 @@ const AppRoot = {
       }
       if (!this.pickedCount) return '请至少勾选一个插件。';
       return '确定后会把所选插件包转存到你自己的' + s.name + '根目录（并清理该插件的旧版本包），下载完成后自动安装并生效。安装过程不可中断。';
+    },
+    zipImportTitle() {
+      return this.dlgZipImport.kind === 'update' ? '手动更新 · 工具包' : '手动更新 · 插件';
+    },
+    zipImportCanConfirm() {
+      const z = this.dlgZipImport;
+      return !z.busy && z.files.some((f) => f.status !== 'bad');
     },
     /* 下载任务是否进行中：供下载任务对话框 footer 切换「停止 / 关闭」按钮 */    dlTaskRunning() {
       const t = this.dlgDlTask.task;
@@ -5245,9 +5280,13 @@ const AppRoot = {
         this.dlgUpdate.loading = false;
       }
     },
+    /* v1.55.0：手动更新不再直接打开官网新页签，改为与插件手动更新一致的
+       「拖拽 / 选择本地 ZIP → 列表预览 → 确定后进度条 + 日志」流程。
+       官网下载地址改为对话框顶部的醒目卡片，由用户按需点击前往下载。 */
     goManualUpdate() {
-      // 新页签打开官网工具页：用户在「常用工具」分类搜索应用名自行下载
-      window.open(this.MANUAL_URL, '_blank');
+      this.dlgUpdate.visible = false;
+      this.dlgUpd.visible = false;
+      this.openZipImport('update');
     },
     confirmUpdate() {
       if (!this.canConfirmUpdate) return;
@@ -5451,6 +5490,166 @@ const AppRoot = {
       if (p.action === 'none') return '已是最新';
       return '本地插件';
     },
+    /* ---------- v1.55.0 手动更新：本地 ZIP 拖拽 / 选择 → 预览 → 安装 ---------- */
+    openManualPlugin() {
+      this.dlgPlugin.visible = false;
+      this.openZipImport('plugin');
+    },
+    openZipImport(kind) {
+      this._zipBlob = {};
+      this.dlgZipImport = {
+        visible: true, kind, single: kind === 'update',
+        files: [], busy: false, dragover: false,
+      };
+    },
+    zipImportBack() {
+      const kind = this.dlgZipImport.kind;
+      this.dlgZipImport.visible = false;
+      if (kind === 'plugin') this.openPluginDlg();
+      else this.dlgUpdate.visible = true;
+    },
+    openManualDownload() {
+      window.open(this.MANUAL_URL, '_blank');
+    },
+    zipImportPick() {
+      if (this.dlgZipImport.busy) return;
+      const el = this.$refs.zipFileInput;
+      if (el) el.click();
+    },
+    onZipInputChange(e) {
+      this.addZipFiles(e.target.files);
+      e.target.value = '';   // 允许再次选择同一个文件
+    },
+    onZipDrop(e) {
+      this.dlgZipImport.dragover = false;
+      if (this.dlgZipImport.busy) return;
+      this.addZipFiles(e.dataTransfer && e.dataTransfer.files);
+    },
+    addZipFiles(list) {
+      const z = this.dlgZipImport;
+      if (!list || !list.length) return;
+      let arr = Array.from(list);
+      if (z.single && arr.length > 1) {
+        ElMessage.info('工具包更新只需选择一个 ZIP，已自动保留第一个');
+        arr = arr.slice(0, 1);
+      }
+      const zips = arr.filter((f) => /\.zip$/i.test(f.name || ''));
+      const skipped = arr.length - zips.length;
+      if (skipped) ElMessage.warning('已忽略 ' + skipped + ' 个非 ZIP 文件');
+      if (!zips.length) return;
+      this._zipBlob = this._zipBlob || {};
+      if (z.single) { z.files = []; this._zipBlob = {}; }
+      zips.forEach((f) => {
+        const key = (f.name || '') + '::' + f.size;
+        if (z.files.some((x) => x.key === key)) return;
+        const id = 'zf' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        this._zipBlob[id] = f;   // File 放非响应式容器，避免被 Vue 代理
+        z.files.push({ id, key, name: f.name, size: f.size, status: 'pending',
+                       token: '', error: '', version: '', plugin_id: '', plugin_name: '' });
+      });
+    },
+    clearZipFiles() {
+      if (this.dlgZipImport.busy) return;
+      this.dlgZipImport.files = [];
+      this._zipBlob = {};
+    },
+    removeZipFile(i) {
+      const z = this.dlgZipImport;
+      if (z.busy) return;
+      const f = z.files[i];
+      if (f && this._zipBlob) delete this._zipBlob[f.id];
+      z.files.splice(i, 1);
+    },
+    zipEsc(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g,
+        (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    },
+    async zipImportConfirm() {
+      const z = this.dlgZipImport;
+      if (z.busy || !z.files.length) return;
+      z.busy = true;
+      try {
+        const targets = z.files.filter((f) => f.status === 'pending');
+        for (const f of targets) {
+          f.status = 'uploading';
+          try {
+            const j = await uploadManualZip(this._zipBlob[f.id], z.kind);
+            f.status = j.ok ? 'ok' : 'bad';
+            f.token = j.token || '';
+            f.error = j.error || '';
+            f.version = j.version || '';
+            f.plugin_id = j.plugin_id || '';
+            f.plugin_name = j.plugin_name || '';
+          } catch (e) {
+            f.status = 'bad';
+            f.error = e.message || '上传失败';
+          }
+        }
+        const bad = z.files.filter((f) => f.status === 'bad');
+        const ok = z.files.filter((f) => f.status === 'ok');
+        if (bad.length) {
+          const what = z.kind === 'update' ? '工具包' : '插件包';
+          const html = '<div style="line-height:1.8">以下压缩包无法解析，可能不是本程序的' + what + '：<br/>'
+            + bad.map((f) => '<div style="margin:4px 0">• <b>' + this.zipEsc(f.name) + '</b>'
+              + '<br/><span style="color:#9099a8;font-size:12px">' + this.zipEsc(f.error) + '</span></div>').join('')
+            + '</div>';
+          if (!ok.length) {
+            await ElMessageBox.alert(html, '无法解析的压缩包', {
+              confirmButtonText: '返回修改', dangerouslyUseHTMLString: true, type: 'error',
+            });
+            return;
+          }
+          try {
+            await ElMessageBox.confirm(
+              html + '<div style="margin-top:10px">是否仍然安装其余 <b>' + ok.length + '</b> 个有效包？</div>',
+              '部分压缩包无法解析',
+              { confirmButtonText: '仍要安装 ' + ok.length + ' 个', cancelButtonText: '返回修改',
+                dangerouslyUseHTMLString: true, type: 'warning' }
+            );
+          } catch (_) { return; }
+        }
+        if (!ok.length) return;
+        if (z.kind === 'update') await this.startUpdateManualApply(ok[0].token);
+        else await this.startPluginManualInstall(ok.map((f) => f.token));
+      } finally {
+        z.busy = false;
+      }
+    },
+    async startPluginManualInstall(tokens) {
+      this.dlgZipImport.visible = false;
+      this.dlgPlugRun = {
+        visible: true, state: 'running', percent: 0, downloaded: 0, total: 0,
+        message: '正在准备安装本地插件包…', error: '', logs: [], busy: true,
+        source: 'manual', index: 0, count: tokens.length, current: '', done: [], failed: [],
+      };
+      try {
+        await api('POST', '/api/plugins/manual/install', { tokens });
+      } catch (e) {
+        this.dlgPlugRun.busy = false;
+        this.dlgPlugRun.state = 'error';
+        this.dlgPlugRun.error = e.message;
+        return;
+      }
+      this.pollPluginInstall();
+    },
+    async startUpdateManualApply(token) {
+      this.dlgZipImport.visible = false;
+      this.dlgUpd = {
+        visible: true, state: 'downloading', percent: 0, downloaded: 0, total: 0,
+        message: '正在载入手动选择的更新包…', error: '', applyFailed: false,
+        busy: true, source: 'manual', logs: [],
+      };
+      try {
+        await api('POST', '/api/update/manual/apply', { token });
+      } catch (e) {
+        this.dlgUpd.busy = false;
+        this.dlgUpd.state = 'error';
+        this.dlgUpd.error = e.message;
+        return;
+      }
+      this.pollUpdate();
+    },
+
     gotoCookieForPlugin() {
       const s = this.dlgPlugin.source;
       this.dlgPlugin.visible = false;
@@ -5533,6 +5732,12 @@ const AppRoot = {
     retryFailedPlugins() {
       const ids = (this.dlgPlugRun.failed || []).map((f) => f.id);
       if (!ids.length) return;
+      if (this.dlgPlugRun.source === 'manual') {
+        this.dlgPlugRun.visible = false;
+        ElMessage.info('手动安装用的临时包已清理，请重新选择 ZIP 文件');
+        this.openManualPlugin();
+        return;
+      }
       const src = this.dlgPlugRun.source;
       this.dlgPlugRun.visible = false;
       this.startPluginInstall(src, ids);

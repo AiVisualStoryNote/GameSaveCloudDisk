@@ -28,6 +28,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -699,3 +700,225 @@ def _worker(source: str, targets: list) -> None:
         _log(f"插件安装失败：{msg}")
         with _lock:
             _state.update(state="error", error=msg, message="插件安装失败")
+
+# ---------------------------------------------------------------- 手动更新：本地 ZIP（v1.55.0）
+# 用户在「手动更新」里拖入自行下载的插件包；ZIP 经 raw body 流式上传落盘，
+# 先解析结构给出预览，确定后再由本模块安装。临时文件只用随机 token 命名，
+# 绝不采用用户提供的文件名拼路径，避免路径穿越。
+MANUAL_DIR = Path(os.environ.get("TEMP", str(config.ROOT_DIR))) / "gscd_manual_zips"
+_MANUAL_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_manual_files: dict = {}
+_manual_lock = threading.Lock()
+
+
+def manual_cleanup(max_age: float = 7200.0) -> None:
+    "清理两小时前残留的上传包，避免 TEMP 无限堆积。"
+    try:
+        MANUAL_DIR.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        for p in MANUAL_DIR.glob("*.zip"):
+            try:
+                if now - p.stat().st_mtime > max_age:
+                    p.unlink(missing_ok=True)
+                    with _manual_lock:
+                        _manual_files.pop(p.stem, None)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def manual_new_token():
+    "分配随机 token 与落盘路径（供 API 层流式写盘）。"
+    manual_cleanup()
+    token = uuid.uuid4().hex
+    MANUAL_DIR.mkdir(parents=True, exist_ok=True)
+    return token, MANUAL_DIR / (token + ".zip")
+
+
+def manual_analyze_saved(token: str, path: Path, filename: str, size: int) -> dict:
+    """校验已落盘 ZIP 是否为本程序插件包；不合法时删除临时文件并返回 ok=False。
+
+    v1.55.0：校验错误只记录 message，绝不在此处 unlink——临时文件在
+    ``with ZipFile`` 块内仍处于打开状态，Windows 上删除会抛 PermissionError，
+    反而把「不是本程序插件包」等有用提示覆盖成「压缩包损坏」。
+    统一在 ZipFile 完全关闭后再删一次。
+    """
+    rec = {"token": token, "name": filename, "size": int(size)}
+    error, info = "", {}
+
+    if size <= 0:
+        error = "文件为空，请确认压缩包完整"
+    elif not zipfile.is_zipfile(path):
+        error = "不是有效的 ZIP 压缩包"
+    else:
+        try:
+            with zipfile.ZipFile(path) as zf:
+                names = zf.namelist()
+                if not names:
+                    error = "压缩包内没有文件"
+                else:
+                    ids = set()
+                    for n in names:
+                        if n.startswith("/") or "\\" in n or ".." in n.split("/"):
+                            error = "压缩包包含非法路径"
+                            break
+                        m = re.match(r"^GameSaveCloudDisk/plugins/([^/]+)/", n)
+                        if not m:
+                            error = "不是本程序的插件包（缺少 GameSaveCloudDisk/plugins/<id>/ 结构），请确认选的是 GameSaveCloudDisk_Plugin_*.zip"
+                            break
+                        ids.add(m.group(1))
+                    if not error:
+                        if len(ids) != 1:
+                            error = "压缩包内混入了多个插件目录，无法识别"
+                        else:
+                            pid = next(iter(ids))
+                            if not _MANUAL_ID_RE.match(pid):
+                                error = "插件 id 非法"
+                            else:
+                                meta_name = "GameSaveCloudDisk/plugins/" + pid + "/plugin.json"
+                                if meta_name not in names:
+                                    error = "插件包缺少 plugin.json"
+                                else:
+                                    try:
+                                        meta = json.loads(zf.read(meta_name).decode("utf-8"))
+                                    except Exception:
+                                        error = "plugin.json 无法解析"
+                                    else:
+                                        if not isinstance(meta, dict):
+                                            error = "plugin.json 格式不正确"
+                                        elif str(meta.get("id") or pid) != pid:
+                                            error = "plugin.json 的 id 与包内目录不一致"
+                                        else:
+                                            info = {
+                                                "plugin_id": pid,
+                                                "plugin_name": str(meta.get("name") or pid),
+                                                "version": str(meta.get("version") or ""),
+                                            }
+        except (zipfile.BadZipFile, OSError) as e:
+            error = "压缩包损坏：" + e.__class__.__name__
+
+    if error:
+        # 此时 ZipFile 已关闭，删除不会触发 Windows 文件占用错误
+        path.unlink(missing_ok=True)
+        return dict(rec, ok=False, error=error)
+    with _manual_lock:
+        _manual_files[token] = dict(rec, **info)
+    return dict(rec, ok=True, **info)
+
+
+def manual_start(tokens: list) -> dict:
+    "启动本地 ZIP 插件安装（后台线程），复用 _state / status 与前端轮询。"
+    with _manual_lock:
+        entries, seen = [], set()
+        for t in tokens:
+            rec = _manual_files.get(str(t))
+            if rec and rec["token"] not in seen:
+                seen.add(rec["token"])
+                entries.append(dict(rec))
+    if not entries:
+        raise PluginInstallError("没有可安装的插件包，请重新选择 ZIP 文件")
+    with _lock:
+        if _state["state"] == "running":
+            raise PluginInstallError("插件安装已在进行中，请勿重复操作")
+        _state.update({
+            "state": "running", "percent": 0, "downloaded": 0, "total": 0,
+            "message": "正在准备安装本地插件包…", "error": "", "source": "manual",
+            "current": "", "index": 0, "count": len(entries), "done": [], "failed": [],
+            "deleted": [], "logs": [],
+        })
+        threading.Thread(target=_manual_worker, args=(entries,), daemon=True).start()
+    _log("手动更新：共 " + str(len(entries)) + " 个本地插件包")
+    return status()
+
+
+def _manual_worker(entries: list) -> None:
+    "逐个校验 / 解压 / 覆盖安装本地插件包，进度与日志写入 _state。"
+    total = len(entries)
+    done_ids, failed, installed = [], [], {}
+    span = 92.0 / total
+    try:
+        for idx, rec in enumerate(entries, 1):
+            pid = rec["plugin_id"]
+            path = MANUAL_DIR / (rec["token"] + ".zip")
+            with _lock:
+                _state["current"] = pid
+                _state["index"] = idx
+            base = 6 + (idx - 1) * span
+            _log("[" + str(idx) + "/" + str(total) + "] 手动安装 " + rec["plugin_name"]
+                 + " → v" + (rec["version"] or "未知"))
+            try:
+                if not path.is_file():
+                    raise PluginInstallError("临时插件包已失效，请重新选择文件")
+                _stage(int(base + 1), "正在校验 " + pid + " 插件包…")
+                with zipfile.ZipFile(path) as zf:
+                    inner = "GameSaveCloudDisk/plugins/" + pid + "/"
+                    if not any(n.startswith(inner) for n in zf.namelist()):
+                        raise PluginInstallError("插件包结构异常（缺少 " + inner + "）")
+                    bad_file = zf.testzip()
+                    if bad_file is not None:
+                        raise PluginInstallError("插件包校验失败：" + bad_file)
+                    work = WORK_DIR / ("manual_" + rec["token"][:8])
+                    shutil.rmtree(work, ignore_errors=True)
+                    extract = work / "extract"
+                    zf.extractall(extract)
+                _stage(int(base + span - 3), "正在安装 " + pid + "…")
+                src_dir = extract / "GameSaveCloudDisk" / "plugins" / pid
+                files, _ = _install_plugin_dir(pid, src_dir)
+                _post_apply(pid)
+                ver = rec["version"] or (_parse_name(rec["name"])[1] or "")
+                installed[pid] = {
+                    "version": ver, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "source": "manual", "files": files,
+                }
+                done_ids.append(pid)
+                _log("[" + str(idx) + "/" + str(total) + "] " + pid + " v" + ver
+                     + " 安装完成（" + str(files) + " 个文件）")
+                shutil.rmtree(work, ignore_errors=True)
+            except PluginInstallError as e:
+                failed.append({"id": pid, "error": str(e)})
+                _log("[" + str(idx) + "/" + str(total) + "] " + pid + " 失败：" + str(e))
+            except Exception as e:
+                failed.append({"id": pid, "error": e.__class__.__name__ + ": " + str(e)})
+                _log("[" + str(idx) + "/" + str(total) + "] " + pid + " 失败："
+                     + e.__class__.__name__ + ": " + str(e))
+        if done_ids:
+            summary = _hot_reload()
+            if summary.get("error"):
+                _log("热重载提示：" + summary["error"])
+            else:
+                _log("插件已热重载，界面刷新后即可使用")
+            prev = (installed_info().get("plugins") or {})
+            prev.update(installed)
+            _save_installed(prev)
+        with _lock:
+            _state["done"] = done_ids
+            _state["failed"] = failed
+        if failed and not done_ids:
+            raise PluginInstallError("；".join(f["id"] + "：" + f["error"] for f in failed[:2]))
+        if failed:
+            with _lock:
+                _state.update(state="error", percent=100,
+                              error="部分插件安装失败：" + "；".join(f["id"] + "：" + f["error"] for f in failed[:2]),
+                              message="部分插件安装失败")
+            _log("部分插件安装失败，可稍后重试失败的插件")
+            return
+        with _lock:
+            _state.update(state="done", percent=100,
+                          message="已完成 " + str(len(done_ids)) + " 个插件的安装")
+        _log("全部完成：" + str(len(done_ids)) + " 个插件")
+    except PluginInstallError as e:
+        _log("插件安装失败：" + str(e))
+        with _lock:
+            _state.update(state="error", error=str(e), message="插件安装失败")
+    except Exception as e:
+        msg = e.__class__.__name__ + ": " + str(e)
+        _log("插件安装失败：" + msg)
+        with _lock:
+            _state.update(state="error", error=msg, message="插件安装失败")
+    finally:
+        for rec in entries:
+            (MANUAL_DIR / (rec["token"] + ".zip")).unlink(missing_ok=True)
+            with _manual_lock:
+                _manual_files.pop(rec["token"], None)
+

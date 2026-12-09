@@ -1,7 +1,8 @@
 """自动更新 API：版本检查、渠道状态、下载、进度轮询、部署重启。"""
+import urllib.parse
 from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 
 from ..core import update as update_core
 
@@ -56,3 +57,38 @@ def update_apply():
         return {"exiting": True}
     except update_core.UpdateError as e:
         _err(e, 409)
+
+
+# ---------------------------------------------------------------- 手动更新：本地工具包 ZIP（v1.55.0）
+@router.post("/update/manual/upload")
+async def update_manual_upload(request: Request):
+    "流式接收一个工具包 ZIP（raw body），只校验结构并展示，不立即安装。"
+    filename = urllib.parse.unquote(request.headers.get("x-gscd-filename") or "update.zip")
+    token, dest = update_core.manual_new_token()
+    size = 0
+    try:
+        with open(dest, "wb") as f:
+            async for chunk in request.stream():
+                if chunk:
+                    f.write(chunk)
+                    size += len(chunk)
+    except Exception as e:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail={
+            "code": "UPDATE_ERROR", "message": "接收压缩包失败：" + str(e),
+        })
+    return update_core.manual_analyze_saved(token, dest, filename, size)
+
+
+@router.post("/update/manual/apply")
+def update_manual_apply(body: Optional[dict] = Body(default=None)):
+    "确定更新升级：按 token 载入已上传 ZIP，后台解压校验 → ready → 前端自动 apply。"
+    token = str((body or {}).get("token") or "")
+    if not token:
+        raise HTTPException(status_code=400, detail={
+            "code": "UPDATE_ERROR", "message": "缺少 token 参数",
+        })
+    try:
+        return update_core.start_manual(token)
+    except update_core.UpdateError as e:
+        _err(e, 409 if "进行中" in str(e) else 400)

@@ -1150,7 +1150,7 @@
       </div>
       <template #footer>
         <el-button @click="dlgUpdate.visible = false">稍后再说</el-button>
-        <el-button link type="info" @click="goManualUpdate">手动更新</el-button>
+        <el-button link type="info" @click="goManualUpdate"><el-icon><UploadFilled /></el-icon>&nbsp;手动更新</el-button>
         <el-button type="primary" :disabled="!canConfirmUpdate" @click="confirmUpdate">确定升级</el-button>
       </template>
     </el-dialog>
@@ -1180,8 +1180,14 @@
       </div>
       <template #footer>
         <template v-if="dlgUpd.state === 'error'">
-          <el-button @click="goManualUpdate">手动更新</el-button>
-          <el-button type="primary" @click="startAutoUpdate(dlgUpd.source)">重新下载</el-button>
+          <template v-if="dlgUpd.source === 'manual'">
+            <el-button @click="dlgUpd.visible = false">关闭</el-button>
+            <el-button type="primary" @click="goManualUpdate">重新选择更新包</el-button>
+          </template>
+          <template v-else>
+            <el-button @click="goManualUpdate">手动更新</el-button>
+            <el-button type="primary" @click="startAutoUpdate(dlgUpd.source)">重新下载</el-button>
+          </template>
         </template>
         <template v-else-if="dlgUpd.applyFailed">
           <el-button @click="dlgUpd.visible = false">稍后再说</el-button>
@@ -1215,7 +1221,7 @@
             <div class="plug-row-title">
               <span class="plug-name">{{ p.name }}</span>
               <span class="plug-ver" v-if="p.installed">v{{ p.installed }}</span>
-              <span class="plug-ver plug-ver-none" v-else>未安装</span>
+              <span class="plug-ver plug-ver-none" v-else-if="p.action !== 'install'">未安装</span>
               <span class="plug-arrow" v-if="p.action === 'upgrade'">→</span>
               <span class="plug-ver-new" v-if="p.action === 'upgrade'">v{{ p.target }}</span>
               <span class="plug-tag" :class="'tag-' + p.action">{{ pluginStatusText(p) }}</span>
@@ -1263,6 +1269,9 @@
       </div>
       <template #footer>
         <el-button @click="dlgPlugin.visible = false">取消</el-button>
+        <el-button class="zip-manual-btn" @click="openManualPlugin">
+          <el-icon><UploadFilled /></el-icon>&nbsp;手动更新
+        </el-button>
         <el-button type="primary" :disabled="!canConfirmPlugin" :loading="dlgPlugin.loading" @click="confirmPluginInstall">
           安装所选插件
         </el-button>
@@ -1315,6 +1324,72 @@
         </template>
       </template>
     </el-dialog>
+
+    <!-- ============ 手动更新（插件批量 / 工具包单选，v1.55.0） ============ -->
+    <el-dialog v-model="dlgZipImport.visible" :title="zipImportTitle" width="620px" align-center
+               :close-on-click-modal="false" @closed="dlgZipImport.dragover = false">
+      <div class="zip-dl-card" v-if="dlgZipImport.kind === 'update'">
+        <div class="zip-dl-icon"><el-icon><Link /></el-icon></div>
+        <div class="zip-dl-main">
+          <div class="zip-dl-title">官方下载地址 · 最新版工具包</div>
+          <div class="zip-dl-desc">请先到官网下载完整工具包 ZIP（GameSaveCloudDisk_vX.Y.Z.zip）；若已下载好，直接拖到下方区域即可。</div>
+          <a class="zip-dl-link" :href="MANUAL_URL" target="_blank" rel="noopener" @click.stop>{{ MANUAL_URL }}</a>
+        </div>
+        <el-button type="primary" plain size="small" @click="openManualDownload">
+          <el-icon><Promotion /></el-icon>&nbsp;前往下载
+        </el-button>
+      </div>
+      <div class="zip-imp-tip" v-else>
+        适用于已自行下载插件包（GameSaveCloudDisk_Plugin_*.zip）的场景：可一次拖入多个插件包，确认后统一安装或覆盖更新，无需网盘 Cookie。
+      </div>
+
+      <div class="zip-drop" :class="{ 'is-dragover': dlgZipImport.dragover, 'is-busy': dlgZipImport.busy }"
+           @dragenter.prevent="dlgZipImport.dragover = true"
+           @dragover.prevent="dlgZipImport.dragover = true"
+           @dragleave.prevent="dlgZipImport.dragover = false"
+           @drop.prevent="onZipDrop" @click="zipImportPick">
+        <el-icon class="zip-drop-icon"><UploadFilled /></el-icon>
+        <div class="zip-drop-title">拖拽 ZIP 压缩包到此处</div>
+        <div class="zip-drop-sub">或 <span class="zip-drop-link">点击选择文件</span>（{{ dlgZipImport.single ? '仅支持选择一个' : '支持同时选择多个' }}）</div>
+        <input ref="zipFileInput" type="file" accept=".zip" :multiple="!dlgZipImport.single"
+               class="zip-hidden-input" @click.stop @change="onZipInputChange" />
+      </div>
+
+      <div class="zip-file-head" v-if="dlgZipImport.files.length">
+        <span>已添加 {{ dlgZipImport.files.length }} 个压缩包</span>
+        <el-button link type="info" size="small" :disabled="dlgZipImport.busy" @click="clearZipFiles">清空</el-button>
+      </div>
+      <div class="zip-file-list" v-if="dlgZipImport.files.length">
+        <div class="zip-file-row" v-for="(f, i) in dlgZipImport.files" :key="f.id"
+             :class="{ 'is-bad': f.status === 'bad', 'is-ok': f.status === 'ok' }">
+          <el-icon class="zip-file-icon"><Document /></el-icon>
+          <div class="zip-file-main">
+            <div class="zip-file-name" :title="f.name">{{ f.name }}</div>
+            <div class="zip-file-meta">
+              {{ fmtBytes(f.size) }}
+              <span v-if="f.status === 'ok'" class="zip-ok"> · {{ dlgZipImport.kind === 'update' ? ('工具包' + (f.version ? ' v' + f.version : '')) : (f.plugin_name + (f.version ? ' v' + f.version : '')) }}</span>
+              <span v-else-if="f.status === 'bad'" class="zip-bad"> · {{ f.error }}</span>
+              <span v-else-if="f.status === 'uploading'" class="zip-pending"> · 正在解析…</span>
+              <span v-else class="zip-pending"> · 待解析</span>
+            </div>
+          </div>
+          <el-button link type="danger" size="small" :disabled="dlgZipImport.busy" @click.stop="removeZipFile(i)">
+            <el-icon><Close /></el-icon>
+          </el-button>
+        </div>
+      </div>
+      <div class="zip-imp-foot">
+        <el-icon><InfoFilled /></el-icon>
+        点击「{{ dlgZipImport.kind === 'update' ? '确定更新升级' : '确定安装' }}」后才会上传、解析并安装，过程中显示进度条与日志；无法识别的压缩包会弹窗提示。
+      </div>
+      <template #footer>
+        <el-button @click="zipImportBack" :disabled="dlgZipImport.busy">返回</el-button>
+        <el-button type="primary" :loading="dlgZipImport.busy" :disabled="!zipImportCanConfirm" @click="zipImportConfirm">
+          {{ dlgZipImport.kind === 'update' ? '确定更新升级' : '确定安装' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
 
     <!-- ============ 下载子目录选择对话框 ============ -->
     <el-dialog v-model="dlgDlDir.visible" title="选择下载子目录" width="580px" align-center>

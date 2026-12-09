@@ -11,9 +11,10 @@
 v1.50.0：新增「插件安装」三个端点，从百度 / 夸克网盘转存下载插件包
 （``GameSaveCloudDisk_Plugins_v*.zip``）并热安装，详见 core/plugin_install.py。
 """
+import urllib.parse
 from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
 from ..core import plugin_install
@@ -70,6 +71,44 @@ def plugin_install_start(body: Optional[dict] = Body(default=None)):
 def plugin_install_status():
     """插件安装进度与阶段日志（前端约 0.7 秒轮询一次）。"""
     return plugin_install.status()
+
+
+# ---------------------------------------------------------------- 手动更新：本地 ZIP（v1.55.0）
+@router.post("/manual/upload")
+async def plugin_manual_upload(request: Request):
+    "流式接收一个 ZIP（raw body）。插件包可达数百 MB，绝不走 JSON/base64。"
+    filename = urllib.parse.unquote(request.headers.get("x-gscd-filename") or "plugin.zip")
+    token, dest = plugin_install.manual_new_token()
+    size = 0
+    try:
+        with open(dest, "wb") as f:
+            async for chunk in request.stream():
+                if chunk:
+                    f.write(chunk)
+                    size += len(chunk)
+    except Exception as e:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail={
+            "code": "PLUGIN_INSTALL_ERROR", "message": "接收压缩包失败：" + str(e),
+        })
+    return plugin_install.manual_analyze_saved(token, dest, filename, size)
+
+
+@router.post("/manual/install")
+def plugin_manual_install(body: Optional[dict] = Body(default=None)):
+    "确定安装：按 token 安装已上传并解析通过的插件包（后台线程）。"
+    tokens = (body or {}).get("tokens") or []
+    if not isinstance(tokens, list):
+        raise HTTPException(status_code=400, detail={
+            "code": "PLUGIN_INSTALL_ERROR", "message": "tokens 必须是数组",
+        })
+    try:
+        return plugin_install.manual_start([str(x) for x in tokens])
+    except plugin_install.PluginInstallError as e:
+        raise HTTPException(
+            status_code=409 if "进行中" in str(e) else 400,
+            detail={"code": "PLUGIN_INSTALL_ERROR", "message": str(e)},
+        ) from e
 
 
 def _enhance_spec(pid: str) -> dict:

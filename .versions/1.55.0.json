@@ -1,0 +1,64 @@
+{
+  "version": "1.55.0",
+  "date": "2026-12-09",
+  "title": "插件状态标签配色重设计、插件 / 工具包手动更新支持本地 ZIP 拖拽导入",
+  "summary": "三项改动：①插件管理 / 更新插件对话框的状态标签按常用更新状态配色规范重设计——「已是最新」改为灰色暗淡（表示无需操作），「未安装」改为亮琥珀 / 橙色（醒目但**不用绿色**），「有新版本 / 需要更新」与升级目标版本号改为绿色，外部插件保持灰蓝；同时隐藏未安装行里重复的灰色「未安装」文案，避免与亮色标签冲突。②更新插件对话框新增「手动更新」按钮，点击切换到独立的 ZIP 导入模式：支持拖入或经 Windows 资源管理器选择**多个**插件包 ZIP，先展示 ZIP 列表（文件名 / 大小 / 待解析）而**不立即安装**；点「确定安装」后才逐个上传、解析，若解析出不是本程序插件包（缺少 GameSaveCloudDisk/plugins/<id>/ 结构、混入多插件、缺 plugin.json、id 不一致、非法路径、非 ZIP 等）会弹窗列出具体文件名与错误原因，可选择只安装其余有效包；确认后复用 dlgPlugRun 进度对话框展示进度条与阶段日志。③自动更新的「手动更新」不再打开官网新页签，改为同一套导入面板的**单 ZIP 模式**：顶部醒目卡片展示官网下载地址并提供「前往下载」按钮，拖拽 / 选择只接受一个工具包 ZIP，先展示所选包再点「确定更新升级」，随后复用既有 dlgUpd 进度与日志链路，ready 后由 pollUpdate() 自动调 /api/update/apply 完成部署重启。上传采用 raw body 流式传输（环境无 python-multipart，插件包可达数百 MB，绝不走 JSON / base64），文件名经 encodeURIComponent 放 ASCII 头 X-GSCD-Filename，后端 Request.stream() 分块写盘并用 uuid4 随机 token 命名临时文件；ZIP 结构校验在 ZipFile 完全关闭后才删除临时文件，避免 Windows 上删除打开中的文件抛 PermissionError 覆盖真实错误提示。本次未改动任何 plugins/<id> 内容，4 个插件包按规范全部复用、不上传任何插件包到网盘分享目录。验证：node --check 与 7 个 Python 文件 py_compile 通过；离线回归 40 项（解析 / 状态机 / API 端点直调）、真实 worker 进度链 21 项、8766 真实 HTTP 冒烟 14 项、真实端到端插件安装 12 项、CDP 真浏览器 UI 36 项全部 PASS；真实浏览器截图确认标签配色与两个导入对话框视觉。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "style.css 重设计插件状态标签配色：.plug-tag.tag-none 灰色暗淡（#8794a6 + opacity）、.tag-install 亮琥珀（#ffc46b，非绿）、.tag-upgrade 与 .plug-ver-new 绿色（#7ee2a8）、.tag-external 灰蓝；index.html 隐藏未安装行重复的 .plug-ver-none 文案"
+    },
+    {
+      "type": "feature",
+      "desc": "前端新增共用 ZIP 导入面板 dlgZipImport：插件对话框 footer「手动更新」按钮与自动更新对话框「手动更新」入口均切换到该面板；拖拽区域（dragenter/dragover/dragleave/drop）+ 隐藏 file input 点击选择 + ZIP 列表（移除 / 清空）+ 底部说明 + 返回 / 确定按钮；插件模式 multiple、工具包模式 single 且自动只保留第一个"
+    },
+    {
+      "type": "feature",
+      "desc": "app.js 新增 uploadManualZip(file, kind) 以 raw body 流式上传；openZipImport / addZipFiles / onZipDrop / onZipInputChange / zipImportConfirm / startPluginManualInstall / startUpdateManualApply / retryFailedPlugins 等；File 对象存于非响应式 _zipBlob 避免 Vue Proxy 包裹大二进制"
+    },
+    {
+      "type": "feature",
+      "desc": "zipImportConfirm 上传解析后分类 bad/ok：全部无效时 ElMessageBox.alert 列出文件名与错误原因；部分无效时 confirm 让用户选择「仍要安装 N 个」或返回修改；确认后才调安装 / 更新接口并切换到进度条 + 日志画面"
+    },
+    {
+      "type": "feature",
+      "desc": "工具包手动更新模式顶部 .zip-dl-card 醒目卡片展示 MANUAL_URL（官网下载地址）与「前往下载」按钮；goManualUpdate 改为打开导入面板；失败 footer 对 source=manual 显示「重新选择更新包」，避免用 manual 去调 /api/update/download 被后端拒绝"
+    },
+    {
+      "type": "feature",
+      "desc": "core/plugin_install.py 新增 manual_new_token / manual_analyze_saved / manual_start / _manual_worker：校验 ZIP 必须含单一 GameSaveCloudDisk/plugins/<id>/ 目录与一致 id 的 plugin.json，逐个解压校验并复用 _install_plugin_dir / _post_apply / _hot_reload / _save_installed，source=manual 写入安装记录"
+    },
+    {
+      "type": "feature",
+      "desc": "core/update.py 新增 manual_new_token / manual_analyze_saved / start_manual / _manual_worker：校验工具包顶层目录与 passion / python / 启动器，从文件名解析版本号，把 ZIP 复制进 WORK_DIR 后复用 _install_package 生成部署脚本，接入既有 ready → apply → 重启链路"
+    },
+    {
+      "type": "feature",
+      "desc": "api/plugins.py 新增 POST /manual/upload 与 POST /manual/install；api/update.py 新增 POST /update/manual/upload 与 POST /update/manual/apply。均用 Request.stream() 接收 raw body，X-GSCD-Filename 传中文文件名，无需 python-multipart"
+    },
+    {
+      "type": "fix",
+      "desc": "修复两个 manual_analyze_saved 在 with ZipFile 块内 unlink 临时文件的问题：Windows 上删除打开中的文件抛 PermissionError 被 OSError 分支捕获，导致「不是本程序插件包」等真实提示被覆盖成「压缩包损坏：PermissionError」。改为只记录 error，等 ZipFile 关闭后统一删除；_manual_worker 的 OSError 也改为面向用户的可读提示"
+    },
+    {
+      "type": "test",
+      "desc": "离线回归 40 项（合法 / 非法插件包与工具包解析、中文文件名、状态机、API 端点直调）全 PASS；真实 worker 进度链 21 项（部分失败 / 全成功 / 载入进度 / 源文件丢失）全 PASS；8766 真实 HTTP 冒烟 14 项（含 4MB 大 body 分片）全 PASS；真实端到端插件安装 12 项（上传→install→轮询 done→落盘→清理现场）全 PASS；CDP 真浏览器 36 项（配色 / 按钮 / 拖拽 / 列表 / 错误弹窗 / 返回 / 无运行时错误）全 PASS；截图确认视觉"
+    },
+    {
+      "type": "docs",
+      "desc": "README 徽章 / 当前版本行同步到 v1.55.0 并新增本版功能条目；docs/04-API接口说明文档.md 新增 7.8 节记录 4 个手动更新端点、raw body 上传约定、两类 ZIP 校验规则与状态机；本次未改动 plugins/ 下任何文件，4 个插件包按 8.2 / 8.3 规范全部复用，不上传任何插件包到网盘分享目录"
+    }
+  ],
+  "files": [
+    "passion/app/core/plugin_install.py",
+    "passion/app/core/update.py",
+    "passion/app/api/plugins.py",
+    "passion/app/api/update.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    "README.md",
+    ".versions/1.55.0.json"
+  ]
+}

@@ -699,12 +699,13 @@ History 条目（实测结构）：
 | 严禁误删网盘已有文件 | 引擎层约束：覆盖前仅清空备份目标目录内的子项（由各 Provider 的 `delete_same_names` 限定删除范围），不暴露任何网盘删除 API |
 | 应用自动更新（GitHub Release 检查/下载/静默部署，v1.29.0 起经 winvpet.top 代理） | 7.1-7.6 |
 | 内置 Chrome 下载（v1.53.0 起经 winvpet.top Chrome 代理，国内可下载） | 7.7 |
+| 手动更新：本地 ZIP 拖拽 / 选择导入（插件批量 / 工具包单选，v1.55.0） | 7.8 |
 | 播放器多级目录选择（本地 / 三家网盘任意层级） | 8.8b + 8.9 / 8.10 |
 | 仅数据 / 完整版双模式导出与进度日志，导入兼容两种包 | 6.1 / 6.1b / 6.2 / 6.3 |
 
 ---
 
-## 7. 应用自动更新与代理下载（api/update.py，v1.13.0 新增，v1.24.0 下载引擎重写，v1.29.0 接入更新代理，7.7 为 v1.53.0 Chrome 下载代理）
+## 7. 应用自动更新与代理下载（api/update.py，v1.13.0 新增，v1.24.0 下载引擎重写，v1.29.0 接入更新代理，7.7 为 v1.53.0 Chrome 下载代理，7.8 为 v1.55.0 本地 ZIP 手动更新）
 
 基于 GitHub Releases 的应用自更新；v1.29.0 起版本检查与下载默认经 `https://www.winvpet.top/` 代理中转（详见 7.6）。整体流程：启动时前端调 7.1 检查 → 有新版本时左栏版本号旁显示「可更新」标签 → 点击弹出更新对话框（v1.49.0 起为 GitHub / 百度网盘 / 夸克网盘 三张单选卡片，渠道状态由 7.1.1 提供）→ 选择渠道后调 7.2 下载（前端轮询 7.3 展示进度与阶段日志）→ 下载解压完成后前端自动调 7.4 部署：服务退出、部署脚本逐项覆盖安装目录并重启服务。**仅发布目录（安装根存在 `.packaged` 标记）支持下载与部署**，开发目录仅提供版本检查（7.2/7.4 返回 400）。
 
@@ -876,6 +877,27 @@ History 条目（实测结构）：
 - 更换域名或路径只改 `passion/app/update_config.json`，且必须与 MiniDreamer 的 `PROXY_CHROME_LATEST_PATH` / `PROXY_CHROME_DOWNLOAD_PATH` 一致，否则下载地址 404；
 - 发布包必须包含该配置文件：`pack_release.py` 的 `COPY_TOP` 已包含 `passion`，会自动带入；
 - `browser/version.json` 的 `via` 用于排障：`proxy` = 经国内代理，`direct` = 回退官方直连；旧版文件无 `via` 时 `status()` 返回空字符串，兼容不报错。
+
+### 7.8 v1.55.0 手动更新：本地 ZIP 拖拽 / 选择导入
+
+用户已自行从官网下载好工具包或插件包 ZIP 时，可走「手动更新」直接导入本地文件，无需网盘 Cookie、无需转存分享。前端共用一个 `dlgZipImport` 对话框：插件模式可多选多个 ZIP，工具包模式单选一个 ZIP 并在顶部醒目展示官网下载地址。**拖拽 / 选择后只做结构校验并列出文件，不立即安装；点击「确定安装 / 确定更新升级」后才上传并启动后台任务**，进度条与阶段日志复用既有状态接口。
+
+因运行环境未安装 `python-multipart`，上传**不采用** multipart `UploadFile`，而是 `fetch` 直接把 `File` 作为 raw body 流式提交（`Content-Type: application/octet-stream`），文件名经 `encodeURIComponent` 放在 ASCII 头 `X-GSCD-Filename` 里，后端 `Request.stream()` 分块写盘。插件包可达数百 MB，绝不走 JSON / base64。临时文件只用 `uuid4().hex` 随机 token 命名，绝不拼接用户文件名，避免路径穿越；校验失败或安装结束后一律删除，并清理两小时前的残留。
+
+| 端点 | 用途 |
+| --- | --- |
+| `POST /api/plugins/manual/upload` | 上传并解析**一个插件包** ZIP，返回 token 与插件元信息 |
+| `POST /api/plugins/manual/install` | 按 `{"tokens": [...]}` 批量安装已解析的插件包（后台线程） |
+| `POST /api/update/manual/upload` | 上传并解析**一个工具包** ZIP，返回 token 与从文件名解析出的版本号 |
+| `POST /api/update/manual/apply` | 按 `{"token": "..."}` 载入工具包 ZIP，后台解压校验 → `ready` → 前端自动调 7.4 部署重启 |
+
+上传响应（成功）：插件 `{"ok": true, "token": "...", "name": "...", "size": 428, "plugin_id": "iqiyi", "plugin_name": "爱奇艺解析", "version": "1.0.0"}`；工具包 `{"ok": true, "token": "...", "name": "GameSaveCloudDisk_v1.55.0.zip", "size": 49000000, "version": "1.55.0", "error": ""}`。校验失败返回 `{"ok": false, "error": "<面向用户的中文原因>"}`（HTTP 仍为 200，前端据此弹窗列出有问题的压缩包）。
+
+**插件包校验规则**：必须是有效 ZIP；所有条目都在 `GameSaveCloudDisk/plugins/<id>/` 下且只能有一个 `<id>`；含 `plugin.json`，其中 `id` 与目录名一致；拒绝绝对路径 / `..` / 反斜杠路径。工具包误选为插件包会提示缺少 `GameSaveCloudDisk/plugins/<id>/` 结构。
+
+**工具包校验规则**：必须是有效 ZIP；含 `GameSaveCloudDisk/` 顶层目录；至少包含 `passion/`、`python/` 或 `启动游戏存档云备份.exe` 之一（插件包误选为工具包时提示「更像插件包」）；拒绝非法路径。`version` 从文件名 `GameSaveCloudDisk_vX.Y.Z.zip` 解析，解析不到时留空，版本标签回退为 `manual`。
+
+**进度与状态机**：插件安装复用 `POST /api/plugins/install/status`（`state=running|done|error`，含 `count` / `index` / `current` / `done[]` / `failed[]` / `logs[]`）；工具包更新复用 7.3 的 `GET /api/update/download/status`（`source=manual`，`downloading → extracting → ready`），`ready` 后由既有 `pollUpdate()` 自动调 7.4 完成部署与重启。手动安装失败时前端「重新选择更新包」直接回到导入对话框，不会用 `source=manual` 去调 7.2。
 
 ---
 

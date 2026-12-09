@@ -63,6 +63,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -1002,3 +1003,135 @@ def trigger_restart() -> None:
     )
     # 给 HTTP 响应留出返回时间后立即退出（部署脚本按 PID 等待本进程消失）
     threading.Timer(1.5, os._exit, args=(0,)).start()
+
+# ---------------------------------------------------------------- 手动更新：本地工具包 ZIP（v1.55.0）
+# 用户自行从官网下载完整工具包 ZIP 后拖入；上传阶段只做结构校验并展示，
+# 确定更新后复用 _install_package() 生成部署脚本，再走既有 ready → apply → 重启链路。
+MANUAL_UPLOAD_DIR = Path(os.environ.get("TEMP", str(config.ROOT_DIR))) / "gscd_manual_update"
+_UPDATE_VER_RE = re.compile(r"GameSaveCloudDisk[_-]?v?(\d+(?:\.\d+){1,3})", re.I)
+_manual_uploads: dict = {}
+_manual_upload_lock = threading.Lock()
+
+
+def manual_new_token():
+    "分配随机 token 与工具包临时落盘路径，并清理两小时前的残留。"
+    MANUAL_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for p in MANUAL_UPLOAD_DIR.glob("*.zip"):
+        try:
+            if now - p.stat().st_mtime > 7200:
+                p.unlink(missing_ok=True)
+                with _manual_upload_lock:
+                    _manual_uploads.pop(p.stem, None)
+        except OSError:
+            pass
+    token = uuid.uuid4().hex
+    return token, MANUAL_UPLOAD_DIR / (token + ".zip")
+
+
+def manual_analyze_saved(token: str, path: Path, filename: str, size: int) -> dict:
+    """校验已落盘 ZIP 是否为本程序完整工具包；不合法时删除并返回 ok=False。
+
+    v1.55.0：错误只记录 message，等 ``with ZipFile`` 关闭后再 unlink，
+    避免 Windows 上删除打开中的文件抛 PermissionError 覆盖真实错误提示。
+    """
+    rec = {"token": token, "name": filename, "size": int(size)}
+    error = ""
+
+    if size <= 0:
+        error = "文件为空，请确认压缩包完整"
+    elif not zipfile.is_zipfile(path):
+        error = "不是有效的 ZIP 压缩包"
+    else:
+        try:
+            with zipfile.ZipFile(path) as zf:
+                names = zf.namelist()
+                if not any(n.startswith("GameSaveCloudDisk/") for n in names):
+                    error = "不是本程序的更新包（缺少 GameSaveCloudDisk 顶层目录）"
+                else:
+                    core_marks = ("GameSaveCloudDisk/passion/", "GameSaveCloudDisk/python/",
+                                  "GameSaveCloudDisk/启动游戏存档云备份.exe")
+                    if not any(n.startswith(core_marks) for n in names):
+                        error = "这不是完整工具包（更像插件包）：未找到 passion / python / 启动器，请到官网下载 GameSaveCloudDisk_vX.Y.Z.zip"
+                    else:
+                        for n in names:
+                            if n.startswith("/") or "\\" in n or ".." in n.split("/"):
+                                error = "压缩包包含非法路径"
+                                break
+        except (zipfile.BadZipFile, OSError) as e:
+            error = "压缩包损坏：" + e.__class__.__name__
+
+    if error:
+        path.unlink(missing_ok=True)
+        return dict(rec, ok=False, error=error)
+    m = _UPDATE_VER_RE.search(filename or "")
+    ver = m.group(1) if m else ""
+    with _manual_upload_lock:
+        _manual_uploads[token] = dict(rec, version=ver)
+    return dict(rec, ok=True, version=ver, error="")
+
+
+def start_manual(token: str) -> dict:
+    "确定更新升级：载入已上传的工具包 ZIP，后台解压校验并生成部署脚本。"
+    with _manual_upload_lock:
+        rec = _manual_uploads.get(str(token))
+    if not rec:
+        raise UpdateError("更新包已失效，请重新选择 ZIP 文件")
+    src = MANUAL_UPLOAD_DIR / (str(token) + ".zip")
+    if not src.is_file():
+        raise UpdateError("更新包临时文件丢失，请重新选择 ZIP 文件")
+    version_label = rec.get("version") or "manual"
+    size = int(rec.get("size") or 0)
+    with _lock:
+        if _state["state"] in ("downloading", "extracting", "ready", "deploying"):
+            raise UpdateError("更新已在进行中，请勿重复操作")
+        _state.update({
+            "state": "downloading", "percent": 0, "downloaded": 0, "total": size,
+            "message": "正在载入手动选择的更新包…", "error": "",
+            "latest_version": version_label, "speed": 0, "eta": 0, "connections": 0,
+            "source": "manual", "logs": [], "bat_path": "",
+        })
+        threading.Thread(target=_manual_worker,
+                         args=(str(token), src, version_label, size), daemon=True).start()
+    _log("手动更新：已选择本地更新包 " + str(rec.get("name") or ""))
+    return status()
+
+
+def _manual_worker(token: str, src: Path, version_label: str, size: int) -> None:
+    "把上传的 ZIP 复制进工作目录（带进度），再复用 _install_package 解压并生成部署脚本。"
+    try:
+        _prepare_workdir(version_label)
+        dest = WORK_DIR / ("GameSaveCloudDisk_v" + version_label + ".zip")
+        done = 0
+        with _lock:
+            _state.update(state="downloading", percent=0, downloaded=0, total=size,
+                          message="正在载入手动选择的更新包…")
+        with open(src, "rb") as f, open(dest, "wb") as out:
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                with _lock:
+                    _state["downloaded"] = done
+                    if size:
+                        _state["percent"] = min(99, round(done * 100 / size))
+        _log("更新包载入完成（" + ("%.1f" % (done / 1024 / 1024)) + " MB），正在解压校验…")
+        _install_package(dest, version_label)
+    except UpdateError as e:
+        _log("更新失败：" + str(e))
+        _state.update(state="error", error=str(e), message="更新失败")
+    except OSError as e:
+        msg = "更新包读取失败（%s），请重新选择 ZIP 文件" % e.__class__.__name__
+        _log("更新失败：" + msg)
+        _state.update(state="error", error=msg, message="更新失败")
+    except Exception as e:
+        msg = e.__class__.__name__ + ": " + str(e)
+        _log("更新失败：" + msg)
+        _state.update(state="error", error=msg, message="更新失败")
+    finally:
+        src.unlink(missing_ok=True)
+        with _manual_upload_lock:
+            _manual_uploads.pop(token, None)
+
