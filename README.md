@@ -4,9 +4,9 @@
 
 **DLVPlayer（DaLi Vivid Player）** —— 支持网盘资源同步、云端直连播放，并对画面做 AI 画质增强的桌面播放器。工程原名 GameSaveCloudDisk，仍是把本地任意文件夹定时 / 手动备份到 **百度网盘 / 夸克网盘 / 迅雷云盘** 的通用文件同步工具，一切都由自己做主。
 
-![版本](https://img.shields.io/badge/当前版本-v1.58.1-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440) [![视频演示](https://img.shields.io/badge/视频演示-Bilibili-FB7299)](https://bilibili.com/video/BV1x6y2zqESN/)
+![版本](https://img.shields.io/badge/当前版本-v1.59.0-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440) [![视频演示](https://img.shields.io/badge/视频演示-Bilibili-FB7299)](https://bilibili.com/video/BV1x6y2zqESN/)
 
-> **当前版本：v1.58.1**（发布日期 2026-12-09）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
+> **当前版本：v1.59.0**（发布日期 2026-12-09）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
 
 **它不只是游戏存档同步工具，更是一套通用的「本地 ↔ 网盘」文件同步方案**：游戏存档、文档、配置目录、工作资料……任何本地文件夹都能项目化管理。自动校验一致性防止误备份，本地快照随时还原任意旧版本，全量打包一键迁移换机。纯本地运行，数据只落在你自己的网盘，无需命令行，界面所见即所得。
 
@@ -24,6 +24,7 @@
 
 ## 功能特性
 
+- **凭证获取教学视频（v1.59.0）**：百度 / 夸克 / 迅雷三个网盘页签的「凭证」区域，感叹号弹出的「凭证获取说明」对话框顶部新增醒目的教学视频区——百度 / 夸克展示 **Cookie 获取教程**，迅雷展示 **Authorization 获取教程**，完整 URL 显示在只读输入框里并带一键复制按钮；看文字不清楚可直接点链接观看。所有外链（教学视频、网盘 Web 端、官网、Magpie 源码、手动下载地址）统一改为调用本地后端 `webbrowser.open`，**从内置 Chrome 窗口点击也会用系统默认浏览器打开**；后端只接受白名单标识并校验本机来源，接口不可用时自动回退新页签
 - **导出默认仅数据（v1.58.1）**：点击「导出」时默认选中「仅数据导出」，不再默认全量导出；用户仍可手动切换「完整导出」
 - **首次启动自动创建桌面快捷方式（v1.58.0）**：双击 `DLVPlayer启动器.exe` 首次启动时，自动在当前用户桌面创建同名 `DLVPlayer启动器.lnk`，图标直接复用 EXE 内嵌的品牌 ICO；创建标记写在 `save_proj/.desktop_shortcut_created`，后续启动不会重复创建，用户主动删除后也不会"复活"。全程用 Windows `IShellLinkW` 接口实现，无第三方依赖，失败也不会阻断服务启动
 - **DLVPlayer 品牌启动器（v1.57.2）**：启动器 EXE 改名为 `DLVPlayer启动器.exe`，用品牌 ICO 重建并把 DLV 菱形播放标识嵌入 EXE（资源管理器 / 任务栏可见；32×32 图标与源 ICO 像素哈希完全一致）；`update.py` 同时兼容 `启动器.exe` 与更早的 `启动游戏存档云备份.exe` 历史包

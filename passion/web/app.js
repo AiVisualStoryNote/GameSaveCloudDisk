@@ -219,6 +219,9 @@ const AppRoot = {
         quark: 'https://pan.quark.cn/list#/list/all',
         xunlei: 'https://pan.xunlei.com/',
       },
+      /* v1.59.0 凭证获取教学视频：百度/夸克 = Cookie，迅雷 = Authorization */
+      cookieTutorialUrl: 'https://www.bilibili.com/cheese/play/ss513353063',
+      authorizationTutorialUrl: 'https://www.bilibili.com/cheese/play/ep3499038',
       caps: {},                     // cloud -> capabilities
       cookies: { baidu: null, quark: null, xunlei: null },     // {list, current}
       accounts: { baidu: null, quark: null, xunlei: null },
@@ -3980,6 +3983,25 @@ const AppRoot = {
     cloudHelpTitle() {
       return (this.cloudNames[this.dlgCloudHelp.cloud] || '网盘') + ' · 凭证获取说明';
     },
+    /* v1.59.0 教学视频：百度/夸克共用 Cookie 教程，迅雷用 Authorization 教程 */
+    cloudTutorialUrl(cloud) {
+      return cloud === 'xunlei' ? this.authorizationTutorialUrl : this.cookieTutorialUrl;
+    },
+    cloudTutorialKey(cloud) {
+      return cloud === 'xunlei' ? 'authorization_tutorial' : 'cookie_tutorial';
+    },
+    cloudWebKey(cloud) {
+      return cloud === 'baidu' ? 'baidu_web' : (cloud === 'quark' ? 'quark_web' : 'xunlei_web');
+    },
+    /* 外链统一走本地后端 webbrowser.open（系统默认浏览器）；失败时退回新页签 */
+    async openExternalLink(key, fallbackUrl) {
+      try {
+        const r = await api('POST', '/api/app/open-external', { key });
+        if (r && r.ok) return;
+      } catch (e) { /* 后端不可用时退回浏览器新页签 */ }
+      if (fallbackUrl) window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+      else ElMessage.error('打开默认浏览器失败，请手动复制地址');
+    },
     cloudQuotaPercent() {
       const q = this.cloudQuota || {};
       if (!q.total) return 0;
@@ -5544,8 +5566,8 @@ const AppRoot = {
       if (kind === 'plugin') this.openPluginDlg();
       else this.dlgUpdate.visible = true;
     },
-    openManualDownload() {
-      window.open(this.MANUAL_URL, '_blank');
+    async openManualDownload() {
+      await this.openExternalLink('manual_download', this.MANUAL_URL);
     },
     zipImportPick() {
       if (this.dlgZipImport.busy) return;

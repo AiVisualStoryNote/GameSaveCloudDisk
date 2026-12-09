@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DLVPlayer</title>
-  <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.58.1">
+  <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.59.0">
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.58.1">
+  <link rel="stylesheet" href="/style.css?v=1.59.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -23,7 +23,7 @@
           </div>
           <span class="donate-label">捐助</span>
         </div>
-        <div class="t"><img class="brand-logo" src="/assets/brand/dlvp_icon.png?v=1.58.1" alt="DLVPlayer 品牌图标" />DLVPlayer</div>
+        <div class="t"><img class="brand-logo" src="/assets/brand/dlvp_icon.png?v=1.59.0" alt="DLVPlayer 品牌图标" />DLVPlayer</div>
         <div class="s">大力画质播放器 · save_proj 项目库</div>
         <div class="v">当前版本 <span class="v-num">v{{ appVersion }}</span><el-tag v-if="updateInfo.has_update" class="upd-tag" type="warning" effect="dark" size="small" @click="openUpdateDlg" title="发现新版本，点击查看并更新">可更新 v{{ updateInfo.latest_version }}</el-tag></div>
       </div>
@@ -516,7 +516,7 @@
         <div class="donate-main">
           <!-- v1.57.0 品牌主视觉：圆角图标 + 品牌名，符合 DLVPlayer 品牌规范 -->
           <div class="brand-hero">
-            <img class="brand-hero-icon" src="/assets/brand/dlvp_icon.png?v=1.58.1" alt="DLVPlayer 品牌图标" />
+            <img class="brand-hero-icon" src="/assets/brand/dlvp_icon.png?v=1.59.0" alt="DLVPlayer 品牌图标" />
             <div class="brand-hero-text">
               <div class="brand-hero-en">DLVPlayer</div>
               <div class="brand-hero-cn">大力画质播放器</div>
@@ -541,7 +541,7 @@
         <div class="donate-side">
           <div class="donate-side-title">关于 DLVPlayer</div>
           <p class="donate-oneline">所有功能<strong>免费</strong>使用，是否捐助不影响任何体验。请勿在任何平台付费购买本工具。</p>
-          <a class="official-link" href="https://www.winvpet.top/" target="_blank" rel="noopener noreferrer" title="在新窗口打开官方网站">
+          <a class="official-link" href="https://www.winvpet.top/" @click.prevent="openExternalLink('official_site', 'https://www.winvpet.top/')" title="用默认浏览器打开官方网站">
             <el-icon><Link /></el-icon>官方网站 · 抽象吧应用
           </a>
           <div class="disclaimer-box">
@@ -549,7 +549,7 @@
             <div class="disclaimer-text">{{ disclaimer.text }}</div>
             <div class="third-party-notice">
               DLSS 画质增强集成了开源项目
-              <a href="https://github.com/Blinue/Magpie" target="_blank" rel="noopener noreferrer" title="查看 Magpie 开源项目源码">Magpie</a>
+              <a href="https://github.com/Blinue/Magpie" @click.prevent="openExternalLink('magpie_source', 'https://github.com/Blinue/Magpie')" title="用默认浏览器查看 Magpie 开源项目源码">Magpie</a>
               （GPL-3.0）的部分能力，遵循其协议保留署名与源码链接；本工具其余代码为 MIT 许可。
             </div>
             <div v-if="disclaimer.agreed && dlgDonate.mode === 'normal'" class="disclaimer-agreed">
@@ -1011,8 +1011,9 @@
         <el-button type="primary" size="small" @click="cmAdd"><el-icon><Plus /></el-icon>&nbsp;新增 Cookie</el-button>
         <!-- v1.36.0：网盘 Web 地址（新页签打开）+ 灰色圆形信息图标（点击弹出获取说明，非悬浮） -->
         <a v-if="cloudWebUrls[dlgCookieMgr.cloud]" class="cloud-web-link"
-           :href="cloudWebUrls[dlgCookieMgr.cloud]" target="_blank" rel="noopener noreferrer"
-           title="在新页签打开该网盘 Web 端">
+           :href="cloudWebUrls[dlgCookieMgr.cloud]"
+           @click.prevent="openExternalLink(cloudWebKey(dlgCookieMgr.cloud), cloudWebUrls[dlgCookieMgr.cloud])"
+           title="用系统默认浏览器打开该网盘 Web 端">
           <el-icon><Link /></el-icon>网盘地址
         </a>
         <button type="button" class="cloud-help-icon" title="查看凭证获取说明"
@@ -1058,9 +1059,26 @@
     <!-- ============ v1.36.0 凭证获取说明（点击信息图标弹出；右上叉与「知道了」都可关闭） ============ -->
     <el-dialog v-model="dlgCloudHelp.visible" :title="cloudHelpTitle()" width="540px" align-center class="cloud-help-dialog">
       <div class="cloud-help-body">
+        <!-- v1.59.0 教学视频：置顶醒目区域，URL 可复制 + 系统默认浏览器打开 -->
+        <div class="cloud-help-video">
+          <div class="chv-head">
+            <span class="chv-title"><el-icon><VideoCamera /></el-icon>教学视频</span>
+            <a class="cloud-help-link" href="#"
+               @click.prevent="openExternalLink(cloudTutorialKey(dlgCloudHelp.cloud), cloudTutorialUrl(dlgCloudHelp.cloud))">
+              用默认浏览器观看<el-icon><Link /></el-icon>
+            </a>
+          </div>
+          <div class="chv-url-row">
+            <input class="chv-url-input" :value="cloudTutorialUrl(dlgCloudHelp.cloud)" readonly title="教学视频地址" />
+            <button type="button" class="chv-copy" title="复制教学视频地址"
+                    @click="copyToClipboard(cloudTutorialUrl(dlgCloudHelp.cloud))"><el-icon><DocumentCopy /></el-icon></button>
+          </div>
+          <div class="chv-hint">文字看不懂？点上方链接直接在浏览器观看，或复制地址自行打开。</div>
+        </div>
         <p class="cloud-help-lead">请先打开
           <a v-if="cloudWebUrls[dlgCloudHelp.cloud]" :href="cloudWebUrls[dlgCloudHelp.cloud]"
-             target="_blank" rel="noopener noreferrer" class="cloud-help-link">
+             class="cloud-help-link"
+             @click.prevent="openExternalLink(cloudWebKey(dlgCloudHelp.cloud), cloudWebUrls[dlgCloudHelp.cloud])">
             {{ cloudNames[dlgCloudHelp.cloud] || '网盘' }} Web 端
           </a>
           并登录，然后按下面的步骤获取凭证：
@@ -1379,7 +1397,7 @@
         <div class="zip-dl-main">
           <div class="zip-dl-title">官方下载地址 · 最新版工具包</div>
           <div class="zip-dl-desc">请先到官网下载完整工具包 ZIP（GameSaveCloudDisk_vX.Y.Z.zip）；若已下载好，直接拖到下方区域即可。</div>
-          <a class="zip-dl-link" :href="MANUAL_URL" target="_blank" rel="noopener" @click.stop>{{ MANUAL_URL }}</a>
+          <a class="zip-dl-link" :href="MANUAL_URL" @click.prevent.stop="openExternalLink('manual_download', MANUAL_URL)">{{ MANUAL_URL }}</a>
         </div>
         <el-button type="primary" plain size="small" @click="openManualDownload">
           <el-icon><Promotion /></el-icon>&nbsp;前往下载
@@ -2611,6 +2629,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.52.0"></script>
+  <script src="/app.js?v=1.59.0"></script>
 </body>
 </html>

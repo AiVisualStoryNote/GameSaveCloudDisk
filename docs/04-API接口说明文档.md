@@ -1669,3 +1669,26 @@ if (label === '网盘根目录') → '备份目标为网盘根目录，无法同
 - 离线核心逻辑单测通过：枚举 2 屏、默认主显示器、设备名定位几何、未设置回退主屏；
 - 8766 真实 HTTP 冒烟通过：枚举接口返回 2 屏且 `current_id` 为主屏、切换到副屏后回读持久化生效、非法 id 返回 400、恢复主屏成功、`moved=1`；
 - CDP 真浏览器验证通过：齿轮右对齐 + SVG 图标、真实鼠标点击弹出「设置」对话框（520×276）、字段名与说明正确、下拉框默认选中「主显示器 · 2560 × 1440」、展开后 2 个选项（主 / 副 + 分辨率）、切换到副屏保存成功且对话框关闭、控制台 JS 异常 0；截图目视确认暗色主题一致、无错位截断。
+
+### 8.21 凭证获取教学视频与系统默认浏览器外链（api/misc.py，v1.59.0 新增）
+
+「凭证获取说明」对话框顶部新增教学视频区：百度 / 夸克显示 Cookie 教程（`ss513353063`），迅雷显示 Authorization 教程（`ep3499038`）；完整 URL 放在只读输入框里并带一键复制按钮。界面内所有外链统一改走本地后端调用系统默认浏览器，解决内置 Chrome 应用窗口里 `target="_blank"` 无法保证用正规浏览器打开的问题。
+
+#### 8.21.1 `POST /api/app/open-external` — 用系统默认浏览器打开白名单外链
+
+请求体：`{"key": "cookie_tutorial"}`。响应：
+
+```json
+{ "ok": true, "url": "https://www.bilibili.com/cheese/play/ss513353063", "key": "cookie_tutorial" }
+```
+
+- 后端用 `webbrowser.open(url, new=2, autoraise=True)`（Windows 下走 ShellExecute），失败时回退 `os.startfile(url)`；**不接受任意 URL**，只查服务端白名单 `EXTERNAL_LINKS`；
+- 合法 key：`cookie_tutorial` / `authorization_tutorial` / `baidu_web` / `quark_web` / `xunlei_web` / `official_site` / `magpie_source` / `manual_download`；
+- 未知 key 返回 `400` + `{"detail":{"code":"INVALID_LINK",...}}`；带 `Origin` 头且来源不是本机（`127.0.0.1` / `localhost` / `[::1]`）返回 `403` + `{"code":"BAD_ORIGIN",...}`，防止外部站点把本地接口当任意 URL 启动器；
+- 前端 `openExternalLink(key, fallbackUrl)`：后端返回 `ok` 即结束；后端不可用或异常时退回 `window.open(fallbackUrl, '_blank', 'noopener,noreferrer')`，保证不因接口故障断链。
+
+#### 8.21.2 验证
+
+- `py_compile`（misc）+ `node --check`（app.js）通过；
+- 8766 真实 HTTP 冒烟：非法 key → 400、外部 Origin → 403、本机 key → 200 且返回正确 URL；
+- CDP 真浏览器验证：百度 / 夸克帮助框显示 Cookie 教程 URL、迅雷显示 Authorization 教程 URL，输入框只读、复制按钮存在、链接文案为「用默认浏览器观看」，三个网盘标题正确，控制台异常 0，截图目视确认教学区置顶醒目、无截断。

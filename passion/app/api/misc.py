@@ -4,8 +4,9 @@ import signal
 import threading
 import time
 import uuid
+import webbrowser
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from .. import config
@@ -27,6 +28,20 @@ BOOT_ID = uuid.uuid4().hex[:12]
 
 # 运行期「已拒绝」状态：拒绝后所有业务 API 立即锁定，即使服务进程尚未退出
 _REJECTED = DISCLAIMER_REJECTED_PATH.exists()
+
+# v1.59.0 外链白名单：只允许打开这些已审查的 URL，避免本地接口被用作任意 URL 启动器。
+# 内置 Chrome 应用窗口里的 target="_blank" 由浏览器自行决定在哪个窗口打开，无法保证
+# 调用用户系统默认浏览器；由本地后端调用 webbrowser.open 才能可靠走 ShellExecute。
+EXTERNAL_LINKS = {
+    "cookie_tutorial": "https://www.bilibili.com/cheese/play/ss513353063",
+    "authorization_tutorial": "https://www.bilibili.com/cheese/play/ep3499038",
+    "baidu_web": "https://pan.baidu.com/disk/main#/index?category=all",
+    "quark_web": "https://pan.quark.cn/list#/list/all",
+    "xunlei_web": "https://pan.xunlei.com/",
+    "official_site": "https://www.winvpet.top/",
+    "magpie_source": "https://github.com/Blinue/Magpie",
+    "manual_download": "https://www.winvpet.top/shop/tools?category=%E5%B8%B8%E7%94%A8%E5%B7%A5%E5%85%B7",
+}
 
 DISCLAIMER_TEXT = (
     "1. DLVPlayer（大力画质播放器）完全免费，仅供个人学习与技术研究使用，"
@@ -157,6 +172,40 @@ def mark_first_run():
 def app_boot_id():
     """服务实例标识（前端心跳比对：与页面记录值不一致即服务重启过，前端自动刷新）。"""
     return {"boot_id": BOOT_ID}
+
+
+@router.post("/app/open-external")
+def app_open_external(body: dict, request: Request):
+    """用用户系统默认浏览器打开白名单外链（v1.59.0）。
+
+    内置 Chrome 应用窗口的 target="_blank" 无法保证调用系统默认浏览器，
+    这里由本地后端调用 webbrowser.open（Windows 下走 ShellExecute）打开。
+    仅接受白名单 key；带 Origin 头时校验来源必须是本机页面，防止被外部站点利用。
+    """
+    origin = request.headers.get("origin") or ""
+    if origin:
+        ok_origin = any(origin.startswith(prefix) for prefix in
+                        ("http://127.0.0.1:", "http://localhost:", "http://[::1]:"))
+        if not ok_origin:
+            raise HTTPException(status_code=403, detail={"code": "BAD_ORIGIN", "message": "仅允许本应用页面调用"})
+
+    key = str(body.get("key") or "")
+    url = EXTERNAL_LINKS.get(key)
+    if not url:
+        raise HTTPException(status_code=400, detail={"code": "INVALID_LINK", "message": "未知的外链标识"})
+
+    try:
+        # new=2：尽量新页签；Windows 实现走 WindowsDefault → os.startfile/ShellExecute
+        opened = webbrowser.open(url, new=2, autoraise=True)
+        if not opened and os.name == "nt" and hasattr(os, "startfile"):
+            os.startfile(url)  # 兜底：ShellExecute 直接交给系统协议处理器
+            opened = True
+    except Exception as exc:  # noqa: BLE001 - 打不开时给前端明确提示，便于复制地址
+        raise HTTPException(status_code=500, detail={
+            "code": "OPEN_BROWSER_FAILED",
+            "message": "调用默认浏览器失败：{}".format(exc),
+        })
+    return {"ok": bool(opened), "url": url, "key": key}
 
 
 @router.get("/app/identify")

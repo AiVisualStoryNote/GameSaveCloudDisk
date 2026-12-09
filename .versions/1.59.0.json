@@ -1,0 +1,37 @@
+{
+  "version": "1.59.0",
+  "date": "2026-12-09",
+  "title": "凭证获取说明新增教学视频 + 外链调用系统默认浏览器",
+  "summary": "百度 / 夸克 / 迅雷三个网盘页签的「凭证获取说明」对话框顶部新增醒目教学视频区：百度 / 夸克为 Cookie 教程，迅雷为 Authorization 教程。完整 URL 显示在只读输入框并带一键复制按钮。同时把界面所有外链（教学视频、网盘 Web 端、官网、Magpie 源码、手动下载地址）统一改为调用本地后端 webbrowser.open，从内置 Chrome 窗口点击也能用用户系统默认浏览器打开；后端只接受白名单 key 并校验本机 Origin，失败时前端自动回退新页签。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "凭证获取说明对话框顶部新增「教学视频」置顶区：青紫渐变描边、只读 URL 输入框 + 复制按钮 + 默认浏览器观看链接；百度/夸克用 Cookie 教程 ss513353063，迅雷用 Authorization 教程 ep3499038"
+    },
+    {
+      "type": "feature",
+      "desc": "新增后端 POST /api/app/open-external：白名单 key + 本机 Origin 校验，调用 webbrowser.open（Windows 走 ShellExecute）打开系统默认浏览器，失败回退 os.startfile"
+    },
+    {
+      "type": "refactor",
+      "desc": "官网、Magpie 源码、网盘 Web 地址、手动下载地址等外链统一走 openExternalLink，解决内置 Chrome 应用窗口 target=_blank 无法保证调用正规默认浏览器的问题"
+    },
+    {
+      "type": "docs",
+      "desc": "README 版本徽章与当前版本行同步 v1.59.0，功能特性新增说明；API 文档新增 8.21 节；前端资源版本参数更新到 v1.59.0"
+    },
+    {
+      "type": "test",
+      "desc": "node --check 与 py_compile 通过；8766 实测接口 400/403/200 三分支；CDP 真浏览器验证三个网盘教学区 URL、只读输入框、复制按钮、零 JS 错误并截图目视确认"
+    }
+  ],
+  "files": [
+    "passion/app/api/misc.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "docs/04-API接口说明文档.md",
+    "README.md",
+    ".versions/1.59.0.json"
+  ]
+}
