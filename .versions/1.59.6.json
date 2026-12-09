@@ -1,0 +1,47 @@
+{
+  "version": "1.59.6",
+  "date": "2026-12-10",
+  "title": "修复停止下载报错与未完成文件残留",
+  "summary": "修复 v1.59.5 引入的两处回归：① 点「停止下载」直接抛「页面渲染异常：this.dlTaskCancelling is not a function」——dlTaskCancelling 定义在 computed 里是布尔属性，stopDlTask 却写成 this.dlTaskCancelling() 当函数调用，导致 Vue 事件处理器抛 TypeError，/stop 请求根本发不出去；上一版 CDP 验证只检查状态渲染、没有真正点击按钮而漏测。改为属性访问 this.dlTaskCancelling。② 停止下载后未完成的视频文件残留，下次勾「跳过已存在文件」时被误判为已完成而跳过：旧代码用 nopart=True 让 yt-dlp 直接把分片写进最终 .mp4，中断即留下不可播放的坏文件；且因 ① 的报错后端未收到停止请求，异常清理未执行。本次从根上改为写 <name>.part 完成才转正，并在下载前清理历史残留、下载异常/任务停止时清理本条目半成品，只保留下载记录确认完成的视频。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "stopDlTask 守卫由 this.dlTaskCancelling() 改为 this.dlTaskCancelling（computed 布尔属性），消除点击「停止下载」时的 TypeError 与「页面渲染异常」弹窗，保证 /stop 请求能真正发出"
+    },
+    {
+      "type": "fix",
+      "desc": "下载器移除 yt-dlp 的 nopart=True：分片先写 <name>.part，下载/合并成功后才重命名为最终视频文件，中断不再产生伪装成完整视频的坏 MP4"
+    },
+    {
+      "type": "fix",
+      "desc": "停止/失败时清理未完成条目的全部产物：删除 .part / .ytdl / -FragN / .f<id>.<ext> 等临时与中间文件，以及本次产生但未完成的最终文件；已确认完成或已跳过的文件受保护不删；任务下载阶段 finally 增加兜底清理，即使线程异常退出也扫干净"
+    },
+    {
+      "type": "fix",
+      "desc": "列表勾选模式下载前按「标题+URL 短哈希」精确定位上次残留：无下载记录或记录大小不符的坏 MP4 会被删除并重新下载，同名封面/字幕等非临时用户文件保留；解决「第 11 集坏 MP4 下次被当成已完成跳过」"
+    },
+    {
+      "type": "style",
+      "desc": "下载任务 footer 提示改为三态：取消中=「正在取消当前下载任务…」、运行中=「下载持续进行中…」、终态=「任务已结束，可关闭对话框」，修正终态仍显示「下载持续进行中」的文案"
+    },
+    {
+      "type": "chore",
+      "desc": "前端静态资源版本参数统一更新到 v1.59.6"
+    },
+    {
+      "type": "docs",
+      "desc": "README 顶部版本徽章、当前版本行与发布日期同步 v1.59.6，功能特性新增本条目；新增本版本记录"
+    },
+    {
+      "type": "test",
+      "desc": "后端离线行为测试 18/18 通过（mock yt-dlp：坏 MP4 清理、.part 残留清理、nopart 关闭、已完成文件保护、skipped 分支、任务级兜底清理）；headless Chrome + CDP 真浏览器 18/18 通过（真实点击「停止下载」→ 确认框 → 停止请求 → loading 禁用按钮 → 防重入 → 终态「关闭」，无渲染异常、无 JS 错误，截图目视确认）；node --check 与 py_compile 通过。插件未改动，4 个插件包全部复用"
+    }
+  ],
+  "files": [
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/app/core/downloader/engine.py",
+    "README.md",
+    ".versions/1.59.6.json"
+  ]
+}

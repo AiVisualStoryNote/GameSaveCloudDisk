@@ -56,6 +56,28 @@ def _rel_dir(job: dict, group: str = "") -> str:
     leaf = _safe_group_name(group)
     return "/".join(p for p in (base, leaf) if p)
 
+
+# v1.59.6：停止时清理未完成视频的残留文件 ---------------------------------
+# yt-dlp 下载过程中会产生 .part（分片/合并中的半成品）、.ytdl（分片续传状态）、
+# -FragN（并发分片临时块）、.f<数字>.<ext>（DASH 合并前的单路流）等文件。
+_TEMP_ARTIFACT_RE = re.compile(
+    r"(\.part|\.ytdl|\.temp|\.tmp|-Frag\d+|\.f\d+\.[A-Za-z0-9]+)$", re.IGNORECASE
+)
+
+
+def _is_temp_artifact(name: str) -> bool:
+    """是否 yt-dlp 下载过程中的半成品/中间文件（不是最终视频产物）。"""
+    return bool(_TEMP_ARTIFACT_RE.search(name or ""))
+
+
+def _safe_unlink(path: Path) -> bool:
+    """删除文件；被占用 / 不存在等情形静默失败，不中断下载流程。"""
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
 # 内容级元信息（写入 records.json）
 _RECORD_META_KEYS = (
     "title", "description", "uploader", "uploader_id", "channel",
@@ -284,7 +306,7 @@ class DownloadEngine:
         except DownloadCancelled:
             job["status"] = "stopped"
             job["message"] = DOWNLOAD_CANCELLED_HINT
-            self._log(job, "任务已停止（已完成的文件保留）")
+            self._log(job, "任务已停止（已完成的文件保留，未完成的文件已清理）")
         except ProviderError as e:
             job["status"] = "failed"
             job["message"] = e.message
@@ -360,6 +382,7 @@ class DownloadEngine:
         # 分片并发数：默认 16，限制在 1~32，供每个 _download_one 复用
         job["fragment_concurrency"] = max(1, min(32, int(job.get("fragment_concurrency") or 16)))
 
+        item_dirs: dict = {}
         cookiefile, cookie_name = self._make_cookiefile(project, cloud, job.get("platform"))
         try:
             self._log(job, f"下载目录：{base_rel or '同步目录根目录'}")
@@ -447,6 +470,11 @@ class DownloadEngine:
             if job["cancel"]:
                 raise DownloadCancelled()
         finally:
+            # v1.59.6：停止后的任务级兜底清理。即使某个下载线程异常退出、
+            # 没能执行 _download_one 自身的 except 清理，这里也会把目录里
+            # 残留的 .part/.ytdl/分片临时块扫掉，确保下次不会被误判为完成。
+            if job.get("cancel"):
+                self._cleanup_cancelled(job, item_dirs)
             if cookiefile is not None:
                 try:
                     cookiefile.unlink(missing_ok=True)
@@ -512,6 +540,107 @@ class DownloadEngine:
             raise
         return path, str(record.get("name") or "")
 
+    def _is_confirmed_complete(self, job: dict, rel_dir: str, filename: str, size: int) -> bool:
+        """下载记录里存在同名条目且字节数一致 → 本程序确认「已下载完成」的文件。
+
+        记录只在 _write_download_record（下载成功）时写入，因此中断残留的
+        坏 MP4 不会有记录，或记录大小与磁盘不一致，据此可与完整文件区分。
+        """
+        try:
+            data = store.load_records(job["project"], job["cloud"])
+        except Exception:
+            return False
+        for r in data.get("records", []):
+            if str(r.get("sub_dir") or "") == rel_dir and r.get("file") == filename:
+                try:
+                    return size > 0 and int(r.get("size") or 0) == size
+                except (TypeError, ValueError):
+                    return False
+        return False
+
+    def _purge_stale_artifacts(self, job: dict, directory: Path, rel_dir: str,
+                               url: str, forced_title, skip_existing: bool) -> set:
+        """下载前清理「上次停止」遗留的文件（v1.59.6）。
+
+        列表勾选模式的文件名可精确推算（标题 + URL 短哈希），据此：
+        - 半成品 / 中间文件（.part、.ytdl、-FragN、.f<id>.<ext>）一律删除；
+        - 同名最终视频：只有下载记录确认已完成且大小一致才保留，否则视为
+          上次中断留下的损坏文件，删除后重新下载，杜绝「跳过已存在文件」
+          把不可播放的坏 MP4 当成已完成而跳过。
+        返回「受保护的已确认完成文件」集合，供异常清理时避免误删。
+
+        普通单视频模式的文件名含 %(title)s / %(id)s 无法预算，交给
+        .part 过渡与本函数之外的异常清理兜底。
+        """
+        protected: set = set()
+        if not forced_title:
+            return protected
+        import hashlib
+
+        short_id = hashlib.md5(url.encode("utf-8")).hexdigest()[:10]
+        stem = f"{store.sanitize_name(forced_title, '视频标题')} [{short_id}]"
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            return protected
+        removed = 0
+        for p in entries:
+            if not p.is_file() or not p.name.startswith(stem):
+                continue
+            suffix = p.name[len(stem):].lower()
+            if suffix not in store.VIDEO_EXTS:
+                # 只删 yt-dlp 的临时/中间产物；同名封面、字幕等用户文件不动
+                if _is_temp_artifact(p.name) and _safe_unlink(p):
+                    removed += 1
+                continue
+            if not skip_existing:
+                # 覆盖模式：yt-dlp 会直接重写最终文件，无需先删
+                continue
+            try:
+                size = p.stat().st_size
+            except OSError:
+                size = 0
+            if self._is_confirmed_complete(job, rel_dir, p.name, size):
+                protected.add(p)
+            elif _safe_unlink(p):
+                removed += 1
+                self._log(job, f"清理未完成的残留文件（将重新下载）：{p.name}")
+        if removed:
+            self._log(job, f"已清理上次中断的残留文件 {removed} 个")
+        return protected
+
+    def _cleanup_cancelled(self, job: dict, item_dirs: dict) -> int:
+        """任务停止后的兜底清理：删掉全部半成品，只保留已完成 / 已跳过的文件。
+
+        即使某个下载线程异常退出、没走到 _download_one 自身的 except 清理，
+        这里也会把目录里的 .part/.ytdl/-FragN/.f<id> 等临时文件扫干净。
+        非临时后缀的最终视频文件一律不动，避免误删用户已有文件。
+        """
+        completed = {
+            i.get("filename")
+            for i in job["items"]
+            if i["status"] in ("completed", "skipped") and i.get("filename")
+        }
+        removed = 0
+        seen = set()
+        for directory, _rel in item_dirs.values():
+            key = str(directory)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                entries = list(directory.iterdir())
+            except OSError:
+                continue
+            for p in entries:
+                if not p.is_file() or p.name in completed:
+                    continue
+                if _is_temp_artifact(p.name) and _safe_unlink(p):
+                    removed += 1
+        if removed:
+            self._log(job, f"停止后清理未完成视频的临时文件 {removed} 个（已完成文件保留）")
+        return removed
+
     def _download_one(
         self,
         job: dict,
@@ -536,7 +665,13 @@ class DownloadEngine:
         self._update_item(job, item_id, status="extracting")
         created_paths: set = set()
         completed_paths: set = set()
+        artifact_stems: set = set()
         downloaded_any = False
+        # v1.59.6：先把上次停止遗留的坏 MP4 / 半成品删掉，否则「跳过已存在文件」
+        # 会把不可播放的残留文件当成已完成。返回本程序确认完成的旧文件，异常清理时保护。
+        protected_paths = self._purge_stale_artifacts(
+            job, directory, rel_dir, url, forced_title, skip_existing
+        )
 
         def progress_hook(data: dict):
             if job["cancel"] or cancel_event.is_set():
@@ -547,6 +682,7 @@ class DownloadEngine:
                 created_paths.add(path)
                 created_paths.add(Path(str(path) + ".part"))
                 created_paths.add(Path(str(path) + ".ytdl"))
+                artifact_stems.add(path.stem)
             info = data.get("info_dict")
             title = info.get("title") if isinstance(info, dict) else None
             if isinstance(title, str) and title and not forced_title:
@@ -595,7 +731,10 @@ class DownloadEngine:
             "noplaylist": True,
             "overwrites": not skip_existing,
             "continuedl": False,
-            "nopart": True,
+            # v1.59.6：不再用 nopart。旧写法让 yt-dlp 直接把分片写进最终
+            # .mp4，中途停止就留下一个「看起来是完整视频」的坏文件，下次
+            # 开「跳过已存在文件」会误判为已完成。现在一律先写 <name>.part，
+            # 下载/合并成功后才重命名为最终文件。
             "quiet": True,
             "socket_timeout": 20,
             "retries": 10,
@@ -648,6 +787,7 @@ class DownloadEngine:
                     raise RuntimeError("平台未返回可下载的视频信息")
                 source_path = Path(downloader.prepare_filename(info))
                 created_paths.add(source_path)
+                artifact_stems.add(source_path.stem)
                 if skip_existing and not downloaded_any and source_path.is_file():
                     try:
                         skipped_size = source_path.stat().st_size
@@ -663,7 +803,7 @@ class DownloadEngine:
                 if not output_path.is_file():
                     # DASH 合并等场景 prepare_filename 可能与实际产物不同，按目录内最新视频兜底
                     videos = sorted(
-                        (p for p in directory.iterdir() if p.is_file() and not p.name.endswith((".part", ".ytdl"))),
+                        (p for p in directory.iterdir() if p.is_file() and not _is_temp_artifact(p.name)),
                         key=lambda p: p.stat().st_mtime,
                     )
                     output_path = videos[-1] if videos else source_path
@@ -685,13 +825,25 @@ class DownloadEngine:
                 )
                 self._log(job, f"下载完成：{output_path.name}")
         except Exception:
+            # v1.59.6：当前条目未完成 → 删掉它产生的最终文件与所有半成品，
+            # 只放行「下载记录确认完成」的旧文件与本次真正完成的产物。
             for path in created_paths:
-                if path in completed_paths:
+                if path in completed_paths or path in protected_paths:
                     continue
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                _safe_unlink(path)
+            # progress_hook 未必记录到全部碎片（分片临时块、DASH 单路流等），
+            # 再按文件名前缀扫一遍本条目目录，只删临时/中间文件。
+            try:
+                for p in directory.iterdir():
+                    if (
+                        p.is_file()
+                        and _is_temp_artifact(p.name)
+                        and p not in completed_paths
+                        and any(p.name.startswith(s) for s in artifact_stems)
+                    ):
+                        _safe_unlink(p)
+            except OSError:
+                pass
             raise
 
     def _generate_thumbnail(self, video_path: Path, job: dict, rel_dir: str = ""):

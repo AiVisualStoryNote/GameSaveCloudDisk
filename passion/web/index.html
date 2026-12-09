@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DLVPlayer</title>
-  <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.59.5">
+  <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.59.6">
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.59.5">
+  <link rel="stylesheet" href="/style.css?v=1.59.6">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -23,7 +23,7 @@
           </div>
           <span class="donate-label">捐助</span>
         </div>
-        <div class="t"><img class="brand-logo" src="/assets/brand/dlvp_icon.png?v=1.59.5" alt="DLVPlayer 品牌图标" />DLVPlayer</div>
+        <div class="t"><img class="brand-logo" src="/assets/brand/dlvp_icon.png?v=1.59.6" alt="DLVPlayer 品牌图标" />DLVPlayer</div>
         <div class="s">大力画质播放器 · save_proj 项目库</div>
         <div class="v">当前版本 <span class="v-num">v{{ appVersion }}</span><el-tag v-if="updateInfo.has_update" class="upd-tag" type="warning" effect="dark" size="small" @click="openUpdateDlg" title="发现新版本，点击查看并更新">可更新 v{{ updateInfo.latest_version }}</el-tag></div>
       </div>
@@ -516,7 +516,7 @@
         <div class="donate-main">
           <!-- v1.57.0 品牌主视觉：圆角图标 + 品牌名，符合 DLVPlayer 品牌规范 -->
           <div class="brand-hero">
-            <img class="brand-hero-icon" src="/assets/brand/dlvp_icon.png?v=1.59.5" alt="DLVPlayer 品牌图标" />
+            <img class="brand-hero-icon" src="/assets/brand/dlvp_icon.png?v=1.59.6" alt="DLVPlayer 品牌图标" />
             <div class="brand-hero-text">
               <div class="brand-hero-en">DLVPlayer</div>
               <div class="brand-hero-cn">大力画质播放器</div>
@@ -1554,7 +1554,7 @@
       </template>
       <template #footer>
         <div class="dl-task-footer">
-          <span class="dlg-footer-hint">{{ dlTaskCancelling ? '正在取消当前下载任务，请稍候（中断当前下载可能需要一段时间）…' : '下载持续进行中：可打开播放器观看已下载完成的视频' }}</span>
+          <span class="dlg-footer-hint">{{ dlTaskCancelling ? '正在取消当前下载任务，请稍候（中断当前下载可能需要一段时间）…' : (dlTaskRunning ? '下载持续进行中：可打开播放器观看已下载完成的视频' : '任务已结束，可关闭对话框') }}</span>
           <div class="flex-sp"></div>
           <button type="button" class="gscd-ghost-btn dl-task-player-btn" @click="openPlayerFromDlTask"
                   title="打开视频播放器：边下载边看已下载完的视频">
@@ -2638,6 +2638,6 @@
   <script src="/assets/element-plus.full.min.js"></script>
   <script src="/assets/element-icons.js"></script>
   <script src="/assets/element-locale-zh-cn.min.js"></script>
-  <script src="/app.js?v=1.59.5"></script>
+  <script src="/app.js?v=1.59.6"></script>
 </body>
 </html>

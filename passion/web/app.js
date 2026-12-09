@@ -1381,7 +1381,9 @@ const AppRoot = {
       this.dlgDlTask._timer = setTimeout(() => this.dlTaskPoll(), 1000);
     },
     async stopDlTask() {
-      if (this.dlTaskCancelling()) return;   // 已在取消中：不重复发停止请求
+      // dlTaskCancelling 是 computed 属性（布尔值），不是方法：必须属性访问，
+      // 写成 this.dlTaskCancelling() 会抛 TypeError 并在渲染层报「页面渲染异常」（v1.59.6）
+      if (this.dlTaskCancelling) return;   // 已在取消中：不重复发停止请求
       try {
         await ElMessageBox.confirm(
           '停止后：已下载完成的文件保留，未完成的条目终止。确认停止当前下载任务？',
