@@ -1616,3 +1616,56 @@ if (label === '网盘根目录') → '备份目标为网盘根目录，无法同
 - v1.38.0 回归 **50 passed, 0 failed**、v1.39.1 回归 **75 passed, 0 failed**；
 - Chrome headless CDP 真实浏览器 **30 passed, 0 failed**：对话框真实渲染可见 / 标题与来源路径 / 说明文案、三家默认全勾选 / 源网盘禁用与「来源」徽标 / 品牌色互异 / 实时计数、暗色背景与蓝色高亮 computed 样式 / 自绘勾选框 18px、真实鼠标点击取消勾选 / 全选 / 取消全选、零勾选保持对话框打开且不发请求、只同步被勾选的迅雷（未勾选的夸克与源网盘均不处理）、确认后关闭对话框并刷新项目详情、全流程控制台无 JS 异常；
 - 真实渲染截图目视检查：卡片层次、蓝色高亮、打勾动画、品牌色圆点与来源徽标清晰，源网盘的虚线低对比态与可选项区分明确，无错位 / 重叠 / 文字截断，配色与当前暗色主题一致。
+
+---
+
+### 8.20 UI 窗口显示器选择（api/misc.py + core/display_settings.py，v1.56.0 新增）
+
+左栏项目列表页脚右侧新增设置齿轮，点击弹出设置对话框，可把本程序界面窗口指定到某块显示器。默认选中主显示器，与启动终端所在屏无关——解决此前 `--app=` 窗口被硬编码到副屏、总开在「另一个显示器」的问题。
+
+#### 8.20.1 `GET /api/app/monitors` — 枚举显示器与当前选择
+
+响应：
+
+```json
+{
+  "ok": true,
+  "monitors": [
+    { "id": "\\\\.\\DISPLAY2", "name": "主显示器", "label": "主显示器 · 2560 × 1440",
+      "width": 2560, "height": 1440, "x": 0, "y": 0, "primary": true },
+    { "id": "\\\\.\\DISPLAY1", "name": "副显示器", "label": "副显示器 · 1920 × 1080",
+      "width": 1920, "height": 1080, "x": -1920, "y": 0, "primary": false }
+  ],
+  "current_id": "\\\\.\\DISPLAY2", "count": 2, "platform": "windows"
+}
+```
+
+- `id` 用 Win32 显示器设备名（`\\.\DISPLAYn`），比枚举序号更能扛住显示器插拔 / 顺序变化；
+- `label` 是「名称 · 宽 × 高」，直接作为下拉框显示文案；`x/y` 是该屏在虚拟桌面中的左上角坐标（副屏可为负）；
+- `current_id` 为当前生效选择：**未设置时为 `primary=true` 的主显示器**，无主标记时退回枚举第一个；
+- 非 Windows 平台返回 `monitors: []`、`platform: "unsupported"`，界面降级为提示、不影响其他功能。
+
+#### 8.20.2 `POST /api/app/display-settings` — 保存选择并立即移动窗口
+
+请求体：`{"monitor_id": "\\\\.\\DISPLAY1"}`。响应：
+
+```json
+{ "ok": true, "monitor_id": "\\\\.\\DISPLAY1",
+  "monitor": { "id": "\\\\.\\DISPLAY1", "name": "副显示器", "...": "..." },
+  "moved": 1 }
+```
+
+- `monitor_id` 必须是当前系统真实存在的显示器 id，否则 `400` + `{"detail":{"code":"INVALID_MONITOR","message":"显示器不存在或已断开连接（…）"}}`；
+- 保存后同步调用 `MoveWindow` 把**已打开**的本应用窗口移动到目标屏（`moved` 为成功移动的窗口数，按类名 `Chrome_WidgetWin_1` + 标题含「游戏存档云备份管理器」精确匹配，绝不碰其他程序），无需重启即可生效；
+- 选择持久化到 `save_proj/data/display_settings.json`（用户数据，随 save_proj 被 gitignore 忽略）；下次 `embedded_browser.launch()` 开新窗口时读取该 id 设置 `--window-position/--window-size`，保证「改了就生效」与「下次启动仍正确」两条路径一致。
+
+#### 8.20.3 环境变量强制覆盖（高级）
+
+`GSCD_BROWSER_MONITOR` 可覆盖界面选择，供 DLSS 5 整屏捕获等固定屏幕场景使用：`primary` / `secondary` / `auto` / `terminal`（跟随终端窗口所在屏，历史行为）/ `off`（不指定位置，沿用 Chrome 默认）。不设置时走界面选择（默认主显示器）。
+
+#### 8.20.4 验证
+
+- `py_compile`（display_settings / embedded_browser / misc）+ `node --check` 通过；
+- 离线核心逻辑单测通过：枚举 2 屏、默认主显示器、设备名定位几何、未设置回退主屏；
+- 8766 真实 HTTP 冒烟通过：枚举接口返回 2 屏且 `current_id` 为主屏、切换到副屏后回读持久化生效、非法 id 返回 400、恢复主屏成功、`moved=1`；
+- CDP 真浏览器验证通过：齿轮右对齐 + SVG 图标、真实鼠标点击弹出「设置」对话框（520×276）、字段名与说明正确、下拉框默认选中「主显示器 · 2560 × 1440」、展开后 2 个选项（主 / 副 + 分辨率）、切换到副屏保存成功且对话框关闭、控制台 JS 异常 0；截图目视确认暗色主题一致、无错位截断。

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>游戏存档云备份管理器</title>
   <link rel="stylesheet" href="/assets/element-plus.css">
-  <link rel="stylesheet" href="/style.css?v=1.52.0">
+  <link rel="stylesheet" href="/style.css?v=1.56.0">
 </head>
 <body>
   <div id="app" v-cloak></div>
@@ -87,8 +87,13 @@
         </div>
       </div>
       <div class="aside-footer">
-        <div class="af-version">当前版本 <span class="v-num">v{{ appVersion }}</span><el-tag v-if="updateInfo.has_update" class="upd-tag" type="warning" effect="dark" size="small" @click="openUpdateDlg" title="发现新版本，点击查看并更新">可更新 v{{ updateInfo.latest_version }}</el-tag></div>
-        <div>项目存放于工程 save_proj/ 目录 · {{ projects.length }} 个项目</div>
+        <div class="af-text">
+          <div class="af-version">当前版本 <span class="v-num">v{{ appVersion }}</span><el-tag v-if="updateInfo.has_update" class="upd-tag" type="warning" effect="dark" size="small" @click="openUpdateDlg" title="发现新版本，点击查看并更新">可更新 v{{ updateInfo.latest_version }}</el-tag></div>
+          <div>项目存放于工程 save_proj/ 目录 · {{ projects.length }} 个项目</div>
+        </div>
+        <button type="button" class="af-settings" @click="openSettings" title="设置（界面窗口所在的显示器）" aria-label="设置">
+          <el-icon><Setting /></el-icon>
+        </button>
       </div>
     </el-aside>
 
@@ -1199,6 +1204,33 @@
         <template v-else>
           <el-button @click="dlgUpd.visible = false">后台运行</el-button>
         </template>
+      </template>
+    </el-dialog>
+    <!-- ============ 设置对话框（v1.56.0：UI 窗口所在显示器） ============ -->
+    <el-dialog v-model="dlgSettings.visible" title="设置" width="520px" align-center class="settings-dialog">
+      <div class="set-loading" v-if="dlgSettings.loading">
+        <el-icon class="is-loading"><Loading /></el-icon> 正在读取显示器信息…
+      </div>
+      <template v-else>
+        <div class="set-section-title">界面显示</div>
+        <div class="set-field">
+          <div class="set-field-label">窗口所在显示器</div>
+          <div class="set-field-desc">选择本程序界面窗口打开时所在的显示器。共检测到 {{ dlgSettings.monitors.length }} 个显示器，切换后立即生效。</div>
+          <el-select v-model="dlgSettings.currentId" style="width:100%" placeholder="请选择显示器">
+            <el-option v-for="m in dlgSettings.monitors" :key="m.id" :label="m.label" :value="m.id">
+              <div class="mon-option">
+                <span class="mon-option-name">{{ m.name }}</span>
+                <span class="mon-option-res">{{ m.width }} × {{ m.height }}</span>
+                <span class="mon-option-pos" v-if="m.primary">默认</span>
+              </div>
+            </el-option>
+          </el-select>
+          <div class="set-field-hint" v-if="!dlgSettings.monitors.length">当前系统未检测到可用显示器，将使用默认位置。</div>
+        </div>
+      </template>
+      <template #footer>
+        <el-button @click="dlgSettings.visible = false">取消</el-button>
+        <el-button type="primary" :loading="dlgSettings.saving" :disabled="dlgSettings.loading || !dlgSettings.monitors.length" @click="saveMonitorSetting">保存</el-button>
       </template>
     </el-dialog>
     <!-- ============ 插件管理对话框（v1.51.0：独立插件包 + 多选安装/升级） ============ -->

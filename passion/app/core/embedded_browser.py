@@ -421,10 +421,13 @@ def ensure_downloaded(progress=print, version: str = "") -> dict:
 def _preferred_monitor_geometry(prefer: str):
     """返回目标显示器的 ``(x, y, w, h)`` 物理像素（虚拟桌面坐标）。
 
-    DLSS 5 全屏滤镜需要把播放器固定在一块屏幕上做整屏捕获；双显示器环境下
-    默认放到「非主显示器」，这样主显示器可以照常做别的事、摄像头/滤镜只对准
-    副屏。可用环境变量 ``GSCD_BROWSER_MONITOR`` 覆盖：
-      secondary（默认）: 优先副显示器，没有则退回主显示器
+    这是「按显示器角色硬性指定」的定位方式，供环境变量强制覆盖的高级场景使用
+    （例如 DLSS 5 整屏捕获要把播放器固定在副屏）。日常使用请走 launch() 的
+    默认路径——按用户在设置里选的显示器设备名定位，默认主显示器。
+    可用环境变量 ``GSCD_BROWSER_MONITOR`` 覆盖：
+      （不设置）       : 用持久化选择，默认主显示器
+      terminal         : 跟随服务终端所在显示器，拿不到终端时回退主显示器
+      secondary        : 优先副显示器，没有则退回主显示器
       primary          : 强制主显示器
       auto             : 第一枚举到的显示器
       off              : 不指定位置，沿用 Chrome 默认
@@ -474,6 +477,48 @@ def _preferred_monitor_geometry(prefer: str):
         return None
 
 
+def _console_monitor_geometry():
+    """返回「服务终端窗口所在显示器」的 (x, y, w, h) 物理像素。
+
+    启动链路是「一键启动.bat → run.py → 打开浏览器」：run.py 作为 bat 的
+    子进程继承同一个控制台，所以本进程 GetConsoleWindow() 拿到的 HWND 就是
+    用户眼前那个跑服务的终端窗口。再用 MonitorFromWindow 定位它所在的显示器，
+    浏览器窗口就会跟着终端走——终端在副屏就开在副屏，在主屏就开在主屏。
+
+    若以无控制台方式启动（如 pythonw、第三方启动器隐藏了控制台）拿不到 HWND，
+    返回 None，由调用方回退到主显示器，保证一定能开出一个可见窗口。
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT),
+                        ("rcWork", RECT), ("dwFlags", wintypes.DWORD)]
+
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        if not hwnd:
+            return None
+        u = ctypes.windll.user32
+        hmon = u.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        if not hmon:
+            return None
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if not u.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return None
+        r = mi.rcMonitor
+        return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    except Exception:
+        return None
+
+
 def launch(url: str, port: int) -> dict:
     """启动（或复用）独立应用窗口；返回 ``{ok, pid, source, note}``。"""
     exe, src = resolve()
@@ -505,10 +550,32 @@ def launch(url: str, port: int) -> dict:
         "PrivacySandboxSettings4,AutofillServerCommunication,PasswordManagerOnboarding",
         "--noerrdialogs",
     ]
-    # 多显示器：默认把应用窗口开在副显示器，配合 DLSS 5 的整屏捕获，
-    # 主显示器留给日常使用。单显示器环境会自动退回主屏。
-    mon_pref = (os.environ.get("GSCD_BROWSER_MONITOR", "secondary") or "secondary").strip().lower()
-    geo = _preferred_monitor_geometry(mon_pref) if mon_pref in ("primary", "secondary", "auto") else None
+    # 多显示器定位策略（v1.56.0）：默认读取用户在「设置」对话框里选择的显示器，
+    # 选择持久化到 save_proj/data/display_settings.json，未设置时为主显示器——
+    # 这样窗口开在哪块屏由用户决定，与终端窗口所在屏无关。
+    # 环境变量 GSCD_BROWSER_MONITOR 仅供高级场景强制覆盖：
+    #   （不设置）    : 用持久化的选择，默认主显示器
+    #   terminal     : 跟随服务终端所在显示器（历史需求，可显式指定）
+    #   secondary    : 强制副显示器（DLSS 5 整屏捕获场景）
+    #   primary      : 强制主显示器
+    #   auto         : 第一枚举到的显示器
+    #   off          : 不指定位置，沿用 Chrome 默认
+    mon_pref = (os.environ.get("GSCD_BROWSER_MONITOR", "") or "").strip().lower()
+    geo = None
+    if mon_pref == "terminal":
+        geo = _console_monitor_geometry()
+    elif mon_pref in ("primary", "secondary", "auto"):
+        geo = _preferred_monitor_geometry(mon_pref)
+    elif mon_pref != "off":
+        # 默认路径：按用户选择的显示器设备名取几何，保证设置里改了就生效
+        try:
+            from app.core import display_settings
+
+            geo = display_settings.geometry_of(display_settings.load_target_id())
+        except Exception:  # noqa: BLE001 - 独立运行 / 模块不可用时不阻断启动
+            geo = None
+        if geo is None:
+            geo = _preferred_monitor_geometry("primary")
     if geo:
         mx, my, mw, mh = geo
         args.append("--window-size=%d,%d" % (mw, mh))

@@ -1,0 +1,43 @@
+{
+  "version": "1.56.0",
+  "date": "2026-12-09",
+  "title": "设置对话框：界面窗口显示器可选（默认主显示器，切换立即生效）",
+  "summary": "新增左栏项目列表页脚右侧的设置齿轮与设置对话框，解决界面窗口被硬编码到副屏、总开在『另一个显示器』的问题。此前 embedded_browser.launch() 把 GSCD_BROWSER_MONITOR 默认值写死为 secondary，窗口被强制放到副屏坐标（本机副屏 (-1920,0)、主屏 (0,0)），与启动终端所在屏完全无关。本版改为：①后端新增 core/display_settings.py，用 Win32 EnumDisplayMonitors + MONITORINFOEXW 枚举系统全部显示器，以显示器设备名（\\\\.\\DISPLAYn，比序号更能扛插拔）为稳定 id，返回主/副标识、分辨率、虚拟桌面坐标；用户选择持久化到 save_proj/data/display_settings.json（用户数据，不进 Git），默认主显示器、无主标记时退回枚举第一个；切换后立即用 MoveWindow 按『类名 Chrome_WidgetWin_1 + 标题含应用名』精确匹配本应用窗口并移动到目标屏，无需重启。②misc.py 新增 GET /api/app/monitors（枚举 + 当前选择）与 POST /api/app/display-settings（保存 + 立即移动，非法 id 返回 400）。③embedded_browser.launch() 默认路径改为读取持久化选择按设备名定位 --window-position/--window-size；GSCD_BROWSER_MONITOR 保留为高级强制覆盖（primary/secondary/auto/terminal/off），历史『跟随终端』降为可选 terminal。④前端 aside-footer 改为 flex，右侧新增齿轮按钮（悬浮变色 + 旋转高亮），点击弹出设置对话框，下拉框按显示器数量动态渲染选项（名称 + 分辨率，默认主显示器），保存后立即生效。本次未改动任何 plugins/<id> 内容，4 个插件包按规范全部复用，不上传任何插件包到网盘分享目录。验证：py_compile 3 文件与 node --check 通过；离线核心逻辑单测（枚举 2 屏 / 默认主屏 / 设备名定位几何 / 回退）通过；8766 真实 HTTP 冒烟（枚举 / 切换持久化 / 非法 id 400 / 恢复主屏 / moved=1）通过；CDP 真浏览器（齿轮右对齐 + SVG、真实鼠标点击弹框 520×276、2 个显示器选项含分辨率、默认主屏、切换保存关闭、JS 异常 0）通过；截图目视确认暗色主题一致、无错位截断。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "新增 passion/app/core/display_settings.py：EnumDisplayMonitors 枚举显示器（设备名做稳定 id、主副标记、分辨率、虚拟桌面坐标），list_monitors/default_monitor_id/load_target_id/save_target_id/geometry_of/move_app_windows；选择持久化到 save_proj/data/display_settings.json，默认主显示器，无主标记退回第一个"
+    },
+    {
+      "type": "feature",
+      "desc": "api/misc.py 新增 GET /api/app/monitors（显示器列表 + current_id + platform）与 POST /api/app/display-settings（校验 id 后保存并 MoveWindow 立即移动本应用窗口，返回 moved 数量；非法 id 400 INVALID_MONITOR）"
+    },
+    {
+      "type": "fix",
+      "desc": "embedded_browser.launch() 默认显示器策略从硬编码 secondary 改为读取持久化选择（默认主显示器）按设备名定位；GSCD_BROWSER_MONITOR 降级为高级强制覆盖，历史『跟随终端』改为 terminal 选项；修复界面窗口总开在副屏的问题"
+    },
+    {
+      "type": "feature",
+      "desc": "前端 aside-footer 改 flex 布局，版本号/说明右侧新增设置齿轮（悬浮变主色 + 旋转高亮）；新增设置对话框 dlgSettings：显示器下拉框按系统检测结果动态渲染（名称 + 分辨率，默认主显示器，含加载/保存态），选择后立即保存生效"
+    },
+    {
+      "type": "test",
+      "desc": "py_compile（display_settings/embedded_browser/misc）+ node --check 通过；离线核心逻辑单测通过；8766 真实 HTTP 冒烟（枚举、切换持久化回读、非法 id 400、恢复主屏、moved=1）通过；CDP 真浏览器齿轮点击 / 弹框尺寸 / 2 显示器选项 / 默认主屏 / 切换保存 / JS 异常 0 全通过，截图目视确认视觉"
+    },
+    {
+      "type": "docs",
+      "desc": "README 徽章 / 当前版本行同步 v1.56.0，功能列表新增『设置：界面窗口显示器可选』条目并修正 DLSS 5 条里过时的『默认开副屏』描述；docs/04-API接口说明文档.md 新增 8.20 节记录两个显示器接口、环境变量覆盖与验证结果"
+    }
+  ],
+  "files": [
+    "passion/app/core/display_settings.py",
+    "passion/app/core/embedded_browser.py",
+    "passion/app/api/misc.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "passion/web/style.css",
+    "README.md",
+    "docs/04-API接口说明文档.md",
+    ".versions/1.56.0.json"
+  ]
+}

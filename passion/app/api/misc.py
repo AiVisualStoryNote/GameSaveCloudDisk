@@ -176,6 +176,49 @@ def app_identify():
 
 
 # ---------------------------------------------------------------------------
+# UI 窗口显示器选择（v1.56.0）
+# ---------------------------------------------------------------------------
+
+
+@router.get("/app/monitors")
+def app_monitors():
+    """枚举系统显示器 + 当前选择的显示器 id（默认主显示器）。
+
+    前端设置对话框据此渲染下拉框：有几个显示器就显示几个选项，每项含
+    名称（主 / 副）、分辨率与虚拟桌面坐标；current_id 为默认选中项。
+    """
+    from ..core import display_settings
+
+    monitors = display_settings.list_monitors()
+    return {
+        "ok": True,
+        "monitors": monitors,
+        "current_id": display_settings.load_target_id(),
+        "count": len(monitors),
+        "platform": "windows" if os.name == "nt" else "unsupported",
+    }
+
+
+@router.post("/app/display-settings")
+def app_display_settings(body: dict):
+    """保存 UI 窗口所在显示器的选择，并立即把已打开的窗口移动过去。
+
+    body: {"monitor_id": "\\\\.\\DISPLAY1"}。id 必须是当前系统真实存在的
+    显示器；保存后同步 MoveWindow 现有窗口，无需重启即可看到效果。
+    """
+    from ..core import display_settings
+
+    mid = str(body.get("monitor_id") or "")
+    try:
+        result = display_settings.save_target_id(mid)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail={"code": "INVALID_MONITOR", "message": str(e)})
+    moved = display_settings.move_app_windows(mid)
+    result["moved"] = moved
+    return result
+
+
+# ---------------------------------------------------------------------------
 # 使用密语自动转存通知（v1.37.0）
 # ---------------------------------------------------------------------------
 

@@ -239,10 +239,46 @@ body {
 .pi-del:hover { color: var(--danger); }
 .project-item:hover .pi-del { visibility: visible; }
 .aside-footer {
-  padding: 10px 18px; color: var(--text-faint); font-size: 11px;
+  padding: 10px 12px 10px 18px; color: var(--text-faint); font-size: 11px;
   border-top: 1px solid var(--border-soft);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
+.aside-footer .af-text { min-width: 0; line-height: 1.5; }
 .aside-footer .af-version { margin-bottom: 3px; color: var(--text-dim); }
+/* v1.56.0 页脚设置齿轮：靠右、低调，悬浮高亮提示可点击 */
+.af-settings {
+  flex: 0 0 auto; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: var(--text-faint); font-size: 16px; cursor: pointer; padding: 0;
+  transition: color .15s, background .15s, border-color .15s, transform .25s;
+}
+.af-settings .el-icon { font-size: 16px; }
+.af-settings:hover, .af-settings:focus-visible {
+  color: var(--primary); background: var(--card-hover); border-color: var(--border-soft);
+  transform: rotate(35deg); outline: none;
+}
+
+/* ===== v1.56.0 设置对话框 ===== */
+.settings-dialog .set-loading {
+  display: flex; align-items: center; gap: 8px; justify-content: center;
+  padding: 26px 0; color: var(--text-dim); font-size: 13px;
+}
+.settings-dialog .set-section-title {
+  font-size: 12px; font-weight: 600; color: var(--primary);
+  letter-spacing: .5px; margin-bottom: 14px; padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.settings-dialog .set-field { margin-bottom: 4px; }
+.settings-dialog .set-field-label { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 5px; }
+.settings-dialog .set-field-desc { font-size: 11px; color: var(--text-faint); line-height: 1.7; margin-bottom: 11px; }
+.settings-dialog .set-field-hint { font-size: 11px; color: var(--warning, #e6a23c); margin-top: 8px; }
+.settings-dialog .mon-option { display: flex; align-items: center; gap: 10px; }
+.settings-dialog .mon-option-name { font-size: 13px; color: var(--text); }
+.settings-dialog .mon-option-res { font-size: 11px; color: var(--text-dim); }
+.settings-dialog .mon-option-pos {
+  margin-left: auto; font-size: 10px; color: var(--primary);
+  border: 1px solid var(--primary-deep); border-radius: 4px; padding: 1px 5px;
+}
 
 /* ===== 内容面板 ===== */
 .empty-state { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--text-faint); }

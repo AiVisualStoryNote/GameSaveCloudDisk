@@ -295,6 +295,8 @@ const AppRoot = {
         visible: false, kind: 'plugin', single: false,
         files: [], busy: false, dragover: false,
       },
+      /* v1.56.0 设置：目前仅一项——UI 窗口所在显示器（默认主显示器） */
+      dlgSettings: { visible: false, monitors: [], currentId: '', loading: false, saving: false },
       consistencyChecking: { baidu: false, quark: false, xunlei: false },  // 一致性校验进行中标记
       dragProj: null,               // 项目拖拽中：{ name, starred }
       dropHint: null,               // 拖拽插入位置指示：{ group, idx, after }
@@ -606,6 +608,40 @@ const AppRoot = {
   methods: {
     /* 迅雷用「凭据」而非「Cookie」，统一文案 */
     credTerm(cloud) { return cloud === 'xunlei' ? '凭据' : 'Cookie'; },
+
+    /* ---------- v1.56.0 设置：UI 窗口显示器 ---------- */
+    async openSettings() {
+      this.dlgSettings.visible = true;
+      this.dlgSettings.loading = true;
+      try {
+        const j = await api('GET', '/api/app/monitors');
+        this.dlgSettings.monitors = j.monitors || [];
+        this.dlgSettings.currentId = j.current_id || '';
+      } catch (e) {
+        this.dlgSettings.monitors = [];
+        ElMessage.error('读取显示器信息失败：' + (e.message || e));
+      } finally {
+        this.dlgSettings.loading = false;
+      }
+    },
+    async saveMonitorSetting() {
+      const id = this.dlgSettings.currentId;
+      if (!id) { ElMessage.warning('请先选择一个显示器'); return; }
+      this.dlgSettings.saving = true;
+      try {
+        const j = await api('POST', '/api/app/display-settings', { monitor_id: id });
+        const m = j.monitor || {};
+        ElMessage.success(
+          '已将界面窗口设置到「' + (m.name || '所选显示器') + '」' +
+          (j.moved ? '，当前窗口已移动过去' : '，下次打开窗口时生效')
+        );
+        this.dlgSettings.visible = false;
+      } catch (e) {
+        ElMessage.error('保存设置失败：' + (e.message || e));
+      } finally {
+        this.dlgSettings.saving = false;
+      }
+    },
     /* ---------- 项目 ---------- */
     async loadProjects() {
       const j = await api('GET', '/api/projects');
@@ -5918,7 +5954,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[GSCD] app.js v1.52.0 加载：分层堆叠 sticky 同步目录条 + 插件状态导出');
+console.log('[GSCD] app.js v1.56.0 加载：设置对话框（UI 窗口显示器选择）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
