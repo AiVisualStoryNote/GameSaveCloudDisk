@@ -1,0 +1,26 @@
+{
+  "version": "1.58.1",
+  "date": "2026-12-09",
+  "title": "导出对话框默认选中「仅数据导出」",
+  "summary": "只改默认选中值：点击「导出」打开模式选择对话框时，默认选中「仅数据导出」而非「完整导出」。三处一致的默认值（data 初始态、openExport 打开时重置、expConfirm 空值兜底）统一改为 data；两种模式本身、说明文案、导出流程与后端行为完全不变，用户仍可手动切到完整导出。README 版本徽章与当前版本行同步 v1.58.1。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "passion/web/app.js：dlgExportMode 初始 mode、openExport() 打开重置值、expConfirm() 空值兜底由 full 改为 data，默认选中仅数据导出"
+    },
+    {
+      "type": "docs",
+      "desc": "README 版本徽章与当前版本行同步 v1.58.1；前端资源版本参数 v1.58.1"
+    },
+    {
+      "type": "test",
+      "desc": "node --check 通过；CDP 真浏览器打开导出对话框实测默认高亮「仅数据导出」，手动切完整导出仍有效"
+    }
+  ],
+  "files": [
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "README.md",
+    ".versions/1.58.1.json"
+  ]
+}

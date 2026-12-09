@@ -233,7 +233,7 @@ const AppRoot = {
       _toastJobs: {},               // 近期结束任务一次性提示去重（job_id -> true）
       _secretNoticeIds: [],         // v1.37.0 使用密语转存通知去重（刷新页面不重复弹 Toast）
       dlgExplorer: { visible: false, mode: 'sync', path: null, entries: [], drives: [], userDirs: [], selected: null, keyword: '', searching: false, loading: false, pathEditing: false, pathInput: '' },
-      dlgExportMode: { visible: false, mode: 'full' },   // 导出模式选择（仅数据 / 完整版）
+      dlgExportMode: { visible: false, mode: 'data' },   // 导出模式选择（默认仅数据 / 可选完整版）
       dlgExportProgress: {                              // 导出进度 + 日志
         visible: false, jobId: '', status: '', progress: 0, logs: [],
         file: '', file_name: '', error: '', _timer: null,
@@ -4465,7 +4465,7 @@ const AppRoot = {
     },
     /* 导出第一步：选择导出模式（仅数据 / 完整版） */
     openExport() {
-      this.dlgExportMode.mode = 'full';
+      this.dlgExportMode.mode = 'data';
       this.dlgExportMode.visible = true;
     },
     /* 导出第二步：复用本地资源管理器选择目标文件夹 */
@@ -4654,7 +4654,7 @@ const AppRoot = {
         // 导出模式：选中项必须是文件夹，作为导出 ZIP 的目标目录
         if (!d.selected.is_dir) { ElMessage.warning('请选中一个文件夹作为导出目录'); return; }
         const dir = d.selected.path;
-        const mode = this.dlgExportMode.mode || 'full';
+        const mode = this.dlgExportMode.mode || 'data';
         const label = mode === 'data' ? '仅数据' : '完整版';
         const detail = mode === 'data'
           ? '仅数据导出：不含备份历史与任何实际文件；包含项目目录、本地/网盘目录设置、网盘 Cookie、下载地址记录、下载平台凭证、标签与文件状态。'
@@ -5954,7 +5954,7 @@ const AppRoot = {
 };
 
 const app = createApp(AppRoot);
-console.log('[DLVPlayer] app.js v1.58.0 加载：品牌化界面（支持开发者对话框精简 + 品牌标识）');
+console.log('[DLVPlayer] app.js v1.58.1 加载：品牌化界面（支持开发者对话框精简 + 品牌标识）');
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp);
 /* 模板中的全局工具函数必须挂到 globalProperties：
