@@ -57,6 +57,10 @@ MODE_BUNDLED = "bundled"
 MODE_SYSTEM_DEFAULT = "system_default"
 USER_CHOICE_INSTALL_BROWSER = "install_browser"
 USER_CHOICE_SYSTEM_DEFAULT = "system_default"
+BROWSER_CHOICE_OPTIONS = (
+    "Chromium 无头浏览器（安装并使用，推荐）",
+    "使用系统默认浏览器",
+)
 CHROME_WINDOW_CLASSES = {"Chrome_WidgetWin_1", "Chrome_WidgetWin_0"}
 CAPABILITY_PROBE_TOKEN = "GSCD_BROWSER_PROBE_OK"
 CAPABILITY_TIMEOUT_SECONDS = 20
@@ -406,6 +410,75 @@ def record_browser_choice(choice: str) -> dict:
     return state
 
 
+def _browser_choice_lines(selected: int) -> list[str]:
+    """终端菜单固定三行；用 [*] / [ ] 明确标出当前选项，不再用单行覆盖。"""
+    lines = ["未检测到内置 Chromium，请选择启动方式（↑ / ↓ 选择，回车确认）："]
+    for idx, label in enumerate(BROWSER_CHOICE_OPTIONS):
+        mark = "[*]" if idx == selected else "[ ]"
+        lines.append("  %s %s" % (mark, label))
+    return lines
+
+
+def _console_cursor_info():
+    """返回 (光标行号, 控制台列数)；拿不到就返回 None，走无光标定位降级。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class COORD(ctypes.Structure):
+            _fields_ = [("X", wintypes.SHORT), ("Y", wintypes.SHORT)]
+
+        class SMALL_RECT(ctypes.Structure):
+            _fields_ = [("Left", wintypes.SHORT), ("Top", wintypes.SHORT),
+                        ("Right", wintypes.SHORT), ("Bottom", wintypes.SHORT)]
+
+        class CONSOLE_SCREEN_BUFFER_INFO(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", COORD), ("dwCursorPosition", COORD),
+                ("wAttributes", wintypes.WORD), ("srWindow", SMALL_RECT),
+                ("dwMaximumWindowSize", COORD),
+            ]
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleScreenBufferInfo.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(CONSOLE_SCREEN_BUFFER_INFO)]
+        kernel32.GetConsoleScreenBufferInfo.restype = wintypes.BOOL
+        handle = kernel32.GetStdHandle(wintypes.DWORD(-11 & 0xFFFFFFFF))
+        info = CONSOLE_SCREEN_BUFFER_INFO()
+        if not kernel32.GetConsoleScreenBufferInfo(handle, ctypes.byref(info)):
+            return None
+        width = int(info.srWindow.Right) - int(info.srWindow.Left) + 1
+        return int(info.dwCursorPosition.Y), width
+    except Exception:
+        return None
+
+
+def _set_console_cursor(row: int, col: int = 0) -> bool:
+    """把光标移到指定控制台缓冲区坐标；失败返回 False，由调用方降级。"""
+    if os.name != "nt" or row < 0 or col < 0:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class COORD(ctypes.Structure):
+            _fields_ = [("X", wintypes.SHORT), ("Y", wintypes.SHORT)]
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.SetConsoleCursorPosition.argtypes = [wintypes.HANDLE, COORD]
+        kernel32.SetConsoleCursorPosition.restype = wintypes.BOOL
+        handle = kernel32.GetStdHandle(wintypes.DWORD(-11 & 0xFFFFFFFF))
+        return bool(kernel32.SetConsoleCursorPosition(handle, COORD(col, row)))
+    except Exception:
+        return False
+
+
 def _read_console_choice():
     """Windows 控制台 ↑/↓ + 回车选择；无控制台或非交互环境返回 None，绝不阻塞。"""
     if os.name != "nt":
@@ -416,38 +489,50 @@ def _read_console_choice():
             return None
     except Exception:
         return None
-    labels = (
-        "使用 Chrome 并安装（内置独立窗口，推荐）",
-        "使用系统默认浏览器",
-    )
+
     selected = 0
+    lines = _browser_choice_lines(selected)
     try:
         print("", flush=True)
-        print("未检测到内置 Chrome，请选择启动方式：", flush=True)
-        for idx, label in enumerate(labels, 1):
-            print("  %d. %s" % (idx, label), flush=True)
-        print("  请用 ↑ / ↓ 选择，回车确认：", flush=True)
-        draw = lambda: sys.stdout.write(
-            "\r当前选择：%d. %s      " % (selected + 1, labels[selected]))
-        draw()
-        sys.stdout.flush()
+        for line in lines:
+            print(line, flush=True)
+        pos = _console_cursor_info()
+        top_row = None
+        if pos and pos[1] >= max(len(line) for line in lines) + 2:
+            top_row = max(0, pos[0] - len(lines))
+
+        def redraw():
+            current = _browser_choice_lines(selected)
+            if top_row is not None and _set_console_cursor(top_row, 0):
+                pad = max(len(line) for line in current)
+                for line in current:
+                    sys.stdout.write(line.ljust(pad) + "\r\n")
+                sys.stdout.flush()
+            else:
+                # 控制台 API 不可用时宁可向下重打一块，也不用 \r 覆盖造成遮挡
+                sys.stdout.write("\n" + "\n".join(current) + "\n")
+                sys.stdout.flush()
+
         while True:
             ch = msvcrt.getch()
             if ch in (b"\x00", b"\xe0"):
                 key = msvcrt.getch()
-                if key == b"H":
-                    selected = 0
-                elif key == b"P":
-                    selected = 1
-                draw()
-                sys.stdout.flush()
+                new_selected = selected
+                if key in (b"H", b"K"):  # 上箭头 / 左箭头
+                    new_selected = 0
+                elif key in (b"P", b"M"):  # 下箭头 / 右箭头
+                    new_selected = 1
+                if new_selected != selected:
+                    selected = new_selected
+                    redraw()
             elif ch in (b"\r", b"\n"):
-                print("", flush=True)
+                if top_row is not None:
+                    _set_console_cursor(top_row + len(lines), 0)
                 return selected + 1
             elif ch in (b"1", b"2"):
-                selected = int(ch) - 1
-                draw()
-                sys.stdout.flush()
+                if selected != int(ch) - 1:
+                    selected = int(ch) - 1
+                    redraw()
     except (KeyboardInterrupt, OSError):
         print("", flush=True)
         return None
@@ -461,7 +546,7 @@ def prompt_browser_choice() -> str:
     number = _read_console_choice()
     if number == 1:
         state = record_browser_choice(USER_CHOICE_INSTALL_BROWSER)
-        print("[浏览器] 已选择：使用 Chrome 并安装；以后启动不再询问", file=sys.stderr)
+        print("[浏览器] 已选择：Chromium 无头浏览器（安装并使用）；以后启动不再询问", file=sys.stderr)
         return state.get("user_choice", "")
     if number == 2:
         state = record_browser_choice(USER_CHOICE_SYSTEM_DEFAULT)
