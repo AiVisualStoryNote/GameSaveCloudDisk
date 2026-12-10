@@ -1,7 +1,7 @@
 {
   "id": "dlss5",
   "name": "DLSS 5 神经渲染增强",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "插件内嵌 Magpie Experimental 0.6.10 私有引擎（plugins/dlss5/engine），直接调用 nvngx_dlssnr.dll 的 NGX Feature 18 做 D3D12 神经重建：3 pass 残差结构重建 + 光流时域累积，人物面部/发丝/织物为 AI 重建而非调色。引擎主窗口一启动即被移到屏幕外，通过 UI Automation 无界面触发全屏缩放，用户全程看不到 Magpie 界面。仅在视频全屏播放时可开启；退出全屏自动结束引擎并同步关闭开关，不留黑块。",
   "enabled": true,
   "requires_cookie": false,
@@ -68,6 +68,6 @@
         }
       ]
     },
-    "description": "插件内嵌 Magpie Experimental 0.6.10 私有引擎（plugins/dlss5/engine），调用 nvngx_dlssnr.dll / NGX Feature 18 做 D3D12 神经重建。引擎参数已固定为用户实拍验收的那组值，无需再调；悬浮面板只保留一个渲染开关和自定义快捷键，仍可拖拽。引擎界面完全不显示，仅在全屏时生效，退出全屏自动关闭且开关同步，关闭即结束引擎不留黑块。"
+    "description": "插件内嵌 Magpie Experimental 0.6.10 私有引擎（plugins/dlss5/engine），调用 nvngx_dlssnr.dll / NGX Feature 18 做 D3D12 神经重建。首次使用写入已验收的默认参数；之后保留用户在 Magpie 参数面板调节并保存的值，下次全屏仍沿用上次参数。悬浮面板保留渲染开关和自定义快捷键，仍可拖拽。引擎界面完全不显示，仅在全屏时生效，退出全屏自动关闭且开关同步，关闭即结束引擎不留黑块。"
   }
 }

@@ -21,7 +21,8 @@ Magpie Experimental 0.6.10 的 DLSSNR 效果走的是另一条链路（已由日
 参数键由 Magpie 逆向得出，重做一遍既不可靠也没有必要），而是把 Magpie
 作为外部渲染引擎挂进我们的插件体系：
 
-  * 后端读写 Magpie 的 config.json，写入固定的已验收 DLSSNR 参数
+  * 后端读写 Magpie 的 config.json：首次写入已验收的默认 DLSSNR 参数；
+    之后保留用户在 Magpie 参数面板调节并保存的值，只补齐缺失项
   * 后端管理 Magpie 进程（启动 / 结束 / 降权）
   * 主窗口一创建就被移到虚拟桌面之外（保持 WS_VISIBLE），由插件私有的
     bin/uia_trigger.exe 通过 UI Automation 的 InvokePattern 点「开始」，
@@ -129,10 +130,11 @@ def backup_config() -> str:
     return str(bak)
 
 
-# 面板精简后（只保留开关 + 快捷键），DLSSNR 参数不再由用户调节，而是固定为
-# 「用户用手机拍屏 A/B 实测认可」的那组值。这份字典是从当时真正生效的
-# Magpie config.json / scalingModes[6] 逐项导出的，改动任何一项都会改变已
-# 验收的画面效果，务必慎重。
+# 首次启动时写入的 DLSSNR 默认参数（「用户用手机拍屏 A/B 实测认可」的那组值，
+# 从当时真正生效的 Magpie config.json / scalingModes[6] 逐项导出）。
+# 本次修复起这组值只作为缺省值：用户在 Magpie 工具栏参数面板里调节后，
+# Magpie 会把新值自动保存回 config.json，下次启动时必须保留，不能再覆盖。
+# 改动这里的默认值只影响全新安装 / 用户尚未调过参数的场景。
 # 说明：真 NGX 引擎内部 DLSSNR chain 固定 3 个 pass（日志 passes=3），
 # multiPass 是额外的残差叠层倍数；NGX Feature 18 在此构建下上限为 3。
 _FIXED_PARAMS = {
@@ -179,18 +181,58 @@ _FIXED_PARAMS = {
 }
 
 
-def build_params(fields: dict | None = None) -> dict:
-    """返回固定的已验收 DLSSNR 参数。
+def _numeric_params(value) -> dict:
+    """只保留 Magpie 参数表可接受的数值项，避免把非法键写回配置。"""
+    if not isinstance(value, dict):
+        return {}
+    out: dict = {}
+    for key, val in value.items():
+        if isinstance(val, bool):
+            out[str(key)] = 1.0 if val else 0.0
+        elif isinstance(val, (int, float)):
+            out[str(key)] = float(val)
+    return out
 
-    旧的面板字段（style / intensity / layers / 降噪 / 分辨率 / 抗闪烁 / 蒙版…）
-    已全部移除，这里故意忽略传入的 fields，确保每次启动写进 Magpie 配置的
-    都是同一组值，配置指纹恒定、不会因为前端轮询而反复重启引擎。
+
+def _existing_gscd_params(d: dict) -> dict:
+    """读取 Magpie 配置里 GSCD 效果组已经保存的 DLSSNR 参数。
+
+    Magpie 工具栏参数面板修改参数后会在 1 秒防抖后自动保存 config.json；
+    用户在全屏期间调的参数就落在这里。找不到时返回空字典，由默认值补齐。
     """
-    return dict(_FIXED_PARAMS)
+    modes = d.get("scalingModes")
+    if not isinstance(modes, list):
+        return {}
+    for mode in modes:
+        if not isinstance(mode, dict) or mode.get("name") != MODE_NAME:
+            continue
+        effects = mode.get("effects")
+        if not isinstance(effects, list):
+            continue
+        for effect in effects:
+            if isinstance(effect, dict) and effect.get("name") == EFFECT_NAME:
+                return _numeric_params(effect.get("parameters"))
+    return {}
+
+
+def build_params(fields: dict | None = None, existing: dict | None = None) -> dict:
+    """返回本次要写入的 DLSSNR 参数：用户已保存的值优先，默认值只补缺。
+
+    ``fields`` 来自宿主前端（目前只有开关/快捷键，不含 DLSS 参数），继续忽略，
+    避免前端 300ms 轮询时的无关字段改写配置或触发指纹变化。
+    """
+    params = dict(_FIXED_PARAMS)
+    params.update(_numeric_params(existing))
+    return params
 
 
 def ensure_config(fields: dict | None = None) -> dict:
-    """把 GSCD 专用 DLSSNR 效果组写进 Magpie 配置，并把默认 profile 指向它。"""
+    """把 GSCD 专用 DLSSNR 效果组写进 Magpie 配置，并把默认 profile 指向它。
+
+    本次修复：参数以 Magpie config.json 里已保存的值为准。用户在工具栏参数
+    面板调过并保存的参数会原样保留，只有缺失项才用 _FIXED_PARAMS 补齐。
+    因此退出全屏 → 引擎关闭 → 再次全屏时，看到的仍是上次调过的参数。
+    """
     p = config_path()
     if not p.is_file():
         return {"ok": False, "error": "未找到 Magpie 配置：%s" % p}
@@ -199,39 +241,68 @@ def ensure_config(fields: dict | None = None) -> dict:
     except Exception as exc:
         return {"ok": False, "error": "读取 Magpie 配置失败：%s" % exc}
 
-    params = build_params(fields or {})
+    # 必须在构造 mode 之前读取旧值：构造出来的 mode 会整段替换旧效果组。
+    existing = _existing_gscd_params(d)
+    params = build_params(fields or {}, existing)
     params.pop("_gscd_compare", None)
-    modes = d.setdefault("scalingModes", [])
-    idx = next((i for i, m in enumerate(modes) if m.get("name") == MODE_NAME), -1)
+
+    modes = d.get("scalingModes")
+    if not isinstance(modes, list):
+        modes = []
+    idx = next((i for i, m in enumerate(modes)
+                if isinstance(m, dict) and m.get("name") == MODE_NAME), -1)
     mode = {
         "name": MODE_NAME,
         "effects": [{"name": EFFECT_NAME, "scalingType": 0,
                      "scale": {"x": 1.0, "y": 1.0}, "parameters": params}],
     }
+    changed = idx < 0 or modes[idx] != mode
     if idx >= 0:
         modes[idx] = mode
     else:
         modes.append(mode)
         idx = len(modes) - 1
+    d["scalingModes"] = modes
 
     # 降权：只有 Medium 权限的 Magpie 才能被宿主自动控制
-    d["alwaysRunAsAdmin"] = False
+    desired_window = {"centerX": 590.0, "centerY": 445.0,
+                      "width": 980.0, "height": 690.0, "maximized": False}
+    changed = changed or d.get("alwaysRunAsAdmin") is not False
+    changed = changed or d.get("windowPos") != desired_window
+    changed = changed or d.get("countdownSeconds") != 3
+    changed = changed or d.get("allowScalingMaximized") is not True
+
     # 主窗口固定为 980x690；启动后宿主会立刻把它 SetWindowPos 到屏幕外，
     # 所以这里的位置只是「被 Magpie 自己 clamp 之前」的落点，用户看不到。
-    d["windowPos"] = {"centerX": 590.0, "centerY": 445.0,
-                      "width": 980.0, "height": 690.0, "maximized": False}
+    d["alwaysRunAsAdmin"] = False
+    d["windowPos"] = desired_window
     d["countdownSeconds"] = 3
     d["allowScalingMaximized"] = True
-    # 保留热键配置，但缩放不依赖 SendInput（Magpie 的键盘钩子会过滤注入按键）
-    shortcuts = d.setdefault("shortcuts", {})
-    shortcuts["scale"] = HOTKEY_CODE
 
-    profiles = d.get("profiles") or [{}]
+    # 保留热键配置，但缩放不依赖 SendInput（Magpie 的键盘钩子会过滤注入按键）
+    shortcuts = d.get("shortcuts")
+    if not isinstance(shortcuts, dict):
+        shortcuts = {}
+    changed = changed or shortcuts.get("scale") != HOTKEY_CODE
+    shortcuts["scale"] = HOTKEY_CODE
+    d["shortcuts"] = shortcuts
+
+    profiles = d.get("profiles")
+    if not isinstance(profiles, list) or not profiles:
+        profiles = [{}]
+    if not isinstance(profiles[0], dict):
+        profiles[0] = {}
+    changed = changed or profiles[0].get("scalingMode") != idx
     profiles[0]["scalingMode"] = idx
     # 注意：本构建的 profiles 里根本不存在 autoScale / trigger / launch 字段，
     # 写进去会被 Magpie 当未知键丢弃（这正是早期「自动触发」从未生效的原因）。
     # 触发统一走「屏幕外主窗 + UIA Invoke」，不再往配置里塞无效键。
     d["profiles"] = profiles
+
+    # 配置已经完全符合预期时不再写盘。除了减少无意义 I/O，更重要的是避免
+    # 在用户刚调完参数、Magpie 正在异步保存时抢写同一份 config.json。
+    if not changed:
+        return {"ok": True, "mode_index": idx, "params": params, "unchanged": True}
 
     # 关键：Magpie 自身启动/退出时也会回写这份配置（含 Configuration recovery），
     # 固定名 config.json.tmp 会与它抢同一路径，实测触发

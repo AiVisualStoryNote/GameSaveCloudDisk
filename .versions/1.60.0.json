@@ -1,0 +1,39 @@
+{
+  "version": "1.60.0",
+  "date": "2026-12-10",
+  "title": "DLSS 5 参数跨全屏保持",
+  "summary": "修复 DLSS 5 插件的用户参数在退出全屏、Magpie 自动关闭后再次全屏时被重置为默认值的问题。根因是 magpie_engine.py 的 ensure_config() 每次启动都把 GSCD 效果组整段重建为固定参数，覆盖 Magpie 参数面板已保存进 config.json 的用户值。现在改为以用户已保存的参数为准、默认值只补缺，并在配置已符合预期时跳过写盘。dlss5 插件作为 bugfix 升到 v0.3.1。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "magpie_engine.build_params() 改为「用户已保存参数优先，_FIXED_PARAMS 只补齐缺失项」；新增 _existing_gscd_params() 从 Magpie config.json 的 GSCD 效果组读取 DLSSNR 参数"
+    },
+    {
+      "type": "fix",
+      "desc": "ensure_config() 在构造 mode 之前读取旧参数，避免整段覆盖用户在 Magpie 工具栏参数面板调节后自动保存的值；退出全屏→再次全屏时沿用上次参数"
+    },
+    {
+      "type": "fix",
+      "desc": "配置已完全符合预期时直接返回 unchanged，不再重写 config.json，减少无意义 I/O 并避免与 Magpie 的 1 秒防抖异步保存抢写同一文件"
+    },
+    {
+      "type": "chore",
+      "desc": "dlss5 插件修复版本升至 v0.3.1；plugin.json 描述同步说明参数不再固定为默认值"
+    },
+    {
+      "type": "docs",
+      "desc": "新增 docs/08-系统环境与电脑配置要求.md：基于代码静态分析整理 Windows 10/11 支持范围、最低/推荐配置、运行时、浏览器、端口、权限、GPU 与 DLSS 5 附加要求"
+    },
+    {
+      "type": "test",
+      "desc": "离线参数持久化测试 16/16 通过（用户值保留、未知新参数保留、布尔值保留、非法值丢弃、缺失补默认、无变化不重写、全新配置默认参数）；真实 config.json 只读核对为 unchanged；py_compile 与 plugin.json 解析通过；8766 隔离实例冒烟通过（version / plugins meta / dlss5 capabilities / filter status / ui.js）"
+    }
+  ],
+  "files": [
+    "plugins/dlss5/magpie_engine.py",
+    "plugins/dlss5/plugin.json",
+    "README.md",
+    ".versions/1.60.0.json",
+    "docs/08-系统环境与电脑配置要求.md"
+  ]
+}
