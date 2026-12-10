@@ -236,6 +236,18 @@ def open_page(url: str, port: int) -> None:
             return
         st = embedded_browser.status()
         if not st.get("bundled"):
+            # 兼容旧版本升级用户：没有内置 Chromium，且从未选择过浏览器模式。
+            # 在终端询问一次；选择会持久保存，以后不再重复询问。
+            if embedded_browser.should_prompt_browser_choice(mode_state):
+                choice = embedded_browser.prompt_browser_choice()
+                if choice == embedded_browser.USER_CHOICE_SYSTEM_DEFAULT:
+                    webbrowser.open(url)
+                    return
+                if not choice:
+                    print("[浏览器] 当前环境无法交互选择，本次使用系统默认浏览器", file=sys.stderr)
+                    _open_default_browser(url, "non_interactive_default",
+                                          "无控制台交互，未做持久选择", record=False)
+                    return
             dl = embedded_browser.ensure_downloaded(
                 progress=lambda m: print("[浏览器] " + m, file=sys.stderr))
             if not dl.get("ok"):

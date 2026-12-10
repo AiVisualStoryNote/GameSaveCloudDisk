@@ -1,0 +1,34 @@
+{
+  "version": "1.62.0",
+  "date": "2026-12-10",
+  "title": "首次浏览器选择菜单与 Chromium 最大化",
+  "summary": "兼容旧版本升级用户：没有内置 Chromium 且没有选择记录时，启动终端显示上下选择菜单，让用户选择“安装并使用 Chrome 内置独立窗口”或“使用系统默认浏览器”，选择结果持久保存，以后不再重复询问。内置 Chromium 应用窗口启动后按当前显示器工作区最大化。本次只改工具代码，plugins 目录未改动。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "embedded_browser.py 新增 choice_made / user_choice 等选择记录字段；无内置 Chromium 且未选择过时，终端用 ↑/↓ + 回车（兼容 1/2 数字键）询问一次，并将选择写入 save_proj/data/browser_mode.json"
+    },
+    {
+      "type": "feature",
+      "desc": "选择安装 Chrome 后，后续内置 Chromium 文件缺失会自动补装，不再询问；选择系统默认浏览器后，后续启动直接跳过 Chromium"
+    },
+    {
+      "type": "feature",
+      "desc": "内置 Chromium launch() 增加 --start-maximized，并在 Windows 下按本次进程 ID 等待可见 Chrome 窗口后调用 ShowWindow(SW_MAXIMIZE) 兜底，窗口按显示器工作区最大化并保留任务栏"
+    },
+    {
+      "type": "fix",
+      "desc": "无控制台 / 非交互环境不会卡住启动流程：本次临时使用系统默认浏览器，且不写入持久选择"
+    },
+    {
+      "type": "test",
+      "desc": "py_compile、git diff --check、两套浏览器离线测试全部通过；真实启动内置 Chromium 验证 IsZoomed 最大化状态通过；8766 隔离服务 /api/version 与 /api/app/identify 冒烟通过；plugins 目录无改动"
+    }
+  ],
+  "files": [
+    "passion/app/core/embedded_browser.py",
+    "passion/open_page.py",
+    "README.md",
+    ".versions/1.62.0.json"
+  ]
+}

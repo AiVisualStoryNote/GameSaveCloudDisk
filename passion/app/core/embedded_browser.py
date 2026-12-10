@@ -36,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -54,6 +55,9 @@ BROWSER_MODE_FILE = ROOT / "save_proj" / "data" / "browser_mode.json"
 MODE_AUTO = "auto"
 MODE_BUNDLED = "bundled"
 MODE_SYSTEM_DEFAULT = "system_default"
+USER_CHOICE_INSTALL_BROWSER = "install_browser"
+USER_CHOICE_SYSTEM_DEFAULT = "system_default"
+CHROME_WINDOW_CLASSES = {"Chrome_WidgetWin_1", "Chrome_WidgetWin_0"}
 CAPABILITY_PROBE_TOKEN = "GSCD_BROWSER_PROBE_OK"
 CAPABILITY_TIMEOUT_SECONDS = 20
 NETWORK_FAILURE_LIMIT = 2
@@ -220,6 +224,10 @@ def _default_browser_mode() -> dict:
     return {
         "mode": MODE_AUTO,
         "source": "default",
+        "choice_made": False,
+        "user_choice": "",
+        "choice_at": "",
+        "choice_source": "",
         "failure_count": 0,
         "last_error": "",
         "last_reason": "",
@@ -249,6 +257,7 @@ def load_browser_mode() -> dict:
         state["failure_count"] = max(0, int(state.get("failure_count") or 0))
     except (TypeError, ValueError):
         state["failure_count"] = 0
+    state["choice_made"] = bool(state.get("choice_made"))
     env_mode = os.environ.get("GSCD_BROWSER_MODE", "").strip().lower()
     if env_mode in (MODE_AUTO, MODE_BUNDLED, MODE_SYSTEM_DEFAULT):
         state["mode"] = env_mode
@@ -350,6 +359,115 @@ def note_browser_success() -> dict:
 
 def browser_mode_skip_embedded() -> bool:
     return load_browser_mode().get("mode") == MODE_SYSTEM_DEFAULT
+
+
+def _bundled_executable() -> str:
+    """只看工程内置 Chromium；系统 Chrome / Edge 不算“已安装内置浏览器”。"""
+    for p in _bundled_candidates():
+        if p.is_file():
+            return str(p)
+    return ""
+
+
+def should_prompt_browser_choice(mode_state: dict | None = None) -> bool:
+    """没有内置 Chromium、且用户尚未做过选择时，需要在终端询问一次。"""
+    state = mode_state or load_browser_mode()
+    if state.get("source") == "environment":
+        return False
+    if state.get("choice_made"):
+        return False
+    if state.get("mode") == MODE_SYSTEM_DEFAULT:
+        return False
+    return not _bundled_executable()
+
+
+def record_browser_choice(choice: str) -> dict:
+    """记录用户在终端做出的浏览器选择；以后启动不再重复询问。"""
+    state = load_browser_mode()
+    if choice not in (USER_CHOICE_INSTALL_BROWSER, USER_CHOICE_SYSTEM_DEFAULT):
+        return state
+    state["choice_made"] = True
+    state["user_choice"] = choice
+    state["choice_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    state["choice_source"] = "console"
+    state["failure_count"] = 0
+    state["last_error"] = ""
+    state["last_reason"] = "console choice: " + choice
+    state["last_category"] = ""
+    state["last_checked"] = state["choice_at"]
+    if choice == USER_CHOICE_SYSTEM_DEFAULT:
+        state["mode"] = MODE_SYSTEM_DEFAULT
+        state["source"] = "user_choice"
+    else:
+        # 用户已明确同意安装并使用内置 Chromium：后续缺文件时直接补装，不再询问
+        state["mode"] = MODE_AUTO
+        state["source"] = "user_choice"
+    save_browser_mode(state)
+    return state
+
+
+def _read_console_choice():
+    """Windows 控制台 ↑/↓ + 回车选择；无控制台或非交互环境返回 None，绝不阻塞。"""
+    if os.name != "nt":
+        return None
+    try:
+        import msvcrt
+        if not sys.stdin.isatty():
+            return None
+    except Exception:
+        return None
+    labels = (
+        "使用 Chrome 并安装（内置独立窗口，推荐）",
+        "使用系统默认浏览器",
+    )
+    selected = 0
+    try:
+        print("", flush=True)
+        print("未检测到内置 Chrome，请选择启动方式：", flush=True)
+        for idx, label in enumerate(labels, 1):
+            print("  %d. %s" % (idx, label), flush=True)
+        print("  请用 ↑ / ↓ 选择，回车确认：", flush=True)
+        draw = lambda: sys.stdout.write(
+            "\r当前选择：%d. %s      " % (selected + 1, labels[selected]))
+        draw()
+        sys.stdout.flush()
+        while True:
+            ch = msvcrt.getch()
+            if ch in (b"\x00", b"\xe0"):
+                key = msvcrt.getch()
+                if key == b"H":
+                    selected = 0
+                elif key == b"P":
+                    selected = 1
+                draw()
+                sys.stdout.flush()
+            elif ch in (b"\r", b"\n"):
+                print("", flush=True)
+                return selected + 1
+            elif ch in (b"1", b"2"):
+                selected = int(ch) - 1
+                draw()
+                sys.stdout.flush()
+    except (KeyboardInterrupt, OSError):
+        print("", flush=True)
+        return None
+    except Exception:
+        print("", flush=True)
+        return None
+
+
+def prompt_browser_choice() -> str:
+    """终端询问一次，返回用户选择值；无法交互时返回空串，不写标记。"""
+    number = _read_console_choice()
+    if number == 1:
+        state = record_browser_choice(USER_CHOICE_INSTALL_BROWSER)
+        print("[浏览器] 已选择：使用 Chrome 并安装；以后启动不再询问", file=sys.stderr)
+        return state.get("user_choice", "")
+    if number == 2:
+        state = record_browser_choice(USER_CHOICE_SYSTEM_DEFAULT)
+        print("[浏览器] 已选择：使用系统默认浏览器；以后启动不再询问", file=sys.stderr)
+        return state.get("user_choice", "")
+    return ""
 
 
 def check_capability(exe: str = "", timeout: int = CAPABILITY_TIMEOUT_SECONDS) -> dict:
@@ -822,6 +940,58 @@ def _console_monitor_geometry():
         return None
 
 
+def _maximize_process_window(pid: int, timeout_seconds: float = 12.0) -> bool:
+    """等待并最大化本次启动的 Chromium 可见窗口；按显示器工作区最大化，保留任务栏。"""
+    if os.name != "nt" or not pid:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        SW_MAXIMIZE = 3
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        deadline = time.time() + timeout_seconds
+        while time.time() < deadline:
+            hits = []
+
+            def on_window(hwnd, _lparam):
+                try:
+                    process_id = wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+                    if int(process_id.value) != int(pid):
+                        return True
+                    cls = ctypes.create_unicode_buffer(128)
+                    user32.GetClassNameW(hwnd, cls, 128)
+                    if cls.value not in CHROME_WINDOW_CLASSES:
+                        return True
+                    if not user32.IsWindowVisible(hwnd):
+                        return True
+                    hits.append(hwnd)
+                except Exception:
+                    pass
+                return True
+
+            user32.EnumWindows(enum_proc(on_window), 0)
+            for hwnd in hits:
+                try:
+                    if user32.ShowWindow(hwnd, SW_MAXIMIZE):
+                        return True
+                except Exception:
+                    pass
+            time.sleep(0.2)
+        return False
+    except Exception:
+        return False
+
+
+def _maximize_window_async(pid: int) -> None:
+    """窗口可能晚于 Popen 出现，用后台线程等待并最大化，不阻塞启动流程。"""
+    if os.name != "nt" or not pid:
+        return
+    threading.Thread(target=_maximize_process_window, args=(pid,), daemon=True).start()
+
+
 def launch(url: str, port: int) -> dict:
     """启动（或复用）独立应用窗口；返回 ``{ok, pid, source, note}``。"""
     exe, src = resolve()
@@ -841,6 +1011,8 @@ def launch(url: str, port: int) -> dict:
     args = [
         exe,
         "--app=" + url,
+        # 启动即按当前显示器工作区最大化；Windows 下另有窗口 API 兜底
+        "--start-maximized",
         "--user-data-dir=" + str(prof),
         "--no-first-run",
         "--no-default-browser-check",
@@ -902,6 +1074,7 @@ def launch(url: str, port: int) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": "启动浏览器失败：%s" % exc,
                 "category": classify_browser_error(exc, "launch")}
+    _maximize_window_async(proc.pid)
 
     note = "内置独立 Chromium" if src == "bundled" else "系统 Chromium（独立配置目录，不污染用户浏览器）"
     return {"ok": True, "pid": proc.pid, "source": src, "note": note, "path": exe}
@@ -925,6 +1098,8 @@ def status() -> dict:
         "mode": mode_state.get("mode", MODE_AUTO),
         "mode_file": str(BROWSER_MODE_FILE),
         "mode_reason": mode_state.get("last_reason", ""),
+        "choice_made": bool(mode_state.get("choice_made")),
+        "user_choice": mode_state.get("user_choice", ""),
     }
 
 
@@ -956,10 +1131,15 @@ def _cli() -> int:
             state = load_browser_mode()
             state["mode"] = wanted
             state["source"] = "cli"
+            state["choice_made"] = True
+            state["user_choice"] = (USER_CHOICE_SYSTEM_DEFAULT if wanted == MODE_SYSTEM_DEFAULT
+                                    else USER_CHOICE_INSTALL_BROWSER)
+            state["choice_source"] = "cli"
+            state["choice_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
             state["failure_count"] = 0
             state["last_error"] = ""
             state["last_reason"] = "cli set " + wanted
-            state["last_checked"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            state["last_checked"] = state["choice_at"]
             save_browser_mode(state)
         print(json.dumps(load_browser_mode(), ensure_ascii=False, indent=2))
         return 0
