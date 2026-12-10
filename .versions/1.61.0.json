@@ -1,0 +1,38 @@
+{
+  "version": "1.61.0",
+  "date": "2026-12-10",
+  "title": "内置浏览器失败自动降级默认浏览器",
+  "summary": "为首次安装 / 首次启动增加内置 Chromium 全链路检测：下载失败、能力检测失败、启动失败、白屏兜底失败时，本次立即回退到用户系统默认浏览器，并按错误类型在 save_proj/data/browser_mode.json 写入降级标记。权限 / 损坏类问题立即降级，网络与一般能力问题连续两次失败后降级；此后启动直接跳过内置 Chromium，不再下载、预热或启动 Chromium 进程。本次只改工具代码，plugins 目录未改动。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "embedded_browser.py 新增浏览器模式状态：auto / bundled / system_default，标记保存在 save_proj/data/browser_mode.json，并绑定安装路径哈希，换安装目录或换机器后自动失效重测"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 check_capability()：使用临时 profile 与无头 dump-dom 检测 Chromium 是否真的能启动并渲染页面，不污染用户真实 browser-profile"
+    },
+    {
+      "type": "feature",
+      "desc": "open_page.py 对下载失败、exe 缺失、能力检测失败、启动失败、重启后白屏等场景统一回退到用户系统默认浏览器；已标记 system_default 时直接跳过所有内置 Chromium 逻辑"
+    },
+    {
+      "type": "fix",
+      "desc": "修复旧逻辑中 ensure_downloaded() 返回失败仍继续启动的问题；下载失败现在会被明确记录并触发默认浏览器回退"
+    },
+    {
+      "type": "chore",
+      "desc": "status() 输出当前浏览器模式与降级原因；CLI 增加 --status / --mode / --reset-mode / --check，便于排障与恢复"
+    },
+    {
+      "type": "test",
+      "desc": "py_compile 通过；离线测试覆盖网络失败阈值、权限失败立即降级、成功清零、能力检测 token、默认浏览器直通、下载失败回退、能力检测失败回退；8766 隔离服务 /api/version 与 /api/app/identify 冒烟通过"
+    }
+  ],
+  "files": [
+    "passion/app/core/embedded_browser.py",
+    "passion/open_page.py",
+    "README.md",
+    ".versions/1.61.0.json"
+  ]
+}

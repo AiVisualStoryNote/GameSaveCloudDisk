@@ -191,8 +191,23 @@ def _kill_browser_tree(pid) -> None:
         pass
 
 
+def _open_default_browser(url: str, reason: str, error="", category="", record: bool = True) -> None:
+    """回退到用户系统默认浏览器，并按错误类型决定是否写持久降级标记。"""
+    if record:
+        try:
+            from app.core import embedded_browser
+            embedded_browser.record_browser_failure(reason, error, category)
+        except Exception as exc:  # noqa: BLE001 - 标记失败不能阻断打开页面
+            print("[浏览器] 记录降级状态失败：" + str(exc), file=sys.stderr)
+    print("[浏览器] 已回退到系统默认浏览器：" + url, file=sys.stderr)
+    try:
+        webbrowser.open(url)
+    except Exception as exc:  # noqa: BLE001
+        print("[浏览器] 系统默认浏览器打开失败：" + str(exc), file=sys.stderr)
+
+
 def open_page(url: str, port: int) -> None:
-    """统一入口：确认本应用服务就绪 → 已有本实例窗口则聚焦，否则启动独立 Chromium 应用窗口。"""
+    """统一入口：确认服务就绪 → 聚焦已有页面 → 内置 Chromium 或默认浏览器打开。"""
     app_id, instance, _port = _app_identity()
     app_id = app_id or "GameSaveCloudDisk"
     # 精确标题标记：页面标题由前端写入（应用名 + 本实例 ID）；前端未就绪的旧页面
@@ -210,14 +225,26 @@ def open_page(url: str, port: int) -> None:
         # run.py 会在启动前就拦截；此分支是兜底）。
         print(f"[提示] 端口 {port} 已被其他程序占用，未打开任何页面。", file=sys.stderr)
         return
-    # v1.45.0：不再用系统默认浏览器开页签。改为工程自带 / 独立配置目录的
-    # Chromium 应用窗口；首次使用且未内置时自动下载 Chrome for Testing 稳定版。
+    # v1.61.0：内置 Chromium 在此环境已被标记为不可用 → 直接走系统默认浏览器，
+    # 不再下载、不再预热、不再启动任何 Chromium 进程。
     try:
         from app.core import embedded_browser
+        mode_state = embedded_browser.load_browser_mode()
+        if mode_state.get("mode") == embedded_browser.MODE_SYSTEM_DEFAULT:
+            print("[浏览器] 已启用系统默认浏览器模式，跳过内置 Chromium", file=sys.stderr)
+            webbrowser.open(url)
+            return
         st = embedded_browser.status()
         if not st.get("bundled"):
-            embedded_browser.ensure_downloaded(
+            dl = embedded_browser.ensure_downloaded(
                 progress=lambda m: print("[浏览器] " + m, file=sys.stderr))
+            if not dl.get("ok"):
+                err = str(dl.get("error") or "内置浏览器下载失败")
+                print("[浏览器] " + err, file=sys.stderr)
+                _open_default_browser(
+                    url, "download_failed", err,
+                    embedded_browser.classify_browser_error(err, "network"))
+                return
             # v1.59.1：下载可能耗时数分钟，开窗口前再确认一次服务仍是本应用且已就绪，
             # 不能用「下载之前」的探测结果代表「打开那一刻」的状态
             status = wait_app_ready(port, app_id, timeout=20.0)
@@ -227,11 +254,23 @@ def open_page(url: str, port: int) -> None:
             if status != "ours":
                 print("[浏览器] 服务尚未就绪，未打开页面；服务启动后请访问 " + url, file=sys.stderr)
                 return
+        # v1.61.0：下载成功不等于能在当前机器运行，先用临时 profile 做一次无头渲染检测。
+        exe, _src = embedded_browser.resolve()
+        if not exe:
+            _open_default_browser(url, "missing_after_download",
+                                  "解压后未找到可执行的 Chromium", "missing_after_download")
+            return
+        cap = embedded_browser.check_capability(exe)
+        if not cap.get("ok"):
+            print("[浏览器] " + str(cap.get("error") or "Chromium 能力检测失败"), file=sys.stderr)
+            _open_default_browser(url, "capability_check_failed",
+                                  cap.get("error", ""), cap.get("category", "capability"))
+            return
         r = embedded_browser.launch(url, port)
         if not r.get("ok"):
             print("[浏览器] " + str(r.get("error")), file=sys.stderr)
-            print("[浏览器] 回退到系统默认浏览器，请检查网络或运行「下载内置浏览器.bat」", file=sys.stderr)
-            webbrowser.open(url)
+            _open_default_browser(url, "launch_failed", r.get("error", ""),
+                                  r.get("category", "launch"))
             return
         # v1.59.1 兜底：极端情况下 Chrome 仍可能停在空白页（预热失败、系统
         # Chrome 行为差异等）。以页面标题判断用户是否真的看到了工具画面，
@@ -243,13 +282,18 @@ def open_page(url: str, port: int) -> None:
             r2 = embedded_browser.launch(url, port)
             if not r2.get("ok"):
                 print("[浏览器] 重新打开失败：" + str(r2.get("error")), file=sys.stderr)
-                webbrowser.open(url)
+                _open_default_browser(url, "relaunch_failed", r2.get("error", ""),
+                                      r2.get("category", "launch"))
+                return
+            if not wait_page_window(instance, timeout=15.0):
+                _kill_browser_tree(r2.get("pid"))
+                _open_default_browser(url, "blank_window",
+                                      "内置 Chromium 已启动但未检测到工具画面", "blank")
+                return
+        embedded_browser.note_browser_success()
     except Exception as exc:  # noqa: BLE001 - 打开失败不能拖垮服务
         print("[浏览器] 启动异常：" + str(exc), file=sys.stderr)
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
+        _open_default_browser(url, "open_page_exception", str(exc), record=False)
 
 
 def _cli() -> int:

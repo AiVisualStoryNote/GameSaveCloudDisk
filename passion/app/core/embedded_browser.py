@@ -28,12 +28,14 @@ GPU 合成能力，正好是滤镜需要的「独立可管理的打开方式」�
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -47,6 +49,14 @@ VERSION_FILE = BROWSER_DIR / "version.json"
 # 首次 profile 预热标记：写进独立配置目录，只表示"本工具已完成一次完整启动初始化"
 PROFILE_READY_MARK = ".gscd-profile-ready"
 WARMUP_TIMEOUT_SECONDS = 25
+# v1.61.0：浏览器模式标记放在用户数据目录，自动更新不会覆盖，换安装路径自动失效重测
+BROWSER_MODE_FILE = ROOT / "save_proj" / "data" / "browser_mode.json"
+MODE_AUTO = "auto"
+MODE_BUNDLED = "bundled"
+MODE_SYSTEM_DEFAULT = "system_default"
+CAPABILITY_PROBE_TOKEN = "GSCD_BROWSER_PROBE_OK"
+CAPABILITY_TIMEOUT_SECONDS = 20
+NETWORK_FAILURE_LIMIT = 2
 # 本文件位于 passion/app/core/，parents[1] 即 passion/app/（update_config.json 所在目录）
 UPDATE_CONFIG_FILE = Path(__file__).resolve().parents[1] / "update_config.json"
 
@@ -190,6 +200,212 @@ def _ensure_profile_initialized(exe: str, prof: Path) -> bool:
         pass
     print("[浏览器] 首次使用：已完成配置目录初始化", file=sys.stderr)
     return True
+
+
+# ---------------------------------------------------------------------------
+# v1.61.0：浏览器模式标记与能力检测
+#
+# 内置 Chromium 下载 / 预热 / 启动 / 首屏渲染任一环节失败时，先临时回退到
+# 用户系统默认浏览器；明确属于本机兼容性 / 权限问题的，或同类失败达到阈值，
+# 写入 save_proj/data/browser_mode.json，以后启动直接跳过内置 Chromium。
+# 设计目标：保证弱环境一定能打开页面，同时不因一次偶发网络抖动永久降级。
+# ---------------------------------------------------------------------------
+
+def _install_key() -> str:
+    """安装目录哈希：换目录 / 换机器后旧标记自动失效，避免把旧环境问题带过去。"""
+    return hashlib.sha1(str(ROOT).encode("utf-8")).hexdigest()[:8]
+
+
+def _default_browser_mode() -> dict:
+    return {
+        "mode": MODE_AUTO,
+        "source": "default",
+        "failure_count": 0,
+        "last_error": "",
+        "last_reason": "",
+        "last_category": "",
+        "last_checked": "",
+        "browser_version": "",
+        "install_key": _install_key(),
+    }
+
+
+def load_browser_mode() -> dict:
+    """读取浏览器模式；文件损坏 / 安装路径变化 / 环境变量覆盖均安全降级。"""
+    state = _default_browser_mode()
+    try:
+        if BROWSER_MODE_FILE.is_file():
+            raw = json.loads(BROWSER_MODE_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                mode = str(raw.get("mode") or MODE_AUTO).strip().lower()
+                if mode in (MODE_AUTO, MODE_BUNDLED, MODE_SYSTEM_DEFAULT):
+                    state.update(raw)
+                    state["mode"] = mode
+    except (OSError, ValueError):
+        pass
+    if state.get("install_key") != _install_key():
+        return _default_browser_mode()
+    try:
+        state["failure_count"] = max(0, int(state.get("failure_count") or 0))
+    except (TypeError, ValueError):
+        state["failure_count"] = 0
+    env_mode = os.environ.get("GSCD_BROWSER_MODE", "").strip().lower()
+    if env_mode in (MODE_AUTO, MODE_BUNDLED, MODE_SYSTEM_DEFAULT):
+        state["mode"] = env_mode
+        state["source"] = "environment"
+    return state
+
+
+def save_browser_mode(state: dict) -> bool:
+    """写回模式标记；save_proj 不可写时只影响降级记忆，不阻断程序。"""
+    try:
+        BROWSER_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        data = dict(state)
+        data["install_key"] = _install_key()
+        BROWSER_MODE_FILE.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def reset_browser_mode(reason: str = "manual reset") -> dict:
+    """恢复自动检测模式；供 CLI / 后续设置界面调用。"""
+    state = _default_browser_mode()
+    state["last_reason"] = reason
+    state["last_checked"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    save_browser_mode(state)
+    return state
+
+
+def classify_browser_error(error, default: str = "local") -> str:
+    """把浏览器失败粗分类，决定临时回退还是写永久降级标记。"""
+    text = str(error or "").lower()
+    network_marks = (
+        "timeout", "timed out", "urlopen", "connection", "network", "dns",
+        "ssl", "http error", "代理", "下载内置浏览器失败", "查询 chrome",
+        "查询版本", "网络", "超时", "无法连接", "远程主机", "分片",
+    )
+    if any(mark in text for mark in network_marks):
+        return "network"
+    permission_marks = ("permission", "access is denied", "拒绝访问", "权限")
+    if any(mark in text for mark in permission_marks):
+        return "permission"
+    corrupt_marks = ("bad zip", "corrupt", "not a valid win32", "0xc000007b",
+                     "不是有效的 win32", "解压", "损坏")
+    if any(mark in text for mark in corrupt_marks):
+        return "corrupt"
+    return default
+
+
+def _browser_version_hint() -> str:
+    try:
+        data = json.loads(VERSION_FILE.read_text(encoding="utf-8"))
+        return str(data.get("version") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def record_browser_failure(reason: str, error="", category: str = "") -> dict:
+    """记录一次内置 Chromium 失败；按错误类型决定是否永久切到默认浏览器。"""
+    state = load_browser_mode()
+    # 用户 / 运维显式指定 bundled 时只做本次回退，不改写用户意图
+    if state.get("source") == "environment" and state.get("mode") in (
+            MODE_BUNDLED, MODE_SYSTEM_DEFAULT):
+        return state
+    if state.get("mode") == MODE_SYSTEM_DEFAULT:
+        return state
+    category = (category or classify_browser_error(error)).strip().lower() or "local"
+    state["failure_count"] = int(state.get("failure_count") or 0) + 1
+    state["last_reason"] = reason
+    state["last_error"] = str(error or "")[:500]
+    state["last_category"] = category
+    state["last_checked"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    state["browser_version"] = _browser_version_hint()
+    immediate = {"corrupt", "permission", "unsupported", "profile_unwritable"}
+    # 网络问题可能是临时抖动，允许一次重试；本地能力 / 启动 / 白屏问题两次即降级。
+    limit = NETWORK_FAILURE_LIMIT if category == "network" else 2
+    if category in immediate or state["failure_count"] >= limit:
+        state["mode"] = MODE_SYSTEM_DEFAULT
+        state["source"] = "auto"
+    save_browser_mode(state)
+    return state
+
+
+def note_browser_success() -> dict:
+    """内置 Chromium 正常打开页面后清零临时失败记录；已永久降级时不自动恢复。"""
+    state = load_browser_mode()
+    if state.get("mode") == MODE_SYSTEM_DEFAULT:
+        return state
+    if not state.get("failure_count") and not state.get("last_error"):
+        return state
+    state["failure_count"] = 0
+    state["last_error"] = ""
+    state["last_reason"] = ""
+    state["last_category"] = ""
+    state["last_checked"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    save_browser_mode(state)
+    return state
+
+
+def browser_mode_skip_embedded() -> bool:
+    return load_browser_mode().get("mode") == MODE_SYSTEM_DEFAULT
+
+
+def check_capability(exe: str = "", timeout: int = CAPABILITY_TIMEOUT_SECONDS) -> dict:
+    """用临时 profile + 无头 dump-dom 检测 Chromium 是否真的能启动并渲染页面。"""
+    src = ""
+    if not exe:
+        exe, src = resolve()
+    if not exe or not Path(exe).is_file():
+        return {"ok": False, "error": "未找到可执行的 Chromium", "category": "missing"}
+    probe_html = "<html><body>%s</body></html>" % CAPABILITY_PROBE_TOKEN
+    data_url = "data:text/html," + urllib.parse.quote(probe_html, safe="")
+    try:
+        prof = tempfile.mkdtemp(prefix="gscd-browser-probe-")
+    except OSError as exc:
+        return {"ok": False, "error": "无法创建浏览器检测目录：%s" % exc,
+                "category": "profile_unwritable"}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    last_error = "未知检测失败"
+    try:
+        for headless_flag in ("--headless=new", "--headless"):
+            args = [
+                exe, headless_flag,
+                "--user-data-dir=" + prof,
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-gpu",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-extensions",
+                "--noerrdialogs",
+                "--dump-dom", data_url,
+            ]
+            try:
+                r = subprocess.run(
+                    args, cwd=str(Path(exe).parent), creationflags=flags,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                    errors="ignore", timeout=timeout,
+                )
+                if r.returncode == 0 and CAPABILITY_PROBE_TOKEN in (r.stdout or ""):
+                    return {"ok": True, "path": exe, "source": src,
+                            "category": "", "error": ""}
+                last_error = "Chromium 检测未返回预期页面（退出码 %s）" % r.returncode
+            except subprocess.TimeoutExpired:
+                last_error = "Chromium 检测超时（%s 秒）" % timeout
+            except PermissionError as exc:
+                return {"ok": False, "error": "Chromium 检测被拒绝访问：%s" % exc,
+                        "category": "permission", "path": exe, "source": src}
+            except OSError as exc:
+                return {"ok": False, "error": "Chromium 检测无法启动：%s" % exc,
+                        "category": classify_browser_error(exc, "launch"),
+                        "path": exe, "source": src}
+    finally:
+        shutil.rmtree(prof, ignore_errors=True)
+    return {"ok": False, "error": last_error, "category": "capability",
+            "path": exe, "source": src}
 
 
 # ---------------------------------------------------------------------------
@@ -610,7 +826,8 @@ def launch(url: str, port: int) -> dict:
     """启动（或复用）独立应用窗口；返回 ``{ok, pid, source, note}``。"""
     exe, src = resolve()
     if not exe:
-        return {"ok": False, "error": "未找到可用的 Chromium，请运行工程根目录的「下载内置浏览器.bat」"}
+        return {"ok": False, "error": "未找到可用的 Chromium，请运行工程根目录的「下载内置浏览器.bat」",
+                "category": "missing"}
 
     prof = profile_dir()
     try:
@@ -680,8 +897,11 @@ def launch(url: str, port: int) -> dict:
             args, cwd=str(Path(exe).parent), creationflags=flags, close_fds=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+    except PermissionError as exc:
+        return {"ok": False, "error": "启动浏览器失败：%s" % exc, "category": "permission"}
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "启动浏览器失败：%s" % exc}
+        return {"ok": False, "error": "启动浏览器失败：%s" % exc,
+                "category": classify_browser_error(exc, "launch")}
 
     note = "内置独立 Chromium" if src == "bundled" else "系统 Chromium（独立配置目录，不污染用户浏览器）"
     return {"ok": True, "pid": proc.pid, "source": src, "note": note, "path": exe}
@@ -697,10 +917,14 @@ def status() -> dict:
             via = d.get("via", "")
         except Exception:
             pass
+    mode_state = load_browser_mode()
     return {
         "ok": bool(exe), "path": exe, "source": src,
         "version": ver, "via": via, "profile": str(profile_dir()),
         "bundled": src == "bundled",
+        "mode": mode_state.get("mode", MODE_AUTO),
+        "mode_file": str(BROWSER_MODE_FILE),
+        "mode_reason": mode_state.get("last_reason", ""),
     }
 
 
@@ -717,6 +941,32 @@ def _cli() -> int:
     if "--status" in args:
         print(json.dumps(status(), ensure_ascii=False, indent=2))
         return 0
+    if "--reset-mode" in args:
+        print(json.dumps(reset_browser_mode("cli reset"), ensure_ascii=False, indent=2))
+        return 0
+    if "--mode" in args:
+        wanted = ""
+        for a in args:
+            if a.startswith("--mode="):
+                wanted = a.split("=", 1)[1].strip().lower()
+        if wanted:
+            if wanted not in (MODE_AUTO, MODE_BUNDLED, MODE_SYSTEM_DEFAULT):
+                print("invalid mode: " + wanted, file=sys.stderr)
+                return 2
+            state = load_browser_mode()
+            state["mode"] = wanted
+            state["source"] = "cli"
+            state["failure_count"] = 0
+            state["last_error"] = ""
+            state["last_reason"] = "cli set " + wanted
+            state["last_checked"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            save_browser_mode(state)
+        print(json.dumps(load_browser_mode(), ensure_ascii=False, indent=2))
+        return 0
+    if "--check" in args:
+        r = check_capability()
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return 0 if r.get("ok") else 1
     # CLI 直跑时包上下文不一定存在，手动把 passion/ 加进 sys.path
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from app import config  # noqa: E402
