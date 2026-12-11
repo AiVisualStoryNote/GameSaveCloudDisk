@@ -1228,7 +1228,11 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .player-decode-text { font-size: 14px; color: var(--text); font-weight: 600; }
 .player-decode-bar { width: 320px; }
 .player-decode-hint { font-size: 12px; color: var(--text-dim); max-width: 460px; text-align: center; line-height: 1.6; }
-.player-controls { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: linear-gradient(transparent, rgba(0, 0, 0, .78)); }
+/* z-index:6 —— 必须高于 .player-track-panel(5)：控制条内的插件弹出菜单
+   （.pl-plugin-action-menu）虽设了 z-index:12，但它处在控制条的层叠上下文里，
+   父级不抬到轨道面板之上时，菜单再高也会被进度条/轨道面板盖住。
+   同时保持低于 .pl-list-float(7)，避免盖住右下角「视频列表」按钮。 */
+.player-controls { position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: linear-gradient(transparent, rgba(0, 0, 0, .78)); }
 .pl-btn { color: #e8eef6 !important; font-size: 18px; }
 .pl-play { font-size: 24px; color: var(--primary) !important; }
 .pl-time { font-size: 12px; color: #cfd8e3; font-family: Consolas, monospace; white-space: nowrap; }
@@ -1364,9 +1368,23 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .player-controls { padding-right: 128px; }
 .pl-rate { flex-shrink: 0; background: rgba(20,28,38,.9); color: #dfe7f1; border: 1px solid #35455c; border-radius: 6px; font-size: 11px; padding: 3px 5px; cursor: pointer; outline: none; }
 .pl-rate option { background: var(--card); color: var(--text); }
+/* v1.63.0：插件声明的控制条动作按钮 + 向上弹出菜单（宿主通用渲染，不认识具体插件） */
+.pl-plugin-action-wrap { position: relative; flex-shrink: 0; }
+.pl-plugin-action-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px;
+  background: rgba(20,28,38,.9); color: #dfe7f1; border: 1px solid #35455c; border-radius: 6px;
+  font-size: 11px; padding: 3px 9px; cursor: pointer; }
+.pl-plugin-action-btn:hover { border-color: var(--primary); color: var(--primary); }
+.pl-plugin-action-btn .el-icon { font-size: 13px; }
+.pl-plugin-action-menu { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  min-width: 118px; padding: 5px; background: rgba(12,18,29,.98); border: 1px solid #35455c;
+  border-radius: 8px; box-shadow: 0 8px 26px rgba(0,0,0,.5); z-index: 12; }
+.pl-plugin-action-menu-item { display: block; width: 100%; text-align: left; padding: 7px 10px;
+  color: #e8eef6; background: transparent; border: 0; border-radius: 5px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.pl-plugin-action-menu-item:hover { background: rgba(53,224,255,.12); color: var(--primary); }
 .pl-fs { flex-shrink: 0; background: rgba(20,28,38,.9); color: #dfe7f1; border: 1px solid #35455c; border-radius: 6px; font-size: 11px; padding: 4px 9px; cursor: pointer; }
 .pl-fs:hover { border-color: var(--primary); color: var(--primary); }
-.pl-list-float { position: absolute; right: 14px; bottom: 11px; z-index: 6; display: flex; align-items: center; gap: 5px; background: rgba(20,28,38,.92); color: #e8eef6; border: 1px solid #35455c; border-radius: 7px; font-size: 11.5px; padding: 5px 10px; cursor: pointer; }
+/* 提到 7：控制条已抬到 6，这里必须更高，保证右下角「视频列表」始终浮在控制条之上 */
+.pl-list-float { position: absolute; right: 14px; bottom: 11px; z-index: 7; display: flex; align-items: center; gap: 5px; background: rgba(20,28,38,.92); color: #e8eef6; border: 1px solid #35455c; border-radius: 7px; font-size: 11.5px; padding: 5px 10px; cursor: pointer; }
 .pl-list-float:hover { border-color: var(--primary); color: var(--primary); }
 .pl-list-float.off { color: var(--text-faint); border-color: var(--border-soft); }
 .pl-list-float .el-icon { font-size: 14px; }

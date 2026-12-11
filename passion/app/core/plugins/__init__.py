@@ -460,8 +460,35 @@ def player_enhance_items() -> list[dict]:
             "button": None,
             "hotkeys": [],
             "list_actions": [],
+            "control_actions": [],
             "panel": {"title": str(panel.get("title") or eid), "placement": str(panel.get("placement") or "after_ptrack_body"), "fields": []},
         }
+
+        # 播放器控制条动作（v1.63.0 新增，通用槽位）：
+        # 插件可在 player_enhance.control_actions 声明挂在控制条上的按钮，
+        # 宿主只按声明渲染按钮与向上弹出的菜单，不认识任何具体业务（如投屏）。
+        for ca in (spec.get("control_actions") or []):
+            if not isinstance(ca, dict) or not str(ca.get("id") or "").strip():
+                continue
+            menu = []
+            for m in (ca.get("menu") or []):
+                if not isinstance(m, dict) or not str(m.get("id") or "").strip():
+                    continue
+                menu.append({
+                    "id": str(m["id"]).strip(),
+                    "label": str(m.get("label") or m["id"]),
+                    "action": str(m.get("action") or m["id"]),
+                })
+            if not menu:
+                continue
+            item["control_actions"].append({
+                "id": str(ca["id"]).strip(),
+                "label": str(ca.get("label") or ca["id"]),
+                "title": str(ca.get("title") or ""),
+                "css_class": str(ca.get("css_class") or ""),
+                "placement": str(ca.get("placement") or "before_fullscreen"),
+                "menu": menu,
+            })
 
         button = spec.get("button")
         if isinstance(button, dict) and str(button.get("label") or "").strip():
@@ -509,7 +536,7 @@ def player_enhance_items() -> list[dict]:
             if field is not None:
                 item["panel"]["fields"].append(field)
 
-        if item["button"] or item["panel"]["fields"] or item["list_actions"]:
+        if item["button"] or item["panel"]["fields"] or item["list_actions"] or item["control_actions"]:
             out.append(item)
     return out
 

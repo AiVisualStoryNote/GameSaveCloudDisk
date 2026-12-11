@@ -1,0 +1,44 @@
+{
+  "id": "cast_tv",
+  "name": "投屏 TV（DLNA 视频投屏）",
+  "version": "1.63.0",
+  "description": "把播放器当前视频通过 DLNA / UPnP AV 投送到局域网内的智能电视。插件自行完成 SSDP 设备发现、SOAP 控制与局域网媒体服务，只投送视频本身，不涉及任何 AI / DLSS 画质增强。支持扫描设备列表与手动输入电视 IP 兜底；按宿主播放模式（列表播放 / 列表循环 / 单视频循环）自动切集，可在对话框手动切上一集 / 下一集。",
+  "enabled": true,
+  "requires_cookie": false,
+  "cookie_hint": "本插件只访问局域网，不需要任何网盘 Cookie。",
+  "capabilities": {
+    "scheme": false,
+    "platform": false,
+    "list": false,
+    "series": false,
+    "single": false,
+    "media": false,
+    "provider": false,
+    "player_enhance": true
+  },
+  "actions": ["scan", "play", "stop", "status", "next", "prev"],
+  "player_enhance": {
+    "id": "cast_tv",
+    "api_base": "/api/plugins/cast_tv",
+    "ui": {
+      "css": "web/ui.css",
+      "js": "web/ui.js"
+    },
+    "control_actions": [
+      {
+        "id": "cast",
+        "label": "投屏",
+        "title": "把当前视频投屏到局域网电视（DLNA）",
+        "css_class": "pe-cast-tv",
+        "placement": "before_fullscreen",
+        "menu": [
+          {
+            "id": "cast_tv",
+            "label": "投屏 TV",
+            "action": "cast-tv"
+          }
+        ]
+      }
+    ]
+  }
+}

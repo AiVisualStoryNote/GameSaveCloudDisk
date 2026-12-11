@@ -374,6 +374,7 @@ const AppRoot = {
         rate: 1, rates: [0.5, 0.75, 1, 1.25, 1.5, 2],
         cinema: false,              // 浏览器全屏影院模式（只展示视频画面）
         cinemaFallback: false,      // Fullscreen API 被拒绝时的「窗口内影院模式」
+        controlMenu: '',            // 当前展开的「插件控制条动作」菜单 key（<插件id>:<动作id>）
         uiVisible: true,            // 影院模式下 UI 是否可见（空闲 3 秒后隐藏）
         _idleTimer: null,           // 影院空闲计时器
         _cinemaExitAt: 0,           // 最近一次退出全屏时间戳（避免 Esc 误关播放器）
@@ -2566,6 +2567,7 @@ const AppRoot = {
       this.playerBindCinema(false);   // 清理全屏监听与空闲计时器，恢复 UI 状态
       this.skipCleanupDrag();         // v1.38.0：清理轨道拖拽的 window 监听
       d.visible = false;
+      d.controlMenu = '';   // v1.63.0：关闭播放器时收起插件控制条菜单
       d._restore = null; d._pendingTime = 0;
       this.dlgTag.visible = false;
       this.dlgTag.deleteTarget = null;
@@ -3753,6 +3755,43 @@ const AppRoot = {
       if (act === 'toggle-panel') { this.enhanceTogglePanel(e); return; }
       if (act === 'refresh-progress') { this.refreshPlayProgress(); return; }
       this.enhanceToast('该动作尚未实现：' + act, 'warning');
+    },
+    /* ===== 插件「控制条动作」通用运行时（v1.63.0）=====
+       宿主只按 plugin.json 声明渲染按钮 / 向上菜单，并把当前视频上下文交给插件。
+       投屏等业务动作完全由插件 ui.js 实现，宿主不认识任何具体设备或协议。 */
+    pluginControlToggle(e, ca) {
+      const key = e.id + ':' + ca.id;
+      this.dlgPlayer.controlMenu = (this.dlgPlayer.controlMenu === key) ? '' : key;
+    },
+    pluginControlRun(e, ca, m) {
+      this.dlgPlayer.controlMenu = '';
+      const d = this.dlgPlayer;
+      const rec = d.current || null;
+      const ctx = {
+        action: String(m.action || m.id), app: this, spec: e, item: m,
+        state: this.enhanceState(e.id),
+        // 当前视频上下文（投屏只需要这几项；不传密钥、Cookie 等任何用户数据）
+        player: {
+          current: rec,
+          title: rec ? (rec.title || rec.file || '') : '',
+          name: rec ? (rec.file || '') : '',
+          srcUrl: rec ? this.playerSrcUrl(rec) : '',
+          cloud: d.cloud || '',
+          source: d.source || 'local',
+          dir: rec ? (rec.dir_id || '') : '',
+          id: rec ? (rec.id || '') : '',
+        },
+        toast: (msg, type) => this.enhanceToast(msg, type),
+      };
+      const impl = this.enhancePluginImpl(e.id);
+      if (impl && typeof impl.onAction === 'function') {
+        try {
+          if (impl.onAction(ctx) === true) return;
+        } catch (err) {
+          console.warn('[插件] 控制条动作异常：' + e.id, err);
+        }
+      }
+      this.enhanceToast('该插件动作尚未实现：' + ctx.action, 'warning');
     },
     enhanceToast(msg, type) {
       const fn = type === 'warning' ? 'warning'
@@ -5984,6 +6023,8 @@ const AppRoot = {
     this.poll();
     this.watchBootId();
     this.applyTitleInstanceId();
+    // v1.63.0：点击控制条菜单以外区域时收起菜单（菜单容器自身已 @click.stop）
+    document.addEventListener('click', () => { this.dlgPlayer.controlMenu = ''; });
     setInterval(() => this.watchBootId(), 5000);
     // 页面回到前台立即检查一次：后台页签定时器会被浏览器节流，切回时即时比对补齐
     document.addEventListener('visibilitychange', () => {

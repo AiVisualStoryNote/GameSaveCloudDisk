@@ -1,0 +1,39 @@
+/* 投屏 TV 插件对话框：挂到 body，层级必须高于播放器（3000）与插件面板 */
+.casttv-mask { position: fixed; inset: 0; z-index: 5200; display: flex; align-items: center;
+  justify-content: center; background: rgba(4, 7, 11, .74); backdrop-filter: blur(3px); }
+.casttv-modal { width: 560px; max-width: calc(100vw - 32px); max-height: 78vh; overflow: auto;
+  background: #0d1422; border: 1px solid #2a3b56; border-radius: 12px; padding: 18px 20px 20px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, .6); color: #e8eef6; font-size: 13px; }
+.casttv-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.casttv-title { flex: 1; font-size: 16px; font-weight: 700;
+  background: linear-gradient(90deg, #35e0ff, #7b5cff); -webkit-background-clip: text;
+  background-clip: text; color: transparent; }
+.casttv-x { background: transparent; border: 0; color: #8fa3bd; font-size: 16px; cursor: pointer; }
+.casttv-x:hover { color: #35e0ff; }
+.casttv-status { padding: 8px 10px; margin-bottom: 10px; border-radius: 7px; font-size: 12px;
+  background: rgba(53, 224, 255, .07); border: 1px solid rgba(53, 224, 255, .25); color: #cfe8f6; }
+.casttv-status.loading { color: #9ad8ee; }
+.casttv-status.ok { border-color: rgba(80, 200, 130, .4); color: #9fe0b8; background: rgba(80, 200, 130, .07); }
+.casttv-status.error { border-color: rgba(230, 110, 110, .4); color: #f0a8a8; background: rgba(230, 110, 110, .07); }
+.casttv-queue { padding: 6px 10px; margin: -4px 0 10px; font-size: 11.5px; color: #9ad8ee;
+  background: rgba(123, 92, 255, .08); border: 1px solid rgba(123, 92, 255, .28); border-radius: 6px; }
+.casttv-manual { display: flex; gap: 8px; margin-bottom: 12px; }
+.casttv-input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 6px;
+  border: 1px solid #35455c; background: #111a2a; color: #e8eef6; font-size: 12px; outline: none; }
+.casttv-input:focus { border-color: #35e0ff; }
+.casttv-list { display: flex; flex-direction: column; gap: 7px; min-height: 60px; max-height: 260px; overflow: auto; }
+.casttv-device { padding: 9px 11px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #2a3b56; background: #111a2a; transition: border-color .15s; }
+.casttv-device:hover { border-color: #456; }
+.casttv-device.active { border-color: #35e0ff; background: rgba(53, 224, 255, .08); }
+.casttv-dev-name { font-weight: 600; font-size: 13px; }
+.casttv-dev-sub { margin-top: 3px; font-size: 11px; color: #8fa3bd; }
+.casttv-empty { padding: 18px; text-align: center; color: #8fa3bd; font-size: 12px;
+  border: 1px dashed #2a3b56; border-radius: 8px; }
+.casttv-hint { margin-top: 12px; font-size: 11px; line-height: 1.6; color: #7f92aa; }
+.casttv-foot { display: flex; justify-content: flex-end; gap: 9px; margin-top: 16px; }
+.casttv-btn { height: 32px; padding: 0 14px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+.casttv-btn.ghost { background: transparent; border: 1px solid #35455c; color: #cfe0f2; }
+.casttv-btn.ghost:hover { border-color: #35e0ff; color: #35e0ff; }
+.casttv-btn.primary { background: linear-gradient(90deg, #35e0ff, #7b5cff); border: 0; color: #05070f; font-weight: 700; }
+.casttv-btn.primary:disabled { opacity: .45; cursor: not-allowed; }

@@ -901,6 +901,31 @@ History 条目（实测结构）：
 
 ---
 
+### 7.9 `POST /api/plugins/{pid}/action/{op}` — 通用插件动作转发（v1.63.0）
+
+宿主不认识任何具体插件业务，只按插件 `plugin.json` 的 `actions[]` 白名单转发：
+
+| 项 | 说明 |
+|----|------|
+| 路径参数 | `pid` = 插件 id；`op` = 动作名，须匹配 `[a-z][a-z0-9_]{0,31}` 且列入该插件 `actions[]` |
+| 请求体 | JSON object，原样作为 `action_<op>(body)` 的参数；可为空 `{}` |
+| 成功 | HTTP 200 + 插件钩子返回的 dict；返回值非 dict 时宿主返回 `{"ok": false, "error": "..."}` |
+| 失败 | 插件不存在 / 未正常加载 / 动作不在白名单 → 404；动作执行异常由插件宿主隔离后返回 `ok=false` |
+
+示例（`plugins/cast_tv` 声明 `actions: ["scan","play","status","stop","next","prev"]`）：
+
+- `POST /api/plugins/cast_tv/action/scan`，body `{"target_ip": ""}` 或 `{"target_ip": "192.168.31.14"}` → `{"ok": true, "devices": [{udn,name,ip,is_tv,avt_control}], "local_ip": "...", "count": 1}`；
+- `POST .../action/play`，body `{"device": {...}, "origin": "http://127.0.0.1:8765", "src_url": "/api/projects/.../media/stream?file=...", "name": "x.mp4", "title": "标题"}` → `{"ok": true, "session_id": "...", "transport": "PLAYING", "media_url": "..."}`；
+  - **列表播放**（可选字段）：body 另加 `queue: [{src_url,name,title,exists}]`、`play_mode: "list"|"loop_list"|"loop_one"`、`start_index: 0` → 插件按该模式自动切集；响应多返回 `index/count/title/play_mode`。插件自行维护队列并用 `GetPositionInfo` 轮询检测本集播完，宿主不参与。
+- `POST .../action/status` → `{"ok": true, "active": true, "state": "PLAYING", "index": 0, "count": 3, "play_mode": "loop_list", "rel": 12.0, "duration": 694.0, ...}`；队列播到最后一集（`list` 模式）时返回 `{"ok": true, "active": false, "reason": "列表已播完最后一集"}`。
+- `POST .../action/next` / `.../prev` → 手动切上/下一集 → `{"ok": true, "index": 1, "title": "第2集", "count": 3, "transport": "PLAYING"}`；列表模式到头返回 `{"ok": false, "at_end": true, "error": "..."}`。
+- `POST .../action/stop` → `{"ok": true}`。
+
+> 另有配套通用槽位：`GET /api/plugins/meta` 的 `playerEnhancements[].control_actions[]` 描述播放器控制条按钮与向上菜单，宿主据此通用渲染，插件 ui.js 负责实际交互。
+> 详细实现见 [docs/09-视频投屏TV功能技术方案.md](09-视频投屏TV功能技术方案.md) 第 0 章与 [docs/plugins/01-插件体系总览.md](plugins/01-插件体系总览.md)。
+
+---
+
 ## 8. 剧集站线路 / 解析方案 / 标签接口（api/downloader.py，v1.26.0 新增）
 
 > 前缀统一为 `/api/projects/{name}/downloader/{cloud}`，三个网盘页签（baidu / quark / xunlei）行为完全一致。

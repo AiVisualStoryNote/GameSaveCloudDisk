@@ -149,6 +149,27 @@ def plugin_ui_js(pid: str):
     return _ui_asset(pid, "js")
 
 
+@router.post("/{pid}/action/{action}")
+def plugin_action(pid: str, action: str, body: dict | None = None):
+    """通用插件动作转发（v1.63.0）。
+
+    宿主只按插件清单 ``actions`` 白名单转发到 ``action_<name>`` 钩子，
+    完全不认识具体业务（例如投屏）。白名单外动作一律 404，避免任意钩子被调用。
+    """
+    import re as _re
+
+    rec = next((r for r in plugin_hub.load() if r["id"] == pid and not r.get("error")), None)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"插件不存在或未正常加载：{pid}")
+    allowed = [str(x) for x in ((rec.get("meta") or {}).get("actions") or [])]
+    if not _re.fullmatch(r"[a-z][a-z0-9_]{0,31}", action) or action not in allowed:
+        raise HTTPException(status_code=404, detail=f"插件 {pid} 未声明动作：{action}")
+    data = plugin_hub.call(pid, "action_" + action, body or {})
+    if not isinstance(data, dict):
+        return {"ok": False, "error": f"动作 {action} 未返回对象，或插件执行异常"}
+    return data
+
+
 @router.get("/{pid}/capabilities")
 def plugin_capabilities(pid: str):
     """插件能力探测（如显卡 / 运行库 / 默认开关）；钩子缺失时返回 ok=false。"""

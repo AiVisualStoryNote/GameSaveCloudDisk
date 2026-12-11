@@ -2307,6 +2307,24 @@
             <select class="pl-rate" :value="dlgPlayer.rate" title="播放倍率" @change="playerSetRate($event)">
               <option v-for="r in dlgPlayer.rates" :key="r" :value="r">{{ r }}x</option>
             </select>
+            <!-- 插件声明的控制条动作（v1.63.0）：例如投屏 TV，按钮与菜单全部由 plugin.json 声明，
+                 宿主只按 placement 通用渲染；菜单向上弹出，避免被播放器底部边缘裁掉。 -->
+            <template v-for="e in pluginEnhancements" :key="'pc-' + e.id">
+              <template v-for="ca in (e.control_actions || [])" :key="'pc-' + e.id + '-' + ca.id">
+                <template v-if="ca.placement === 'before_fullscreen'">
+                  <div class="pl-plugin-action-wrap" :class="ca.css_class || ''" @click.stop>
+                    <button type="button" class="pl-plugin-action-btn" :title="ca.title || ca.label"
+                            @click="pluginControlToggle(e, ca)">
+                      <el-icon><Monitor /></el-icon><span>{{ ca.label }}</span>
+                    </button>
+                    <div class="pl-plugin-action-menu" v-if="dlgPlayer.controlMenu === e.id + ':' + ca.id">
+                      <button v-for="m in ca.menu" :key="m.id" type="button" class="pl-plugin-action-menu-item"
+                              @click="pluginControlRun(e, ca, m)">{{ m.label }}</button>
+                    </div>
+                  </div>
+                </template>
+              </template>
+            </template>
             <button type="button" class="pl-fs" title="全屏（F）" @click="playerFullscreen">全屏</button>
           </div>
           <button type="button" class="pl-list-float" :class="{ off: !dlgPlayer.listVisible }"

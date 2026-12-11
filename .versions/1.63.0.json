@@ -1,0 +1,51 @@
+{
+  "version": "1.63.0",
+  "date": "2026-12-11",
+  "title": "投屏 TV 插件与播放器通用扩展点",
+  "summary": "新增「投屏 TV（DLNA）」插件：播放器控制条全屏按钮旁增加「投屏」向上菜单（仅「投屏 TV」项），弹出对话框用 SSDP 扫描局域网电视 / 盒子（支持手动 IP 兜底），选中后把当前视频通过 DLNA / UPnP AV 投送到电视播放。插件自行维护播放队列，按宿主设定的播放模式（列表播放 / 列表循环 / 单视频循环）在播完一集后自动切下一集，对话框显示「第 N/M 集 · 模式 · 进度」并支持手动上一集 / 下一集。宿主只新增两个通用扩展点（控制条动作槽位 + 通用插件动作端点），零投屏业务代码；主服务仍只监听 127.0.0.1，投屏媒体服务临时只绑局域网 IP、随机 token。另修复投屏菜单被进度条 / 轨道面板遮挡的层叠上下文 bug，并补充完整文档。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "新增插件 cast_tv：SSDP 扫描局域网 MediaRenderer（TCL 等电视 / 盒子），支持手动输入电视 IP 兜底；选中设备后经 SOAP SetAVTransportURI / Play 把当前视频投到电视，只投视频本身，不涉及任何 AI / DLSS 画质增强"
+    },
+    {
+      "type": "feature",
+      "desc": "投屏按宿主播放模式自动切集：插件维护队列并用 GetPositionInfo 轮询检测本集播完，list 末集停止、loop_list 回绕、loop_one 重播当前集；对话框显示模式 / 第 N/M 集 / 进度，并提供上一集 / 下一集按钮"
+    },
+    {
+      "type": "refactor",
+      "desc": "宿主新增两个通用扩展点：player_enhance.control_actions[]（控制条按钮 + 向上菜单，按 placement 渲染）与 POST /api/plugins/{pid}/action/{op}（按 plugin.json actions 白名单转发），宿主不认识任何具体投屏业务"
+    },
+    {
+      "type": "fix",
+      "desc": "修复投屏菜单被播放器进度条 / 轨道面板遮挡：.player-controls z-index 4→6 抬到 .player-track-panel(5) 之上，.pl-list-float 提到 7 保证右下角按钮仍浮最上层"
+    },
+    {
+      "type": "docs",
+      "desc": "新增 docs/09 投屏 TV 技术方案（含插件化实现、列表切集与 DLNA 可行性论证），更新 docs/04-API 7.9 通用动作端点、docs/plugins/01 与 02 的扩展点 / 开发规范，README 补投屏功能与完整插件清单"
+    },
+    {
+      "type": "test",
+      "desc": "py_compile / node --check / 插件 meta 与白名单冒烟通过；真实 TCL 电视扫描、队列投屏、GetPositionInfo 进度、手动 next/prev 与三种模式自动切集实测全部通过；CDP 前端真点击与 elementFromPoint 层级命中验证通过"
+    }
+  ],
+  "files": [
+    "plugins/cast_tv/plugin.json",
+    "plugins/cast_tv/plugin.py",
+    "plugins/cast_tv/dlna.py",
+    "plugins/cast_tv/media_server.py",
+    "plugins/cast_tv/web/ui.js",
+    "plugins/cast_tv/web/ui.css",
+    "passion/app/api/plugins.py",
+    "passion/app/core/plugins/__init__.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "docs/09-视频投屏TV功能技术方案.md",
+    "docs/04-API接口说明文档.md",
+    "docs/plugins/01-插件体系总览.md",
+    "docs/plugins/02-解析方案插件开发规范.md",
+    "README.md",
+    ".versions/1.63.0.json"
+  ]
+}
