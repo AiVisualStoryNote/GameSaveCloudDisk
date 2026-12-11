@@ -917,9 +917,10 @@ History 条目（实测结构）：
 - `POST /api/plugins/cast_tv/action/scan`，body `{"target_ip": ""}` 或 `{"target_ip": "192.168.31.14"}` → `{"ok": true, "devices": [{udn,name,ip,is_tv,avt_control}], "local_ip": "...", "count": 1}`；
 - `POST .../action/play`，body `{"device": {...}, "origin": "http://127.0.0.1:8765", "src_url": "/api/projects/.../media/stream?file=...", "name": "x.mp4", "title": "标题"}` → `{"ok": true, "session_id": "...", "transport": "PLAYING", "media_url": "..."}`；
   - **列表播放**（可选字段）：body 另加 `queue: [{src_url,name,title,exists}]`、`play_mode: "list"|"loop_list"|"loop_one"`、`start_index: 0` → 插件按该模式自动切集；响应多返回 `index/count/title/play_mode`。插件自行维护队列并用 `GetPositionInfo` 轮询检测本集播完，宿主不参与。
-- `POST .../action/status` → `{"ok": true, "active": true, "state": "PLAYING", "index": 0, "count": 3, "play_mode": "loop_list", "rel": 12.0, "duration": 694.0, ...}`；队列播到最后一集（`list` 模式）时返回 `{"ok": true, "active": false, "reason": "列表已播完最后一集"}`。
+- `POST .../action/status` → `{"ok": true, "active": true, "state": "PLAYING", "device_name": "...", "device": {udn,name,ip,avt_control,...}, "session_id": "cast-...", "index": 0, "count": 3, "play_mode": "loop_list", "rel": 12.0, "duration": 694.0, ...}`。其中 `device` / `session_id` 供对话框再次打开时显示「当前投屏设备」并提供退出按钮；无会话时返回 `{"ok": true, "active": false, "reason": "...", "session_id": "", "device": null}`。`reason` 可能为：`已退出投屏` / `电视端已退出播放` / `与电视的连接已中断` / `列表已播完最后一集` / `媒体服务已结束`。
+- **STOPPED 二义性处理**：电视「本集自然播完」和「用户按返回退出」在 AVTransport 上都表现为 `STOPPED`。插件只有在观察到「进度到片尾」的正面证据（本轮 `RelTime >= TrackDuration - 2.5`，或最近 8 秒内到过片尾 / 峰值进度贴近片尾）时才自动切集；孤立的 `STOPPED`、连续读不到电视状态一律判定会话结束并收尾，**不会**把下一集重新推上电视。切集后 8 秒为保护期，期间 `STOPPED` 视为缓冲过渡。`status` 只做 12 秒长时间 STOPPED 的兜底收尾，判定权优先归 2 秒一轮的 watch 线程，避免轮询抢先掐断自动切集。
 - `POST .../action/next` / `.../prev` → 手动切上/下一集 → `{"ok": true, "index": 1, "title": "第2集", "count": 3, "transport": "PLAYING"}`；列表模式到头返回 `{"ok": false, "at_end": true, "error": "..."}`。
-- `POST .../action/stop` → `{"ok": true}`。
+- `POST .../action/stop` → `{"ok": true}`。先置 `stop_requested` 并让会话代际 `generation + 1`、断岗 watch 线程，再向电视下发 `Stop`，保证在途的自动切集线程不会把下一集重新推上去；重复调用幂等。
 
 > 另有配套通用槽位：`GET /api/plugins/meta` 的 `playerEnhancements[].control_actions[]` 描述播放器控制条按钮与向上菜单，宿主据此通用渲染，插件 ui.js 负责实际交互。
 > 详细实现见 [docs/09-视频投屏TV功能技术方案.md](09-视频投屏TV功能技术方案.md) 第 0 章与 [docs/plugins/01-插件体系总览.md](plugins/01-插件体系总览.md)。

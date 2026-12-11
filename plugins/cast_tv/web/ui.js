@@ -1,5 +1,5 @@
 /* ==========================================================================
-   投屏 TV 插件前端（v1.63.0）
+   投屏 TV 插件前端（v1.63.1）
 
    宿主只提供「控制条按钮 + 向上菜单」，点「投屏 TV」后调用本文件的
    onAction(ctx)。ctx.player 带当前视频上下文；本文件负责：
@@ -29,6 +29,7 @@
   var timer = null;
   var casting = false;
   var castDeviceName = '';
+  var currentSession = null;   // 最近一次 action_status 的会话快照（供再次打开对话框时显示）
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -65,6 +66,23 @@
     x.onclick = function () { closeDialog(); };
     head.appendChild(x);
     box.appendChild(head);
+
+    // 「当前投屏」卡片：再次打开对话框时，直接显示已连接的电视并允许一键退出。
+    // 由 action_status 驱动，不依赖对话框是否曾在本页面投过屏（服务重启/刷新后仍可查）。
+    var current = el('div', 'casttv-current');
+    current.id = 'casttv-current';
+    current.style.display = 'none';
+    var currentName = el('div', 'casttv-current-name', '');
+    currentName.id = 'casttv-current-name';
+    var currentMeta = el('div', 'casttv-current-meta', '');
+    currentMeta.id = 'casttv-current-meta';
+    var exitBtn = el('button', 'casttv-btn danger', '退出投屏');
+    exitBtn.id = 'casttv-exit';
+    exitBtn.onclick = function () { doStop(false); };
+    current.appendChild(currentName);
+    current.appendChild(currentMeta);
+    current.appendChild(exitBtn);
+    box.appendChild(current);
 
     var status = el('div', 'casttv-status', '正在扫描局域网设备（约 6 秒）…');
     box.appendChild(status);
@@ -117,7 +135,9 @@
     mask.onclick = function (e) { if (e.target === mask) closeDialog(); };
     document.body.appendChild(mask);
     return { mask: mask, status: status, queue: queueInfo, list: list,
-             start: start, input: input, prev: prev, next: next };
+             start: start, input: input, prev: prev, next: next,
+             current: current, currentName: currentName, currentMeta: currentMeta,
+             exitBtn: exitBtn };
   }
 
   var ui = null;
@@ -135,14 +155,18 @@
       ui.start.disabled = true;
       return;
     }
+    var activeKey = currentDeviceKey();
     devices.forEach(function (d) {
-      var row = el('div', 'casttv-device' + (d.udn === selectedUdn ? ' active' : ''));
+      var isCurrent = !!activeKey && String(d.udn || d.ip || '') === activeKey;
+      var row = el('div', 'casttv-device' + (d.udn === selectedUdn ? ' active' : '')
+                   + (isCurrent ? ' current-device' : ''));
       row.setAttribute('data-udn', d.udn || '');
       row.onclick = function () {
         selectedUdn = d.udn || '';
         renderDevices();
       };
-      var name = el('div', 'casttv-dev-name', (d.is_tv ? '📺 ' : '▣ ') + (d.name || d.ip));
+      var name = el('div', 'casttv-dev-name', (d.is_tv ? '📺 ' : '▣ ') + (d.name || d.ip)
+                   + (isCurrent ? '（投屏中）' : ''));
       var sub = el('div', 'casttv-dev-sub', (d.model || d.manufacturer || 'DLNA 设备') + ' · ' + d.ip);
       row.appendChild(name);
       row.appendChild(sub);
@@ -166,7 +190,10 @@
         return;
       }
       devices = r.devices || [];
-      selectedUdn = devices.length && devices[0].udn ? devices[0].udn : '';
+      // 优先选中当前正在投屏的电视，避免用户误把同网的另一台设备当成目标。
+      var key = currentDeviceKey();
+      var hit = key ? devices.filter(function (x) { return String(x.udn || x.ip || '') === key; })[0] : null;
+      selectedUdn = hit ? (hit.udn || '') : (devices.length && devices[0].udn ? devices[0].udn : '');
       ui.status.textContent = '发现 ' + (r.count || devices.length) + ' 台可投屏设备' + (r.local_ip ? ('（本机 ' + r.local_ip + '）') : '');
       ui.status.className = 'casttv-status ok';
       renderDevices();
@@ -235,6 +262,29 @@
     ui.queue.textContent = '模式：' + mode + '　第 ' + idx + ' / ' + r.count + ' 集' + prog;
   }
 
+  /* 显示/隐藏「当前投屏」卡片。r 来自 action_status，active=false 时整块隐藏。 */
+  function renderCurrent(r) {
+    currentSession = r || null;
+    if (!ui) return;
+    var active = !!(r && r.active);
+    ui.current.style.display = active ? '' : 'none';
+    if (!active) return;
+    var dev = r.device || {};
+    ui.currentName.textContent = '当前投屏：' + (dev.name || r.device_name || dev.ip || '未知设备');
+    var bits = [];
+    if (r.title) bits.push(r.title);
+    if (r.count) bits.push('第 ' + ((typeof r.index === 'number' ? r.index : 0) + 1) + ' / ' + r.count + ' 集');
+    if (r.play_mode && MODE_LABEL[r.play_mode]) bits.push(MODE_LABEL[r.play_mode]);
+    if (r.duration > 0 && r.rel >= 0) bits.push(fmtSec(r.rel) + '/' + fmtSec(r.duration));
+    ui.currentMeta.textContent = bits.join(' · ');
+  }
+
+  function currentDeviceKey() {
+    if (!currentSession || !currentSession.active) return '';
+    var d = currentSession.device || {};
+    return String(d.udn || d.ip || '');
+  }
+
   function doPlay() {
     if (!ui) return;
     var dev = currentDevice();
@@ -263,6 +313,9 @@
       }
       casting = true;
       castDeviceName = r.device_name || (dev.name || dev.ip);
+      renderCurrent({ active: true, device: dev, device_name: castDeviceName,
+                      title: r.title, index: r.index, count: r.count,
+                      play_mode: r.play_mode, rel: -1, duration: -1 });
       ui.status.textContent = '已投屏至 ' + castDeviceName + (r.warning ? ('：' + r.warning) : '');
       ui.status.className = 'casttv-status ok';
       renderQueueInfo(r);
@@ -289,13 +342,48 @@
     });
   }
 
+  /* 退出投屏：先停轮询、清界面，再让后端断岗。后端用 stop_requested + generation
+     双闸门保证在途 watch 线程不会把下一集又推上去。 */
   function doStop(silent) {
     casting = false;
     stopPoll();
+    renderCurrent(null);
+    renderDevices();   // 立即清掉列表里的「（投屏中）」标记，不等下次扫描
+    if (ui) {
+      ui.status.textContent = '正在退出投屏…';
+      ui.status.className = 'casttv-status loading';
+      renderQueueInfo(null);
+      ui.start.textContent = '确定投屏';
+      ui.start.disabled = !(devices && devices.length);
+      ui.start.onclick = function () { doPlay(); };
+      ui.prev.style.display = 'none';
+      ui.next.style.display = 'none';
+    }
     return post('stop', {}).then(function (r) {
-      if (!silent) toast(r.ok ? '已停止投屏' : ('停止失败：' + (r.error || '')), r.ok ? 'success' : 'warning');
+      var msg = r.ok ? '已退出投屏' : ('退出失败：' + (r.error || ''));
+      if (ui) {
+        ui.status.textContent = msg;
+        ui.status.className = r.ok ? 'casttv-status ok' : 'casttv-status error';
+      }
+      if (!silent) toast(msg, r.ok ? 'success' : 'warning');
       return r;
     });
+  }
+
+  function resetToIdle(r) {
+    casting = false;
+    renderCurrent(null);
+    renderDevices();
+    if (ui) {
+      ui.status.textContent = r && r.reason ? ('投屏已结束：' + r.reason) : '投屏已结束';
+      ui.status.className = 'casttv-status';
+      renderQueueInfo(null);
+      ui.start.textContent = '确定投屏';
+      ui.start.disabled = !(devices && devices.length);
+      ui.start.onclick = function () { doPlay(); };
+      ui.prev.style.display = 'none';
+      ui.next.style.display = 'none';
+    }
   }
 
   function startPoll() {
@@ -303,11 +391,12 @@
     timer = setInterval(function () {
       post('status', {}).then(function (r) {
         if (!r.ok || !r.active) {
-          casting = false;
           stopPoll();
-          toast(r.reason ? ('投屏已结束：' + r.reason) : '投屏已结束', 'info');
+          resetToIdle(r);
+          toast(r && r.reason ? ('投屏已结束：' + r.reason) : '投屏已结束', 'info');
           return;
         }
+        renderCurrent(r);
         renderQueueInfo(r);
       });
     }, 2500);
@@ -326,13 +415,31 @@
       lastCtx = ctx;
       app = ctx.app || app;
       ui = dialog();
-      doScan('');
+      // 先问后端是否已有投屏会话：对话框是重新打开的也要能看到当前设备并退出。
+      post('status', {}).then(function (r) {
+        if (!ui) return;
+        if (r && r.active) {
+          casting = true;
+          renderCurrent(r);
+          renderQueueInfo(r);
+          ui.status.textContent = '检测到当前正在投屏：' + (r.device_name || '');
+          ui.status.className = 'casttv-status ok';
+          ui.start.textContent = '改投此设备';
+          ui.prev.style.display = '';
+          ui.next.style.display = '';
+          startPoll();
+        } else {
+          renderCurrent(null);
+        }
+        doScan('');
+      });
       return true;
     },
     onPlayerClose: function () {
       stopPoll();
       closeDialog();
-      if (casting) doStop(true);
+      // 无条件收尾：dialog 可能经其它路径打开过，casting 标志不一定可靠。
+      doStop(true);
     },
   });
 })();

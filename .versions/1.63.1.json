@@ -1,0 +1,42 @@
+{
+  "version": "1.63.1",
+  "date": "2026-12-11",
+  "title": "修复电视端退出后仍自动投下一集",
+  "summary": "修复投屏列表模式下用户在电视端按返回退出后，控制点仍会把下一集重新推上电视的问题。根因是 AVTransport 的 STOPPED 同时表示「本集自然播完」和「用户退出」，旧逻辑一见到 STOPPED 就切集。改为只有观察到进度到片尾的正面证据（本轮 RelTime 到片尾、最近 8 秒见过片尾或峰值进度贴近片尾）才自动切集；孤立 STOPPED 或连续读不到状态一律收尾退出，不再推流。退出投屏加 stop_requested + generation 双闸门并在下发 Stop 前先断岗 watch 线程，杜绝在途切集竞态。前端再次打开对话框时显示当前已连接设备与「退出投屏」按钮，并给当前电视打「（投屏中）」标记。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "修复电视端按返回退出后仍自动投下一集：_watch_loop 不再把孤立 STOPPED / NO_MEDIA_PRESENT 当作本集播完，只有拿到片尾证据才切集，否则收尾会话且不再推流；连续读不到电视状态同样收尾"
+    },
+    {
+      "type": "fix",
+      "desc": "退出投屏竞态防护：action_stop 先置 stop_requested、generation+1 并断岗 watch 线程，再下发 AVTransport.Stop；watch 每轮读状态前与切集前都校验会话 id / 停止标记 / 停止事件 / 代际，在途线程不可能把旧队列推上去"
+    },
+    {
+      "type": "fix",
+      "desc": "action_status 不再抢在 watch 之前掐断自然切集：STOPPED 判定权归 2 秒轮询的 watch 线程，status 仅在连续 STOPPED 超过 12 秒且无片尾证据时兜底收尾；响应新增 device / session_id 字段"
+    },
+    {
+      "type": "feature",
+      "desc": "投屏对话框再次打开时先查当前会话，显示「当前投屏：设备名 + 标题 / 第 N/M 集 / 模式 / 进度」绿色卡片与「退出投屏」按钮；设备列表标记当前电视「（投屏中）」并默认选中，避免误投另一台"
+    },
+    {
+      "type": "docs",
+      "desc": "docs/09 新增 0.7 节（STOPPED 二义性、判定模型、竞态防护与验证），修正 0.6 过时边界说明；docs/04-API 7.9 补 status 新字段、reason 枚举与 STOPPED 处理约定"
+    },
+    {
+      "type": "test",
+      "desc": "mock 回归矩阵 7/7 通过（电视退出不切集 / 自然播完切集 / loop_one 重播 / list 末集收尾 / 显式退出不推流 / 断连不切集 / EOF 归零仍切集）；真实 TCL 电视 Stop 后会话收尾未推下一集、Seek 到片尾自动切集未回归；CDP 前端当前设备卡片与退出交互全通过、JS 异常 0"
+    }
+  ],
+  "files": [
+    "plugins/cast_tv/plugin.json",
+    "plugins/cast_tv/plugin.py",
+    "plugins/cast_tv/web/ui.js",
+    "plugins/cast_tv/web/ui.css",
+    "docs/09-视频投屏TV功能技术方案.md",
+    "docs/04-API接口说明文档.md",
+    "README.md",
+    ".versions/1.63.1.json"
+  ]
+}

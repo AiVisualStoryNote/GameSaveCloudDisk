@@ -5,8 +5,8 @@
 
   action_scan     SSDP 扫描局域网电视 / 盒子
   action_play     启动局域网媒体服务并投屏（可带整张播放队列）
-  action_status   查询投屏状态（电视 AVTransport 状态 + 当前集 + 媒体服务存活）
-  action_stop     停止投屏并释放媒体服务
+  action_status   查询投屏状态（电视 AVTransport 状态 + 当前设备 + 当前集 + 媒体服务存活）
+  action_stop     退出投屏（显式标记 + 断岗后台线程 + 释放媒体服务）
   action_next     手动切到下一集（供对话框「下一集」按钮）
   action_prev     手动切到上一集（供对话框「上一集」按钮）
 
@@ -15,6 +15,14 @@ DLNA 标准里「播放列表 / 自动切下一集」是**控制点**的职责�
 判定本集播完后按宿主的播放模式（list / loop_list / loop_one）自动 SetAVTransportURI
 下一集。事件订阅（LastChange）与 SetNextAVTransportURI 在真实设备上常失效 /
 可选，故不依赖。
+
+**STOPPED 的二义性（重要）**：电视「自然播完本集」和「用户按返回/停止退出」
+在 AVTransport 上都表现为 STOPPED / NO_MEDIA_PRESENT，不能一见到 STOPPED 就切集，
+否则用户明明已退出电视端，控制点仍会把下一集重新推上去。本插件改为：
+只有观察到「进度到片尾」的正面证据（near_end，或最近 8 秒内曾到片尾）才切集；
+孤立的 STOPPED / 长时间读不到进度一律视为「电视端已退出」并收尾，不再推流。
+另外用 stop_requested + generation 双重闸门保证「退出投屏」不会被在途的
+watch 线程竞态推翻。
 
 队列来源：由插件 ui.js 从 ctx.app.dlgPlayer（宿主 Vue 实例，宿主已通过
 ctx.app 传入）读取 list / playMode / current，构造纯数据队列传给 action_play。
@@ -44,12 +52,19 @@ def _load(name: str, filename: str):
 dlna = _load("dlna", "dlna.py")
 media_server = _load("media_server", "media_server.py")
 
-PLUGIN_VERSION = "1.63.0"
+PLUGIN_VERSION = "1.63.1"
 
 # 本集结束判定：距离片尾 <= END_TOLERANCE 秒即认为播完（兼容电视 RelTime 精度）
 END_TOLERANCE = 2.5
 # 轮询间隔（秒）：行业实践 2~3 秒，过密会卡住真实硬件渲染器
 WATCH_INTERVAL = 2.0
+# 自然播完证据的有效期：见过片尾后，电视在 8 秒内转 STOPPED 仍算自然播完
+# （部分电视 EOF 时先把 RelTime 归零再报 STOPPED，2 秒轮询可能刚好错过片尾那一帧）。
+END_EVIDENCE_TTL = 8.0
+# 切集后的保护期：期间 STOPPED 只视为缓冲/切换中，不判为「用户已退出」
+SWITCH_GRACE = 8.0
+# 连续读不到状态（SOAP 失败 / 电视关机）多少轮后判定连接中断
+LOST_TICKS = 4
 
 _LOCK = threading.RLock()
 _SESSION: dict = {
@@ -65,6 +80,14 @@ _SESSION: dict = {
     "watch_thread": None,   # 后台结束检测线程
     "watch_stop": None,     # threading.Event，停止检测线程
     "end_at": 0.0,          # 本集预计结束时间戳（本地计时兜底）
+    # 退出 / 竞态防护字段
+    "stop_requested": False,  # 用户显式退出投屏；watch 见此一律不再推流
+    "generation": 0,          # 会话代际，play / stop 都会 +1，在途 watch 代际不符即退出
+    "near_end_at": 0.0,       # 最近一次观察到进度到片尾的时间戳
+    "peak_rel": -1.0,         # 本集观察到的最大 RelTime（片尾证据兜底）
+    "switching_until": 0.0,   # 切集保护期截止时间戳
+    "lost_ticks": 0,          # 连续读不到电视状态的轮数
+    "stopped_since": 0.0,     # 电视首次报告 STOPPED 的时间戳（status 兜底收尾用）
 }
 
 # 会话结束后 _SESSION 会被清空，用独立变量把最近一次结束原因留给 status 回报前端
@@ -153,10 +176,16 @@ def _stop_locked() -> dict:
             srv.stop()
         except Exception:
             pass
-    _SESSION.update({"id": "", "device": None, "server": None,
-                     "media_url": "", "title": "", "started_at": 0.0,
-                     "last_error": "", "queue": [], "index": 0, "origin": "",
-                     "end_at": 0.0, "play_mode": "list"})
+    _SESSION.update({
+        "id": "", "device": None, "server": None,
+        "media_url": "", "title": "", "started_at": 0.0,
+        "last_error": "", "queue": [], "index": 0, "origin": "",
+        "end_at": 0.0, "play_mode": "list",
+        # 代际 +1：任何还在途的 watch 线程代际立刻失效，不可能把旧队列再推上去。
+        "generation": int(_SESSION.get("generation") or 0) + 1,
+        "stop_requested": False, "near_end_at": 0.0, "peak_rel": -1.0,
+        "switching_until": 0.0, "lost_ticks": 0, "stopped_since": 0.0,
+    })
     return {"ok": True}
 
 
@@ -221,10 +250,15 @@ def _play_item_locked(item: dict, device: dict, origin: str) -> tuple[dict, str]
                 break
         time.sleep(0.6)
 
+    now = time.time()
     _SESSION.update({
         "server": srv, "media_url": media_url, "title": title,
-        "started_at": time.time(), "last_error": "",
-        "end_at": time.time() + 600,  # 初值，收到 TrackDuration 后会刷新
+        "started_at": now, "last_error": "",
+        "end_at": now + 600,  # 初值，收到 TrackDuration 后会刷新
+        # 每集都是全新的播完证据：切集后 STOPPED 先当缓冲，不立刻判为退出。
+        "near_end_at": 0.0, "peak_rel": -1.0,
+        "switching_until": now + SWITCH_GRACE,
+        "lost_ticks": 0, "stopped_since": 0.0,
     })
     return {"ok": True, "title": title, "media_url": media_url}, transport
 
@@ -281,60 +315,108 @@ def _next_index(cur: int, direction: int, mode: str, total: int) -> int | None:
 
 
 def _watch_loop(stop_ev: threading.Event) -> None:
-    """后台检测：用 GetPositionInfo 判断本集是否播完，播完按模式切集。"""
+    """后台检测：只有拿到「进度到片尾」的正面证据才自动切集。
+
+    电视 AVTransport 的 STOPPED 同时表示「本集自然播完」和「用户按返回/停止退出」，
+    单凭状态无法区分。这里把 near_end（或最近 8 秒内的片尾证据）当作自然播完，
+    孤立 STOPPED / 长时间读不到进度一律收尾退出，绝不把下一集重新推上去。
+    """
     global _LAST_END_REASON
-    no_progress_ticks = 0
-    last_rel = -1.0
+    lost_ticks = 0
     while not stop_ev.is_set():
         stop_ev.wait(WATCH_INTERVAL)
         if stop_ev.is_set():
             return
         with _LOCK:
-            if not _SESSION.get("id"):
+            if not _SESSION.get("id") or _SESSION.get("stop_requested"):
                 return
+            gen = int(_SESSION.get("generation") or 0)
             device = _SESSION.get("device") or {}
             control = str(device.get("avt_control") or "")
             queue = _SESSION.get("queue") or []
             idx = int(_SESSION.get("index") or 0)
             mode = _SESSION.get("play_mode") or "list"
-            started_at = float(_SESSION.get("started_at") or 0)
+            end_at = float(_SESSION.get("end_at") or 0)
+            near_at = float(_SESSION.get("near_end_at") or 0)
+            switching_until = float(_SESSION.get("switching_until") or 0)
         if not control or not queue:
             continue
-        # 起播保护：6 秒内不判断，避免刚 SetURI 时 RelTime 还是上一集的残留值
-        if time.time() - started_at < 6.0:
+        # 切集保护期内不判定（电视可能还在缓冲，STOPPED 是过渡态）
+        if time.time() < switching_until:
             continue
 
         pos = dlna.position(control)
         rel, dur, state = pos["rel"], pos["duration"], pos["state"]
+        now = time.time()
+
         with _LOCK:
-            if not _SESSION.get("id"):
+            if not _SESSION.get("id") or _SESSION.get("stop_requested") or stop_ev.is_set():
                 return
-            if dur and dur > 0:
-                _SESSION["end_at"] = time.time() + max(0.0, dur - rel)
+            if int(_SESSION.get("generation") or 0) != gen:
+                return  # 期间发生过 play/stop，本线程已作废
+            if dur > 0 and rel >= 0:
+                _SESSION["end_at"] = now + max(0.0, dur - rel)
+            if rel > float(_SESSION.get("peak_rel") or -1):
+                _SESSION["peak_rel"] = rel
+            peak = float(_SESSION.get("peak_rel") or -1)
+            near_at = float(_SESSION.get("near_end_at") or 0)
 
-        # 判定本集播完：① 相对时间已到片尾；② 电视明确 STOPPED / NO_MEDIA_PRESENT。
-        # ③ 本地计时兜底：最早预计结束时间已过 +2 秒（防止电视 RelTime 一直不动）。
         near_end = dur > 0 and rel >= max(0.0, dur - END_TOLERANCE)
-        stopped = state in ("STOPPED", "NO_MEDIA_PRESENT")
-        timeout_fallback = time.time() > float(_SESSION.get("end_at") or 0) + 2.0 and state not in ("PLAYING", "PAUSED_PLAYBACK")
-        # RelTime 连续 4 轮（约 8 秒）为 0 且不是暂停态：视为停止 / 播完
-        if rel <= 0:
-            no_progress_ticks += 1
-        else:
-            no_progress_ticks = 0
-        stalled = no_progress_ticks >= 4 and state not in ("PLAYING", "PAUSED_PLAYBACK")
-        last_rel = rel
+        if near_end:
+            with _LOCK:
+                _SESSION["near_end_at"] = now
+                near_at = now
 
-        if not (near_end or stopped or timeout_fallback or stalled):
+        stopped = state in ("STOPPED", "NO_MEDIA_PRESENT")
+        # SOAP 读失败 / 电视关机：state 为空且 rel 无效
+        lost = (not state and rel < 0)
+        lost_ticks = lost_ticks + 1 if lost else 0
+        with _LOCK:
+            if int(_SESSION.get("generation") or 0) != gen:
+                return
+            _SESSION["lost_ticks"] = lost_ticks
+
+        # 自然播完的正面证据：本轮到片尾，或最近 END_EVIDENCE_TTL 秒内到过片尾，
+        # 或观测到的峰值进度已贴近片尾（电视在 EOF 把 RelTime 直接归零的情况）。
+        recent_end = (now - near_at <= END_EVIDENCE_TTL) or (
+            dur > 0 and peak >= max(0.0, dur - END_EVIDENCE_TTL))
+
+        if near_end or (stopped and recent_end):
+            decision = "advance"
+        elif stopped or lost_ticks >= LOST_TICKS:
+            decision = "ended"
+        elif (now > end_at + 2.0 and state not in ("PLAYING", "PAUSED_PLAYBACK")
+              and recent_end):
+            # 本地计时兜底也必须有片尾证据，否则「用户退出」会被误判成播完
+            decision = "advance"
+        else:
+            decision = "skip"
+
+        if decision == "ended":
+            reason = "电视端已退出播放" if stopped else "与电视的连接已中断"
+            with _LOCK:
+                if not _SESSION.get("id") or stop_ev.is_set():
+                    return
+                if int(_SESSION.get("generation") or 0) != gen:
+                    return
+                _LAST_END_REASON = reason
+                _stop_locked()
+            return
+
+        if decision == "skip":
             continue
 
-        # 用户刚手动切过集：6 秒保护已覆盖；到这里才真正执行自动切换。
+        # 到这里才真正执行自动切集（切集前最后一次校验停止标记与代际）
         with _LOCK:
-            if not _SESSION.get("id") or stop_ev.is_set():
+            if (not _SESSION.get("id") or _SESSION.get("stop_requested")
+                    or stop_ev.is_set()):
                 return
-            if mode == "loop_one" and (near_end or stopped or stalled or timeout_fallback):
+            if int(_SESSION.get("generation") or 0) != gen:
+                return
+            if mode == "loop_one":
                 # 单视频循环：重新 SetURI 同一集（不 stop 会话，索引不变）
-                res, transport = _play_item_locked(queue[idx], device, _SESSION.get("origin") or "")
+                res, transport = _play_item_locked(queue[idx], device,
+                                                   _SESSION.get("origin") or "")
                 if res.get("ok"):
                     res["index"] = idx
                     res["count"] = len(queue)
@@ -351,11 +433,7 @@ def _watch_loop(stop_ev: threading.Event) -> None:
                     return
         if stop_ev.is_set():
             return
-        # 切集后给电视缓冲时间，避免紧接着又判定新一集「已播完」
-        with _LOCK:
-            _SESSION["started_at"] = time.time()
-            _SESSION["end_at"] = time.time() + 600
-        no_progress_ticks = 0
+        lost_ticks = 0
 
 
 def action_play(body: dict | None = None) -> dict:
@@ -422,11 +500,18 @@ def action_play(body: dict | None = None) -> dict:
 
 
 def action_status(body: dict | None = None) -> dict:
+    """查询当前投屏会话，供对话框再次打开时显示「已连接设备 + 退出投屏」。
+
+    返回字段在原有基础上新增 ``device``（完整设备对象，含 udn / ip /
+    avt_control）与 ``session_id``，前端据此高亮当前设备、提供退出按钮。
+    """
+    global _LAST_END_REASON
     with _LOCK:
         if not _SESSION.get("id"):
             return {"ok": True, "active": False,
-                    "reason": _LAST_END_REASON or None}
-        device = _SESSION.get("device") or {}
+                    "reason": _LAST_END_REASON or None,
+                    "session_id": "", "device": None}
+        device = dict(_SESSION.get("device") or {})
         srv = _SESSION.get("server")
         alive = bool(srv and srv.media_url)
         state, detail = "UNKNOWN", {}
@@ -437,24 +522,48 @@ def action_status(body: dict | None = None) -> dict:
                 state = detail.get("CurrentTransportState") or "UNKNOWN"
         pos = dlna.position(str(device.get("avt_control") or "")) if device.get("avt_control") else {}
         queue = _SESSION.get("queue") or []
+        now = time.time()
+        started_at = float(_SESSION.get("started_at") or 0)
+        near_at = float(_SESSION.get("near_end_at") or 0)
+        # 切集保护期内 STOPPED 是过渡态，不能判为「用户退出」
+        switching = now < float(_SESSION.get("switching_until") or 0) or (
+            now - started_at < SWITCH_GRACE)
+        peak = float(_SESSION.get("peak_rel") or -1)
+        pos_dur = float(pos.get("duration") or -1)
+        recent_end = (now - near_at <= END_EVIDENCE_TTL) or (
+            pos_dur > 0 and peak >= max(0.0, pos_dur - END_EVIDENCE_TTL))
+
+        if not alive:
+            _LAST_END_REASON = "媒体服务已结束"
+            _stop_locked()
+            return {"ok": True, "active": False, "reason": _LAST_END_REASON,
+                    "session_id": "", "device": device}
+        # 电视端退出的判定权交给 watch 线程（2 秒一轮，且掌握完整片尾证据）。
+        # status 每 2.5 秒被前端调用，若在这里一见到 STOPPED 就收尾，会抢在
+        # 自动切集之前掐断会话。这里只做长时间 STOPPED 的兜底（12 秒）。
+        if state in ("STOPPED", "NO_MEDIA_PRESENT") and not switching:
+            since = float(_SESSION.get("stopped_since") or 0)
+            if not since:
+                _SESSION["stopped_since"] = now
+            elif now - since > 12.0 and not recent_end:
+                _LAST_END_REASON = "电视端已退出播放"
+                _stop_locked()
+                return {"ok": True, "active": False, "reason": _LAST_END_REASON,
+                        "session_id": "", "device": device}
+        else:
+            _SESSION["stopped_since"] = 0.0
+
         base = {
             "active": True, "state": state,
             "device_name": device.get("name") or device.get("ip"),
+            "device": device,
+            "session_id": _SESSION.get("id", ""),
             "title": _SESSION.get("title", ""),
             "warning": _SESSION.get("last_error", ""),
             "index": int(_SESSION.get("index") or 0), "count": len(queue),
             "play_mode": _SESSION.get("play_mode") or "list",
             "rel": pos.get("rel", -1.0), "duration": pos.get("duration", -1.0),
         }
-        if not alive:
-            _stop_locked()
-            return {"ok": True, "active": False, "reason": "媒体服务已结束"}
-        # 只有「无队列 + 电视明确停止」才判定整个会话结束。
-        # 有队列时 STOPPED 是自动切集的触发信号，由后台 watch 线程处理，
-        # 这里不能抢先 _stop_locked，否则队列播放会被掐断。
-        if not queue and state in ("STOPPED", "NO_MEDIA_PRESENT"):
-            _stop_locked()
-            return {"ok": True, "active": False, "reason": "电视已停止播放"}
         return {"ok": True, **base}
 
 
@@ -469,8 +578,20 @@ def action_prev(body: dict | None = None) -> dict:
 
 
 def action_stop(body: dict | None = None) -> dict:
+    """退出投屏：先立停止标记、断开后台检测线程，再通知电视 Stop。
+
+    顺序很关键——必须先让 watch 线程失效并让会话代际 +1，之后才下发 Stop，
+    否则电视进入 STOPPED 的瞬间可能被在途的 watch 线程当成「本集播完」，
+    把下一集重新推上去（用户看到的「已退出却又自动投了一个视频」）。
+    """
+    global _LAST_END_REASON
     with _LOCK:
-        device = _SESSION.get("device") or {}
+        device = dict(_SESSION.get("device") or {})
+        had_session = bool(_SESSION.get("id"))
+        _LAST_END_REASON = "已退出投屏" if had_session else (_LAST_END_REASON or "未投屏")
+        _SESSION["stop_requested"] = True
+        _SESSION["generation"] = int(_SESSION.get("generation") or 0) + 1
+        _stop_watch_locked()          # 先断岗：即使 SOAP 卡住也不会再切集
         if device.get("avt_control"):
             try:
                 dlna.soap(str(device["avt_control"]), "AVTransport", "Stop",

@@ -15,6 +15,13 @@
 .casttv-status.loading { color: #9ad8ee; }
 .casttv-status.ok { border-color: rgba(80, 200, 130, .4); color: #9fe0b8; background: rgba(80, 200, 130, .07); }
 .casttv-status.error { border-color: rgba(230, 110, 110, .4); color: #f0a8a8; background: rgba(230, 110, 110, .07); }
+/* 当前投屏会话卡片：再次打开对话框时由 action_status 驱动显示 */
+.casttv-current { padding: 10px 12px; margin-bottom: 10px; border-radius: 8px;
+  border: 1px solid rgba(80, 200, 130, .5); background: rgba(80, 200, 130, .08);
+  display: flex; flex-direction: column; gap: 4px; }
+.casttv-current-name { font-weight: 700; font-size: 13px; color: #b7f0cd; }
+.casttv-current-meta { font-size: 11.5px; color: #8fa3bd; }
+.casttv-current .casttv-btn { align-self: flex-start; margin-top: 6px; }
 .casttv-queue { padding: 6px 10px; margin: -4px 0 10px; font-size: 11.5px; color: #9ad8ee;
   background: rgba(123, 92, 255, .08); border: 1px solid rgba(123, 92, 255, .28); border-radius: 6px; }
 .casttv-manual { display: flex; gap: 8px; margin-bottom: 12px; }
@@ -26,6 +33,7 @@
   border: 1px solid #2a3b56; background: #111a2a; transition: border-color .15s; }
 .casttv-device:hover { border-color: #456; }
 .casttv-device.active { border-color: #35e0ff; background: rgba(53, 224, 255, .08); }
+.casttv-device.current-device { border-color: rgba(80, 200, 130, .7); }
 .casttv-dev-name { font-weight: 600; font-size: 13px; }
 .casttv-dev-sub { margin-top: 3px; font-size: 11px; color: #8fa3bd; }
 .casttv-empty { padding: 18px; text-align: center; color: #8fa3bd; font-size: 12px;
@@ -37,3 +45,5 @@
 .casttv-btn.ghost:hover { border-color: #35e0ff; color: #35e0ff; }
 .casttv-btn.primary { background: linear-gradient(90deg, #35e0ff, #7b5cff); border: 0; color: #05070f; font-weight: 700; }
 .casttv-btn.primary:disabled { opacity: .45; cursor: not-allowed; }
+.casttv-btn.danger { background: rgba(230, 110, 110, .12); border: 1px solid rgba(230, 110, 110, .55); color: #ffb9b9; }
+.casttv-btn.danger:hover { background: rgba(230, 110, 110, .22); border-color: #e66e6e; color: #ffd2d2; }
