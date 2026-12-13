@@ -1,0 +1,40 @@
+{
+  "version": "1.64.0",
+  "date": "2026-12-13",
+  "title": "修复发布包缺 curl_cffi 导致 Win10 启动自检失败",
+  "summary": "有 Win10 用户启动即报「[runtime-guard] core dependencies cannot be imported → 从干净基线恢复后仍不健康 → 回滚」，无法进入程序。根因是发布包从未把 curl_cffi 打进便携运行时：开发机的便携 Python 会额外加载 AppData\\Roaming\\Python\\Python313\\site-packages（user site），那里恰好装过 curl_cffi，普通依赖探测被它蒙混过关，直到干净用户机才暴露；而 runtime_guard 的恢复基线也是从同一个缺失的 site-packages 生成，恢复后依然缺 curl_cffi，于是复检失败、整目录回滚。本次把 curl_cffi 随包补齐，并将自检升级为分层 + 隔离探测：核心依赖缺失才修复，curl_cffi / yt_dlp 归为可选增强依赖，缺失只降级对应站点下载、不再阻断备份与播放器；打包前新增隔离依赖完整性校验，从源头防止再次漏打。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "把 curl_cffi 0.17.0（curl_cffi/、curl_cffi.libs/ 含 libcurl-impersonate DLL、dist-info）补入 python/Lib/site-packages，随工具包与自愈基线一同分发；经隔离探测与「从基线恢复到干净目录」模拟验证，Win10 干净用户机可正常导入"
+    },
+    {
+      "type": "refactor",
+      "desc": "runtime_guard.py 依赖分层：核心依赖（requests/fastapi/uvicorn/pydantic/cryptography 等）缺失仍触发基线修复；curl_cffi、yt_dlp 降为可选增强依赖，缺失仅 WARN 降级下载器对应站点，不回滚、不阻断备份/播放器核心功能"
+    },
+    {
+      "type": "fix",
+      "desc": "runtime_guard.py 探测子进程加 -s -E 禁用 user site-packages 与 PYTHON* 环境变量，杜绝开发机 AppData 里额外安装的同名包掩盖发布包缺失；逐模块诊断精确报出缺失项；修复后复检只看核心依赖，避免可选依赖拖垮健康运行时"
+    },
+    {
+      "type": "fix",
+      "desc": "pack_release.py 新增 _verify_runtime_deps()：出包前用便携 Python 以 -S -E 完全隔离探测随包 site-packages 的 11 个必需依赖，缺任一即拒绝打包并列出缺失清单，防止漏打依赖的包流到用户机器"
+    },
+    {
+      "type": "docs",
+      "desc": "README 顶部版本徽章、当前版本行同步 v1.64.0，功能特性新增本修复条目；新增本版本记录"
+    },
+    {
+      "type": "test",
+      "desc": "py_compile 通过；runtime_guard 五条分支 mock 测试（可选缺失/核心缺失/修复失败/混装/全健康）全部符合预期；隔离探测、缺依赖拦截、基线 curl_cffi 关键文件齐全、干净基线恢复模拟均通过"
+    }
+  ],
+  "files": [
+    "passion/runtime_guard.py",
+    "pack_release.py",
+    "python/Lib/site-packages/curl_cffi/",
+    "python/Lib/site-packages/curl_cffi.libs/",
+    "README.md",
+    ".versions/1.64.0.json"
+  ]
+}

@@ -1,4 +1,4 @@
-"""运行时自愈守卫（v1.32.1）——纯标准库，零第三方依赖。
+"""运行时自愈守卫（v1.32.1 引入，v1.64.0 加固）——纯标准库，零第三方依赖。
 
 背景（必须保留这段说明，避免以后再踩坑）：
     旧版「一键启动.bat」在 yt_dlp 缺失时会执行 `pip install -r requirements.txt`，
@@ -10,6 +10,17 @@
     `import requests` 直接失败 → uvicorn 起不来 → Web 页面打不开 → 连「点击升级」
     都点不了。因此修复入口必须落在启动链路最前端，不能依赖 Web UI。
 
+v1.64.0 加固（重要，针对 Win10 用户「core dependencies cannot be imported」）：
+    1) 依赖分层：核心依赖（服务 / 备份 / 播放器必需）与可选增强依赖（curl_cffi、
+       yt_dlp，仅用于抖音 / 小红书等站点下载指纹）分开探测。可选依赖缺失只警告，
+       绝不触发整目录回滚，更不会阻断核心功能。curl_cffi 只服务于下载器，缺它
+       不该让存档备份打不开。
+    2) 探测隔离：子进程加 `-s -E`，禁用 user site-packages 与 PYTHON* 环境变量。
+       历史 bug 的根因就是发布包漏打 curl_cffi，而开发机 AppData\\Roaming\\Python
+       \\Python313\\site-packages 里恰好装过一份，普通 `python -c "import"` 探测
+       被它蒙混过关，直到干净用户机才暴露。隔离后探测的是随包运行时真实内容。
+    3) 逐模块诊断：核心 / 可选依赖分别报告具体缺失模块名，便于定位。
+
 职责：
     由 一键启动.bat 在 uvicorn 启动「之前」调用；也由在线更新部署脚本在覆盖完成后
     主动调用一次。探测到核心依赖不可导入、或存在同包多版本（混装痕迹）时，从随包
@@ -20,7 +31,7 @@
     Windows 上已加载的 .pyd 会被进程锁住，逐文件删除容易半途失败；把整个
     site-packages 目录 rename 成备份只需改目录项，不受文件锁影响，且失败可原样回滚。
 
-退出码：0 = 正常或修复成功；1 = 修复失败（启动脚本会给出明确指引）。
+退出码：0 = 正常 / 可选依赖降级 / 修复成功；1 = 核心依赖修复失败（启动脚本给出指引）。
 输出统一使用 ASCII，避免在 GBK 编码的部署脚本控制台里出现乱码。
 """
 from __future__ import annotations
@@ -38,32 +49,64 @@ SITE = ROOT / "python" / "Lib" / "site-packages"
 LIB = SITE.parent
 BASELINE = ROOT / "passion" / "runtime_baseline.zip"
 
-# 只做 import：charset_normalizer 3.5.x 混装时，光 import 就会触发 cd.pyx 的
-# CharInfo 错误，足以暴露问题；不要在这里做耗时或可能返回 None 的业务调用。
-PROBE = (
-    "import requests, charset_normalizer, urllib3, certifi, idna, "
-    "fastapi, uvicorn, pydantic, cryptography, curl_cffi; "
-    "from requests.compat import chardet"
+# 核心依赖：服务框架、网盘接口、凭据加密所需，缺失则服务无法启动。
+# charset_normalizer 用 requests.compat 的 chardet 探针连带校验，暴露 3.5.x 混装崩溃。
+CORE_MODULES = (
+    "requests", "charset_normalizer", "urllib3", "certifi", "idna",
+    "fastapi", "uvicorn", "pydantic", "cryptography",
 )
+CORE_EXTRA_PROBE = "from requests.compat import chardet"
+
+# 可选增强依赖：只服务于下载器的抖音 / 小红书指纹抓取，缺失仅降级对应站点下载，
+# 不影响备份 / 网盘管理 / 播放器等核心功能。绝不能因为它们阻断启动或回滚运行时。
+OPTIONAL_MODULES = ("curl_cffi", "yt_dlp")
+
+# -s 禁用 user site-packages，-E 忽略 PYTHON* 环境变量：确保探测反映随包运行时的
+# 真实内容，不被开发机 / 用户机器 AppData 里额外安装的同名包掩盖（见 v1.64.0 说明）。
+PY_FLAGS = ("-s", "-E")
 
 
 def _log(msg: str) -> None:
     print(f"[runtime-guard] {msg}", flush=True)
 
 
-def _healthy() -> bool:
-    """用独立子进程探测：真实反映「接下来新启动的服务」能否导入依赖。"""
+def _run_probe(code: str) -> bool:
+    """用隔离的独立子进程探测：真实反映「接下来新启动的服务」能否导入依赖。"""
     try:
         r = subprocess.run(
-            [sys.executable, "-c", PROBE],
+            [sys.executable, *PY_FLAGS, "-c", code],
             cwd=str(ROOT),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=60,
+            timeout=90,
         )
         return r.returncode == 0
     except Exception:
         return False
+
+
+def _core_healthy() -> bool:
+    """核心依赖是否齐全（修复成功与否只以此为准）。"""
+    code = "import " + ", ".join(CORE_MODULES) + "; " + CORE_EXTRA_PROBE
+    return _run_probe(code)
+
+
+def _missing(mods) -> list[str]:
+    """逐个探测，返回无法导入的模块名（用于精确诊断，不用于健康判定）。"""
+    return [m for m in mods if not _run_probe("import " + m)]
+
+
+def _optional_status() -> tuple[bool, list[str]]:
+    """返回 (可选依赖是否全部可用, 缺失模块列表)。先整体探测，失败再逐个定位。"""
+    if _run_probe("import " + ", ".join(OPTIONAL_MODULES)):
+        return True, []
+    return False, _missing(OPTIONAL_MODULES)
+
+
+def _warn_optional(missing: list[str], prefix: str = "WARN") -> None:
+    if missing:
+        _log(f"{prefix}: optional download features degraded, missing: " + ", ".join(missing))
+        _log("      backup / player / cloud functions are unaffected")
 
 
 def _polluted() -> list[str]:
@@ -128,8 +171,10 @@ def _restore() -> bool:
             pass
         return False
 
-    if not _healthy():
-        _log("ERROR: runtime still unhealthy after restore; rolling back")
+    # 复检只看核心依赖：可选增强依赖缺失不构成「修复失败」，绝不因此回滚健康运行时。
+    if not _core_healthy():
+        _log("ERROR: core runtime still unhealthy after restore; rolling back")
+        _log("       missing core modules: " + (", ".join(_missing(CORE_MODULES)) or "unknown"))
         _park(SITE, "site-packages.failed")
         try:
             backup.rename(SITE)
@@ -148,8 +193,14 @@ def main() -> int:
         return 1
 
     dup = _polluted()
-    healthy = _healthy()
-    if not dup and healthy:
+    core_ok = _core_healthy()
+    opt_ok, opt_missing = _optional_status()
+
+    if not opt_ok:
+        _warn_optional(opt_missing)
+
+    # 核心依赖健康且无混装痕迹：直接放行（可选依赖缺失已在上文警告，不阻断）。
+    if not dup and core_ok:
         _log("OK")
         return 0
 
@@ -157,10 +208,16 @@ def main() -> int:
         _log("detected duplicate dist-info (mixed dependency versions):")
         for line in dup[:12]:
             _log("  " + line)
-    if not healthy:
-        _log("core dependencies cannot be imported")
+    if not core_ok:
+        _log("core dependencies cannot be imported: " +
+             (", ".join(_missing(CORE_MODULES)) or "unknown"))
     _log("repairing from clean runtime baseline ...")
-    return 0 if _restore() else 1
+    ok = _restore()
+    if ok:
+        # 修复后再次播报可选依赖状态：多数情况下 baseline 恢复会一并补齐。
+        _, still_missing = _optional_status()
+        _warn_optional(still_missing, prefix="WARN(after restore)")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

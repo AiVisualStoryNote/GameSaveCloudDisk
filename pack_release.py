@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import zipfile
@@ -191,6 +192,69 @@ def _write_runtime_baseline(pkg: Path) -> int:
             zf.write(f, rel.as_posix())
             n += 1
     return n
+
+
+# 发布运行时必须自带的依赖（随包 site-packages / baseline 缺一不可）。
+# v1.64.0：curl_cffi 曾因开发机 user site 掩盖而漏打，导致干净 Win10 用户启动
+# 自检失败；这里在打包前用隔离解释器强制校验，缺任一依赖即拒绝出包。
+REQUIRED_RUNTIME_MODULES = (
+    "requests", "charset_normalizer", "urllib3", "certifi", "idna",
+    "fastapi", "uvicorn", "pydantic", "cryptography", "curl_cffi", "yt_dlp",
+)
+
+
+def _verify_runtime_deps() -> bool:
+    """用便携 Python 在完全隔离环境（-S -E）探测随包运行时依赖完整性。
+
+    -S 不加载任何 site-packages（含工程自身与 user site），-E 忽略 PYTHON* 环境变量；
+    随后仅把随包 site-packages 注入 sys.path，确保探测的是「发布包真实内容」而非
+    开发机 AppData\\Roaming 里恰好装过的同名包。缺依赖则打印精确清单并返回 False。
+    """
+    site_dir = ROOT / "python" / "Lib" / "site-packages"
+    py = ROOT / "python" / "python.exe"
+    if not site_dir.is_dir() or not py.is_file():
+        print("错误：便携运行时不完整（缺少 python/python.exe 或 site-packages）")
+        return False
+    mods = ", ".join(REQUIRED_RUNTIME_MODULES)
+    code = (
+        "import sys; "
+        f"sys.path.insert(0, {str(site_dir)!r}); "
+        f"import {mods}; "
+        "from requests.compat import chardet; "
+        "print('RUNTIME_DEPS_OK')"
+    )
+    try:
+        r = subprocess.run(
+            [str(py), "-S", "-E", "-c", code],
+            cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=120,
+        )
+    except Exception as e:
+        print(f"错误：运行时依赖探测失败：{e}")
+        return False
+    if r.returncode == 0 and b"RUNTIME_DEPS_OK" in r.stdout:
+        print(f"运行时依赖校验通过（{len(REQUIRED_RUNTIME_MODULES)} 个模块，隔离探测）")
+        return True
+    # 逐个定位缺失模块，给出可执行的修复指引
+    missing = []
+    for mod in REQUIRED_RUNTIME_MODULES:
+        one = (
+            "import sys; "
+            f"sys.path.insert(0, {str(site_dir)!r}); "
+            f"import {mod}"
+        )
+        try:
+            rr = subprocess.run([str(py), "-S", "-E", "-c", one],
+                                cwd=str(ROOT), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=60)
+            if rr.returncode != 0:
+                missing.append(mod)
+        except Exception:
+            missing.append(mod)
+    print("错误：随包运行时缺少必需依赖：" + ("、".join(missing) if missing else "未知"))
+    print("      请把缺失的依赖安装到 python/Lib/site-packages 后重新打包，")
+    print("      不要依赖开发机 AppData\\Roaming\\Python 的 user site（发布包不含它）。")
+    return False
 
 
 def _zip_package(build: Path, zip_path: Path, compression: int, level: int, name: str) -> tuple:
@@ -561,6 +625,11 @@ def main() -> int:
     compression, cname = _COMPRESSION[args.compression]
     print(f"当前版本: v{vnum}（{ver.get('title', '')}）")
     print(f"压缩方式: {cname}-{args.level}")
+
+    # v1.64.0：出包前强制校验随包运行时依赖完整性，避免漏打 curl_cffi 等
+    # 被开发机 user site 掩盖的依赖流到干净用户机器。
+    if not _verify_runtime_deps():
+        return 1
 
     exe_src = ROOT / EXE_NAME
     if not args.dry_run and not exe_src.exists():
