@@ -1,0 +1,42 @@
+{
+  "version": "1.63.2",
+  "date": "2026-12-13",
+  "title": "投屏切集同步列表选中态与投屏按钮悬浮菜单",
+  "summary": "投屏 TV 列表播放过程中，电视自动切集时本地播放器的列表选中项与标题同步切到电视当前在播的那一集，但本地 video 保持暂停、不自动加载播放；用户主动点播放按钮时清除同步态并按当前选中集完整起播，播放权交还用户。上一版只写回上次播放记录供退出后恢复，本次补齐「过程中跟随」。投屏控制条按钮由点击显示菜单改为鼠标悬浮即显示，用 220ms 延时关闭跨越按钮与向上菜单间的 8px 间隙，避免菜单半途闪退。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "投屏切集同步列表选中态：新增宿主通用方法 playerSyncCastEpisode(rec, note)——切 d.current 让列表高亮/标题跟随电视当前集，暂停本地 video、进度归零但不加载新 src；castSync 同步态下定时/关闭保存一律让位，本地选集或用户点播放时清除同步态恢复正常保存"
+    },
+    {
+      "type": "feature",
+      "desc": "用户主动点播放按钮接管：playerToggle 在投屏同步态下走完整 playerStartCurrent()（对齐 src、重置跳过区域、探测转码后播放），尊重用户对播放/暂停的主动操作"
+    },
+    {
+      "type": "feature",
+      "desc": "投屏按钮悬浮显示菜单：插件控制条动作 wrap 与菜单同挂 mouseenter/mouseleave，进入即打开、离开延时 220ms 关闭、移入菜单取消关闭，解决按钮与向上菜单间 8px 间隙导致的菜单闪退；点击切换行为保留兼容"
+    },
+    {
+      "type": "fix",
+      "desc": "投屏对话框重新打开检测到已有会话时，按服务端 index 主动同步一次本地列表选中态——用户可能在电视端按过上一集/下一集，本地项要跟上"
+    },
+    {
+      "type": "docs",
+      "desc": "README 同步 1.63.2 版本号、投屏特性补充列表选中态跟随与悬浮菜单说明、插件清单 cast_tv 说明更新；docs/09 新增 0.9 节记录设计与验证"
+    },
+    {
+      "type": "test",
+      "desc": "宿主逻辑 20/20、ui.js mock 9/9、真实页面 CDP 10/10（JS 异常 0）、真机 TCL 端到端 3/3 + 前端链路 6/6：Seek 切第 2 集后本地列表选中态跟随、video 保持暂停、进度归零、记录 key 指向当前集"
+    }
+  ],
+  "files": [
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "plugins/cast_tv/web/ui.js",
+    "plugins/cast_tv/plugin.py",
+    "plugins/cast_tv/plugin.json",
+    "docs/09-视频投屏TV功能技术方案.md",
+    "README.md",
+    ".versions/1.63.2.json"
+  ]
+}

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   投屏 TV 插件前端（v1.63.1）
+   投屏 TV 插件前端（v1.63.2）
 
    宿主只提供「控制条按钮 + 向上菜单」，点「投屏 TV」后调用本文件的
    onAction(ctx)。ctx.player 带当前视频上下文；本文件负责：
@@ -30,6 +30,8 @@
   var casting = false;
   var castDeviceName = '';
   var currentSession = null;   // 最近一次 action_status 的会话快照（供再次打开对话框时显示）
+  var queueRecs = [];          // 与 buildQueue().queue 一一对应的宿主本地记录对象（带 _key）
+  var syncedIndex = -1;        // 已同步到宿主「上次播放记录」的队列下标；index 变化时写回
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -217,6 +219,7 @@
     var p = (lastCtx && lastCtx.player) || {};
     var list = d.list || [];
     var queue = [];
+    var recs = [];              // 与 queue 同序同长：每项对应的宿主 rec，供切集时同步播放记录
     var startIndex = 0;
     var curIdx = (typeof app.playerIndex === 'function') ? app.playerIndex() : -1;
     for (var i = 0; i < list.length; i++) {
@@ -231,17 +234,34 @@
         title: rec.title || rec.file || '',
         exists: true,
       });
+      recs.push(rec);
     }
     // 兜底：列表为空 / 定位失败时，只投当前这一集
     if (!queue.length && p.srcUrl) {
       queue.push({ src_url: p.srcUrl, name: p.name || '', title: p.title || p.name || '', exists: true });
+      recs.push(null);          // 无宿主 rec 对象，单集也不切集，不同步
       startIndex = 0;
     }
     return {
       queue: queue,
+      recs: recs,
       play_mode: MODE_LABEL[d.playMode] ? d.playMode : 'list',
       start_index: startIndex,
     };
+  }
+
+  /* 投屏切集时同步宿主播放器：列表选中态切到电视当前集（标题 / 高亮跟随），
+     但本地 video 保持暂停、不自动加载播放；同时把当前集写回上次播放记录。
+     仅 index 真正变化才调用，首次起播不动（不暂停本地、不抹掉原始进度）。 */
+  function syncLocalEpisode(idx) {
+    if (!(idx >= 0) || idx === syncedIndex) return;
+    syncedIndex = idx;
+    var rec = queueRecs[idx];
+    if (!rec || !app) return;
+    try {
+      if (typeof app.playerSyncCastEpisode === 'function') app.playerSyncCastEpisode(rec);
+      else if (typeof app.playerNoteExternalEpisode === 'function') app.playerNoteExternalEpisode(rec);
+    } catch (e) { /* 同步失败不影响投屏 */ }
   }
 
   function fmtSec(s) {
@@ -292,6 +312,8 @@
     var p = (lastCtx && lastCtx.player) || {};
     if (!p.srcUrl) { toast('当前没有可投屏的视频', 'warning'); return; }
     var q = buildQueue();
+    queueRecs = q.recs || [];
+    syncedIndex = q.start_index;   // 首次起播只记基准，不写记录，保留投屏前原始进度
     ui.start.disabled = true;
     ui.status.textContent = '正在连接 ' + (dev.name || dev.ip) + '…';
     post('play', {
@@ -333,6 +355,7 @@
   function doStep(op) {
     post(op, {}).then(function (r) {
       if (!r.ok) { toast(r.error || '切换失败', 'warning'); return; }
+      syncLocalEpisode(r.index);   // 手动切集也把当前集写回宿主播放记录
       if (ui) {
         ui.status.textContent = '已切到 ' + (r.title || '') + '（第 ' + r.index + '/' + r.count + ' 集）';
         ui.status.className = 'casttv-status ok';
@@ -396,6 +419,7 @@
           toast(r && r.reason ? ('投屏已结束：' + r.reason) : '投屏已结束', 'info');
           return;
         }
+        syncLocalEpisode(r.index);   // 自动切集由后端 watch 线程驱动，轮询到新 index 即同步
         renderCurrent(r);
         renderQueueInfo(r);
       });
@@ -420,6 +444,13 @@
         if (!ui) return;
         if (r && r.active) {
           casting = true;
+          // 对话框重新打开：重建 rec 映射，并把本地列表选中态同步到电视当前集
+          // （用户可能在电视端按过上/下一集，本地项要跟上）。随后轮询继续跟踪切集。
+          var q = buildQueue();
+          queueRecs = q.recs || [];
+          var realIndex = (typeof r.index === 'number') ? r.index : q.start_index;
+          syncedIndex = -1;              // 强制下面这次同步生效
+          syncLocalEpisode(realIndex);
           renderCurrent(r);
           renderQueueInfo(r);
           ui.status.textContent = '检测到当前正在投屏：' + (r.device_name || '');

@@ -91,7 +91,10 @@ EXCLUDE_RELATIVE_PREFIXES = [
 
 # 插件目录内不参与打包/指纹的运行产物（会被插件运行时重建）
 PLUGIN_IGNORE_DIRS = {"__pycache__", "state", "logs"}
-PLUGIN_IGNORE_SUFFIX = {".pyc"}
+# .log 是插件运行时生成的日志（dlss5 会在 engine/ 下写 nvngx*.log），
+# 与工具包 EXCLUDE_PATTERNS 的 *.log 保持一致：不参与打包/指纹，
+# 否则日志被清理或新增就会误判插件内容变化、拒绝发版。
+PLUGIN_IGNORE_SUFFIX = {".pyc", ".log"}
 
 # v1.51.0：工具包移出 plugins 与 ffmpeg 后预期约 45–50 MiB；插件包最大约 410 MiB。
 MAX_ZIP_MB = 300

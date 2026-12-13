@@ -52,7 +52,7 @@ def _load(name: str, filename: str):
 dlna = _load("dlna", "dlna.py")
 media_server = _load("media_server", "media_server.py")
 
-PLUGIN_VERSION = "1.63.1"
+PLUGIN_VERSION = "1.63.2"
 
 # 本集结束判定：距离片尾 <= END_TOLERANCE 秒即认为播完（兼容电视 RelTime 精度）
 END_TOLERANCE = 2.5

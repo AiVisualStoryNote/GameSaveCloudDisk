@@ -375,6 +375,8 @@ const AppRoot = {
         cinema: false,              // 浏览器全屏影院模式（只展示视频画面）
         cinemaFallback: false,      // Fullscreen API 被拒绝时的「窗口内影院模式」
         controlMenu: '',            // 当前展开的「插件控制条动作」菜单 key（<插件id>:<动作id>）
+        _menuHoverTimer: null,      // 悬浮菜单离开延时关闭计时器（跨按钮与菜单间 8px 间隙）
+        castSync: false,            // 当前选中集由投屏同步驱动：本地 video 暂停、不自动加载
         uiVisible: true,            // 影院模式下 UI 是否可见（空闲 3 秒后隐藏）
         _idleTimer: null,           // 影院空闲计时器
         _cinemaExitAt: 0,           // 最近一次退出全屏时间戳（避免 Esc 误关播放器）
@@ -1854,6 +1856,8 @@ const AppRoot = {
       d.listVisible = true; d.rate = 1;   // 每次打开播放器：列表默认展开、倍速归 1x
       d.cinema = false; d.cinemaFallback = false; d.uiVisible = true; d._cinemaExitAt = 0;
       d._restore = null; d._pendingTime = 0; d._lastSaveAt = Date.now();
+      d._externalLastKey = '';   // 外部播放源（如投屏）同步的当前集 key，见 playerNoteExternalEpisode
+      d.castSync = false;        // 每次打开播放器重置：投屏同步驱动标记（见 playerSyncCastEpisode）
       /* v1.38.0 视频轨道：每次打开重置运行时状态，属性面板默认隐藏避免遮挡视频；
          全局「使用中」配置在 loadedmetadata 后按当前视频时长自动套用。 */
       this.skipCleanupDrag();
@@ -2334,6 +2338,37 @@ const AppRoot = {
         });
       } catch (e) { /* 持久化失败不影响播放器关闭 */ }
     },
+    /* 外部播放源（如 TV 投屏）同步「当前在播哪一集」到上次播放记录。
+       只记当前集，进度写 0——外部源的秒级进度既不回传也不覆盖本地。
+       宿主不感知具体插件：任何扩展点都可调此方法写入外部当前集。 */
+    playerNoteExternalEpisode(rec) {
+      const d = this.dlgPlayer;
+      if (!d.cloud || !rec) return;
+      d._externalLastKey = this.playerKeyOf(rec);
+      this.playerSaveLast(rec, 0, 0);
+    },
+    /* 投屏切集同步（待实测，未升版本）：把列表选中态 d.current 切到电视当前在播的那一集，
+       标题与高亮跟着走；但本地 video 保持暂停、不加载新 src、不写回进度。
+       用户主动点播放按钮时由 playerToggle 接管正常起播（尊重用户操作）。
+       note=false 用于投屏首帧：只切选中态并暂停，不覆盖投屏前的原始进度记录。 */
+    playerSyncCastEpisode(rec, note = true) {
+      const d = this.dlgPlayer;
+      if (!d.cloud || !rec) return;
+      d.castSync = true;
+      d.current = rec;
+      d.curTime = 0; d.duration = 0;   // 本地未播这一集，进度归零显示
+      const video = this.$refs.playerVideo;
+      if (video) { try { video.pause(); } catch (e) { /* ignore */ } }
+      if (note !== false) this.playerNoteExternalEpisode(rec);
+    },
+    /* 外部记录的集与本地 current 不一致，或正处于投屏同步态时，本地自动保存
+       （定时 / 关闭）应让位，避免用本地 video 的旧进度覆盖外部源刚写入的当前集。 */
+    playerExternalOverrides() {
+      const d = this.dlgPlayer;
+      if (d.castSync) return true;
+      return !!(d._externalLastKey && d.current
+                && this.playerKeyOf(d.current) !== d._externalLastKey);
+    },
     playerSrcUrl(rec) {
       const d = this.dlgPlayer;
       const base = '/api/projects/' + encodeURIComponent(this.selectedName) + '/downloader/' + d.cloud;
@@ -2413,7 +2448,21 @@ const AppRoot = {
     playerToggle() {
       const video = this.$refs.playerVideo;
       if (!video) return;
-      if (video.paused) video.play().catch(() => {}); else video.pause();
+      const d = this.dlgPlayer;
+      if (video.paused) {
+        // 投屏同步态：本地 video 停在此前的集、src 未对齐选中集。
+        // 用户主动点播放即「接管」——清除同步标记，按当前选中集完整起播
+        // （与点列表项一致：重置跳过区域、探测转码、加载 src 后播放）。
+        if (d.castSync && d.current) {
+          d.castSync = false;
+          d._externalLastKey = '';
+          this.playerStartCurrent();
+          return;
+        }
+        video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
     },
     playerVol(e) {
       const v = parseFloat(e.target.value);
@@ -2437,7 +2486,8 @@ const AppRoot = {
       const now = Date.now();
       if (now - (d._lastSaveAt || 0) >= 15000) {
         d._lastSaveAt = now;
-        this.playerSaveLast(d.current, d.curTime, d.duration);
+        // 投屏等外部源已同步当前集时，不用本地 video 的进度污染外部记录
+        if (!this.playerExternalOverrides()) this.playerSaveLast(d.current, d.curTime, d.duration);
       }
     },
     playerOnMeta() {
@@ -2539,6 +2589,8 @@ const AppRoot = {
         return;
       }
       d.current = rec;
+      d._externalLastKey = '';   // 用户回到本地播放：恢复本地进度保存
+      d.castSync = false;        // 用户主动选集：退出投屏同步态，正常起播
       this.playerStartCurrent();
     },
     /* 播放列表拖拽排序（拖完自动保存，下次打开保持） */
@@ -2559,8 +2611,9 @@ const AppRoot = {
     },
     closePlayer() {
       const d = this.dlgPlayer;
-      // playerStopVideo() 会清空 curTime / duration / current，必须先捕获再保存记录
-      this.playerSaveLast(d.current, d.curTime, d.duration);
+      // playerStopVideo() 会清空 curTime / duration / current，必须先捕获再保存记录。
+      // 投屏等外部源已同步了另一集时保留外部记录，不用本地旧 current 覆盖。
+      if (!this.playerExternalOverrides()) this.playerSaveLast(d.current, d.curTime, d.duration);
       this.playerStopVideo();
       this.playerBindKeys(false);
       this.enhanceBindHotkeyCapture(false);   // 关闭播放器时结束快捷键录制，避免残留监听
@@ -3762,6 +3815,23 @@ const AppRoot = {
     pluginControlToggle(e, ca) {
       const key = e.id + ':' + ca.id;
       this.dlgPlayer.controlMenu = (this.dlgPlayer.controlMenu === key) ? '' : key;
+    },
+    /* 悬浮显示插件控制条动作菜单：鼠标移入按钮即打开，移出延时关闭。
+       延时是为了跨过按钮与向上菜单之间的 8px 间隙——鼠标从按钮移到菜单途中
+       会短暂离开按钮，若不延时菜单会在半途消失；移入菜单时再取消关闭。 */
+    pluginControlMenuEnter(e, ca) {
+      const d = this.dlgPlayer;
+      if (d._menuHoverTimer) { clearTimeout(d._menuHoverTimer); d._menuHoverTimer = null; }
+      d.controlMenu = e.id + ':' + ca.id;
+    },
+    pluginControlMenuLeave(e, ca) {
+      const d = this.dlgPlayer;
+      const key = e.id + ':' + ca.id;
+      if (d._menuHoverTimer) clearTimeout(d._menuHoverTimer);
+      d._menuHoverTimer = setTimeout(() => {
+        if (d.controlMenu === key) d.controlMenu = '';
+        d._menuHoverTimer = null;
+      }, 220);
     },
     pluginControlRun(e, ca, m) {
       this.dlgPlayer.controlMenu = '';
