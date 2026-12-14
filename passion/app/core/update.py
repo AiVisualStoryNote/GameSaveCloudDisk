@@ -167,16 +167,26 @@ def _query_release() -> tuple[dict, str]:
     v1.29.0：优先请求 simple_saas 更新代理（www.winvpet.top），代理失败且
     fallback_to_github=true 时自动回退 GitHub 直连，保证旧版更新能力不丢失。
     代理返回结构与 GitHub releases/latest 兼容，故后续解析逻辑无需区分来源。
+
+    macOS（v1.65.0）：代理目前只镜像 Windows 资产（实测只返回
+    ``GameSaveCloudDisk_vX.Y.Z.zip``），Mac 客户端若先走代理会拿不到自己的包。
+    因此 Mac 改成「GitHub 直连优先、代理兜底」，等代理侧支持 Mac 资产后无需再改。
     """
     errors: list[str] = []
-    if PROXY_ENABLED:
-        try:
-            req = urllib.request.Request(PROXY_LATEST_API, headers=_API_HEADERS)
-            with urllib.request.urlopen(req, timeout=PROXY_TIMEOUT) as resp:
-                return json.loads(resp.read().decode("utf-8")), "proxy"
-        except Exception as e:
-            errors.append(f"代理 {e.__class__.__name__}")
-    if FALLBACK_TO_GITHUB or not PROXY_ENABLED:
+    order = ("github", "proxy") if platform_compat.IS_MAC else ("proxy", "github")
+    for kind in order:
+        if kind == "proxy":
+            if not PROXY_ENABLED:
+                continue
+            try:
+                req = urllib.request.Request(PROXY_LATEST_API, headers=_API_HEADERS)
+                with urllib.request.urlopen(req, timeout=PROXY_TIMEOUT) as resp:
+                    return json.loads(resp.read().decode("utf-8")), "proxy"
+            except Exception as e:
+                errors.append(f"代理 {e.__class__.__name__}")
+            continue
+        if not platform_compat.IS_MAC and not (FALLBACK_TO_GITHUB or not PROXY_ENABLED):
+            continue
         try:
             req = urllib.request.Request(LATEST_API, headers=_API_HEADERS)
             with urllib.request.urlopen(req, timeout=15) as resp:
@@ -211,7 +221,9 @@ def _asset_entry(a: dict, latest: str, source: str) -> dict:
     download_url = str(a.get("browser_download_url") or "")
     # 直连兜底时若代理仍启用，把下载地址重写为代理端点：
     # 即使版本查询被迫走 GitHub 直连，下载流量依旧经国内可访问的站点中转。
-    if source == "github" and PROXY_ENABLED and download_url.startswith("https://github.com/"):
+    # macOS 例外：代理目前只镜像 Windows 资产，重写后必然 404，Mac 一律用 GitHub 原址。
+    if (source == "github" and PROXY_ENABLED and not platform_compat.IS_MAC
+            and download_url.startswith("https://github.com/")):
         download_url = _proxy_download_url(latest, name)
     return {
         "name": name,
@@ -235,7 +247,13 @@ def _is_own_package(name: str) -> bool:
         return False
     is_mac_pkg = "macos" in low
     if platform_compat.IS_MAC:
-        return is_mac_pkg
+        if not is_mac_pkg:
+            return False
+        # 同一 Release 未来可能同时挂 arm64 / x86_64 两个 Mac 包，按本机架构再筛一层；
+        # 名字里不带架构标记（如 universal / 单一架构发布）时视为可用。
+        arch = platform_compat.machine_arch()
+        other = "x86_64" if arch == "arm64" else "arm64"
+        return other not in low
     # Windows：包名形如 GameSaveCloudDisk_v<版本>.zip，且不带 macos 标记
     return (not is_mac_pkg) and low.startswith("gamesaveclouddisk_v")
 
@@ -246,9 +264,10 @@ def _collect_assets(payload: dict, latest: str, source: str) -> list:
     v1.49.0：发布包约 475 MiB，单文件上传 / 下载易中断，因此 Release 支持分卷
     （GameSaveCloudDisk_vX.Y.Z.zip.001…）。客户端两种形态通吃，自动合并后解压。
 
-    多平台：优先取「本平台」的完整 ZIP（见 ``_is_own_package``）；若 Release 里
-    没有任何本平台特征（旧版本只有一个包的情况），回退为「第一个 .zip」，
-    与历史行为完全一致。
+    多平台：优先取「本平台」的完整 ZIP（见 ``_is_own_package``）。Windows 在没有
+    本平台特征时回退「第一个 .zip」，与 v1.64.0 之前的行为完全一致；macOS **绝不
+    跨平台回退**——拿到 Windows 包只会解压出 ``GameSaveCloudDisk_*`` 顶层目录，
+    安装校验必然失败，宁可返回空让上层提示「暂无 macOS 安装包」。
     """
     whole = None
     fallback = None
@@ -263,10 +282,13 @@ def _collect_assets(payload: dict, latest: str, source: str) -> list:
                 whole = _asset_entry(a, latest, source)
         elif re.search(r"\.zip\.\d{3,4}$", low):
             parts.append(_asset_entry(a, latest, source))
-    if whole is None:
-        whole = fallback
     if whole:
         return [whole]
+    if platform_compat.IS_MAC:
+        # Mac 包不做分卷；这里留空即「本 Release 还没有 macOS 包」
+        return []
+    if fallback:
+        return [fallback]
     parts.sort(key=lambda x: x["name"])
     return parts
 
@@ -314,6 +336,12 @@ def check_latest() -> dict:
         "can_auto_update": config.PACKAGED,
         "update_source": source,                  # v1.29.0：proxy / github，便于排障（前端可忽略）
     }
+    if platform_compat.IS_MAC and result["has_update"] and not assets:
+        # Windows 与 Mac 分平台发版，先发的 Release 可能还没有 Mac 包：
+        # 明确提示原因，而不是让用户下载到 Windows 包后安装失败。
+        result["message"] = (
+            f"v{latest} 暂无 macOS 安装包（可能仍在构建），请稍后重试或手动下载"
+        )
     _cache.update(ts=now, data=result)
     return dict(result)
 
