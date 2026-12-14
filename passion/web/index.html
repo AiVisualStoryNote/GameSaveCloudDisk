@@ -53,7 +53,7 @@
           <el-button plain class="aa-sub aa-plugin"
                      :class="{ 'is-update': pluginButtonState === 'update', 'is-idle': pluginButtonState === 'idle' }"
                      @click="openPluginDlg"
-                     :title="pluginButtonState === 'update' ? '有插件可升级，点击查看并安装' : '安装或管理功能插件（DLSS 5 / 站点解析 / FFmpeg）'">
+                     :title="pluginButtonState === 'update' ? '有插件可升级，点击查看并安装' : (osPlatform === 'macos' ? '安装或管理功能插件（站点解析）' : '安装或管理功能插件（DLSS 5 / 站点解析 / FFmpeg）')">
             <el-icon><Box /></el-icon>&nbsp;{{ pluginButtonLabel }}<span v-if="pluginButtonState === 'update'" class="aa-plugin-dot"></span>
           </el-button>
         </div>
@@ -856,7 +856,8 @@
           <div class="emc-desc">
             导出所有数据与相关文件，包括备份历史快照、封面缓存及项目目录下的其它文件。
             导出的文件后缀为 <b>__完整版</b>。适合整机数据归档迁移。
-            <span class="emc-plugin-note">插件（DLSS 5 / FFmpeg / 站点解析）不在导出包内，换机后请用左栏「插件安装 / 更新插件」重新安装；导出包会记录源机器装过哪些插件供参考。</span>
+            <span class="emc-plugin-note" v-if="osPlatform === 'macos'">插件（站点解析）不在导出包内，换机后请用左栏「插件安装 / 更新插件」重新安装（FFmpeg 已随 macOS 版内置，无需重装）；导出包会记录源机器装过哪些插件供参考。</span>
+            <span class="emc-plugin-note" v-else>插件（DLSS 5 / FFmpeg / 站点解析）不在导出包内，换机后请用左栏「插件安装 / 更新插件」重新安装；导出包会记录源机器装过哪些插件供参考。</span>
           </div>
         </div>
       </div>
@@ -1289,7 +1290,10 @@
     <!-- ============ 插件管理对话框（v1.51.0：独立插件包 + 多选安装/升级） ============ -->
     <el-dialog v-model="dlgPlugin.visible" title="插件管理" width="640px" align-center>
       <div class="plug-head">
-        <div class="plug-head-text">插件按需安装：<b>DLSS 5 神经渲染增强</b>、<b>部分网站特有解析</b>、<b>FFmpeg 转码组件</b>。未安装任何插件时，存档备份、网盘管理与通用直链下载完全可用。</div>
+        <!-- v1.66.1：插件说明按平台分流。Windows 文案逐字保留；macOS 不提供 DLSS 5
+             （Magpie / D3D12 / .exe 专属），FFmpeg 已内置，只列网盘可分发的站点解析插件 -->
+        <div class="plug-head-text" v-if="dlgPlugin.platform === 'macos'">插件按需安装：<b>部分网站特有解析</b>。<b>FFmpeg 转码组件</b>已随 macOS 版内置、无需安装；<b>DLSS 5 神经渲染增强</b>为 Windows 专属，macOS 版不提供。未安装任何插件时，存档备份、网盘管理与通用直链下载完全可用。</div>
+        <div class="plug-head-text" v-else>插件按需安装：<b>DLSS 5 神经渲染增强</b>、<b>部分网站特有解析</b>、<b>FFmpeg 转码组件</b>。未安装任何插件时，存档备份、网盘管理与通用直链下载完全可用。</div>
         <div class="plug-head-meta" v-if="dlgPlugin.manifestVersion">
           插件清单 v{{ dlgPlugin.manifestVersion }}<template v-if="dlgPlugin.manifestGenerated"> · {{ dlgPlugin.manifestGenerated }}</template>
         </div>

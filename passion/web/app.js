@@ -298,6 +298,9 @@ const AppRoot = {
       dlgPlugin: {
         visible: false, sources: [], source: 'baidu', loading: false,
         items: [], manifestVersion: '', manifestGenerated: '', manifestAvailable: false,
+        /* 本机平台（由 /api/plugins/install/sources 的 platform 字段写入，
+           默认 windows 与改造前的文案一致）：macOS 不展示 DLSS 5 相关说明 */
+        platform: 'windows',
       },
       pluginState: { button_state: 'install', installed_count: 0, upgradable: [], items: [], loading: true },
       dlgPlugRun: {
@@ -5832,6 +5835,8 @@ const AppRoot = {
         items: j.items || [],
         loading: false,
       };
+      /* 平台标记只用于文案分流（Windows 默认值 = 原文案，不受影响） */
+      this.dlgPlugin.platform = j.platform || 'windows';
     },
     /* 启动 / 安装结束后刷新按钮三态：安装 → 更新（高亮） → 管理（灰） */
     async refreshPluginState() {
