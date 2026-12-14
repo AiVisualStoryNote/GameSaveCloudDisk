@@ -516,6 +516,7 @@ Release v1.64.0（唯一，tag_name 仍是 v1.64.0）
 ```
 
 **`v1.64.0-macos` 不创建任何 GitHub Release。** 这是本方案成立的前提，理由见 12.3。
+（唯一例外：版本号本身归 Mac 的专属补丁，Release 必须标为 Pre-release 以免抢 `latest`，见 **12.10.5**。）
 
 ### 12.2 与第 6 章的差异（为什么改了）
 
@@ -741,6 +742,104 @@ macOS 15+ 首次监听局域网会弹授权框，若曾拒绝需手动打开—�
 2. **代理侧若要支持 Mac 自动更新**，需透出 `DLVPlayer_macOS_*`；代码已按「直连优先、代理兜底」写好，代理支持后无需再改。
 3. Intel（x86_64）包、`.app` 打包与签名公证仍未做。
 4. macOS 真机首次监听局域网会要求「本地网络」授权（用户侧一次性操作，已写入 docs/11）。
+
+
+### 12.10 v1.66.1：macOS 插件列表排除 DLSS 5（Mac 专属补丁，2026-12-14）
+
+#### 12.10.1 现象
+
+macOS 版打开「插件管理 / 更新插件」时，说明文字写的是
+「插件按需安装：**DLSS 5 神经渲染增强**、部分网站特有解析、**FFmpeg 转码组件**」，
+左栏插件按钮的 tooltip 与「导出」说明里也同样出现 DLSS 5。用户在 Mac 上根本用不到它，
+却会以为缺了插件或需要安装。若程序目录里放了**含 `dlss5` 的清单**（Windows 侧
+`pack_release.py` 会写一份开发用的 `passion/app/plugins_manifest.json` 副本，该文件被
+`.gitignore` 忽略），列表还会把 DLSS 5 当成待安装项，把左栏按钮从「插件管理」拉成「更新插件」。
+
+#### 12.10.2 根因（三处不一致 + 三处写死）
+
+| # | 位置 | 问题 |
+|---|------|------|
+| 1 | `plugin_install.py::items()`（清单循环） | 只对 `ffmpeg` 做了 `platform_compat.IS_MAC` 判断，**没有走 `plugin_supported()`**；而 `local_plugins()` 与 `core/plugins/__init__.py::load()` 都已走该函数 —— 三处判定不一致 |
+| 2 | `web/index.html` 插件对话框说明（约 :1292） | 文案写死 DLSS 5 / FFmpeg，无平台分支 |
+| 3 | `web/index.html` 左栏插件按钮 tooltip（约 :56） | 同上 |
+| 4 | `web/index.html` 导出说明（约 :859） | 同上 |
+
+**打包侧一直是对的**：`mac_release/pack_macos.py` 的 `MAC_UNSUPPORTED_PLUGINS = {"dlss5","ffmpeg"}`
+早在 1.64.0 就已排除，并有出包断言（清单不得含专属 id、必须恰好 4 个 Mac 插件）。
+也就是说 Mac 包里从来没有 `plugins/dlss5/`，问题全部出在「客户端展示」与「清单条目」这一层。
+
+#### 12.10.3 方案：单一事实来源 + 客户端四层 + 打包第五层
+
+单一事实来源固定为 `platform_compat.WINDOWS_ONLY_PLUGINS`（当前 `{"dlss5"}`）与
+`plugin_supported(pid)`；Windows 侧该函数**恒返回 True**，所有分支短路，行为逐字不变。
+
+| 层 | 位置 | 行为 |
+|----|------|------|
+| L1 | `plugin_install.items()` | 统一 `plugin_supported(pid)`；macOS 清单里不再出现 dlss5，按钮态不再被它拉成 `update` |
+| L2 | `plugin_install.start()` | 平台专属插件在**凭据校验之前**直接拒绝（不发网络、不要求先配 Cookie） |
+| L3 | `plugin_install._worker()` | 下载循环再判一次；网盘分享目录 Windows / Mac 插件包混放，也不会落到 `plugins/` |
+| L4 | `plugin_install.manual_analyze_saved()` | 本地 ZIP 手动更新解析出 `dlss5` 立即拒绝并删除临时包 |
+| L5 | `pack_macos.py` | `MAC_UNSUPPORTED_PLUGINS` 并入 `WINDOWS_ONLY_PLUGINS`（读取失败退回静态集合），排除集合与客户端同源；仍保留 `.exe/.bat` 兜底与出包断言 |
+
+#### 12.10.4 前端文案分流的两个约束
+
+1. 平台标记来自**服务端**：`GET /api/plugins/install/sources` 新增 `platform` 字段
+   （取 `platform_compat.PLATFORM_KEY`），前端写入 `dlgPlugin.platform`。
+   **不能用 `isMac`**：它初值来自浏览器 UA（`/Mac|iPhone|iPad/`），手机连 Windows 主机时
+   UA 是 iPhone，会把 Windows 误判成 macOS。
+2. Windows 文案必须逐字保留在原 `v-else` 分支，不改写、不润色，便于用 `git diff` 复核。
+
+#### 12.10.5 Mac 专属补丁版本：必须发 Pre-release
+
+本版只有 macOS 产物（Windows 没有 1.66.1）。若按常规发正式 Release：
+
+- `releases/latest` 会指向 `v1.66.1-macos`；
+- 仍停在 `v1.66.0` 的 Windows 客户端（其 `_collect_assets()` 在没有本平台资产时**回退取第一个 zip**，
+  这是 v1.64.0 之前的历史语义，已装机的旧客户端改不了）会拿到 `DLVPlayer_macOS_*.zip`，
+  解压后顶层目录不符，安装必然失败。
+
+因此本版 Release 标 **Pre-release**（`prerelease: true`、`make_latest: "false"`）：
+`releases/latest` 仍是 `v1.66.0`，更新代理 `www.winvpet.top/api/gscd-release/latest` 也仍返回 Windows 包。
+
+**代价（必须知会发布者）**：Mac 端 `check_latest()` 同样走 `releases/latest`，所以 1.66.0 的 Mac 用户
+**不会收到 1.66.1 的自动更新提示**，需要手动下载。这是本版刻意的取舍——客户端在 1.66.0 时
+无法区分「latest 只有 Mac 包」的情形。等下一次 Windows 同版本发布（如 1.67.0），`latest` 自然前移，
+Mac 用户从那条统一 Release 直接升到包含本次修复的版本，本 prerelease 转为历史记录。
+
+> 这也是 12.3 / 12.4「`-macos` tag 不建 Release」的**唯一例外**：只有当版本号本身归 Mac
+> （Windows 无对应版本）且 Release 明确标为 prerelease 时才允许，目的正是让 `latest` 不动。
+
+#### 12.10.6 实测（均在解压后的包内，服务跑 8796，未触碰用户 8765 实例）
+
+| 项 | 方法 | 结果 |
+|---|---|---|
+| 本体包不含插件代码 | `unzip -l \| grep -i dlss`（仅剩 docs/07 设计文档） | 无 `plugins/dlss5/`，本体包无 `plugins/` 目录 |
+| 清单 | 读包内 `plugins_manifest.json` | `app_version=1.66.1`、`platform=macos`、4 个插件，无 dlss5 |
+| 插件列表 | `GET /api/plugins/install/sources` | `platform=macos`；4 项；`含 dlss5 = False` |
+| 手工请求 | `POST /api/plugins/install {"plugins":["dlss5"]}` | HTTP 400「当前系统（macOS）不支持插件 dlss5：该插件为 Windows 专属……」 |
+| 本地 ZIP | `POST /api/plugins/manual/upload`（dlss5 包） | `ok=false`「该插件包（dlss5）为 Windows 专属，macOS 版不支持安装」，临时包已删除 |
+| 界面（macOS） | 无头 Chrome 1440×900 截图 + DOM | 对话框文案为「部分网站特有解析。FFmpeg 已内置…；DLSS 5 为 Windows 专属，macOS 版不提供」，4 行插件无 DLSS 5 |
+| 界面（Windows 分支） | 强制 `dlgPlugin.platform='windows'` 渲染 | 文案与原文**逐字一致**（脚本比对 True） |
+| 旧功能回归 | 包内 python 跑 `test_generic_web_macos.py` | 两场景（AES-128 合并字节一致、POST 接口 + CDN 头）全部断言通过 |
+| 平台过滤回归 | `test_plugin_platform_filter.py` | 17 项断言全部通过 |
+
+#### 12.10.7 执行结果
+
+| 项 | 结果 |
+|---|---|
+| 版本号 | `1.66.1`（第三位 +1，Mac 专属补丁），`.versions/1.66.1.json`，README 徽章与「当前版本」行同步 |
+| 提交 | `d967ebc` 后端过滤 → `3e93718` 前端文案 → `a19e3c8` 回归脚本 → `6e6aa57` 版本与规范 |
+| Tag | `v1.66.1-macos` → `6e6aa57`（annotated） |
+| Release | `v1.66.1-macos`，**Pre-release**，资产 `DLVPlayer_macOS_v1.66.1_arm64.zip`（55,190,285 B，sha256 `477eb400…`）+ `SHA256SUMS_v1.66.1_macos_arm64.txt`；**无插件包** |
+| 线上复核 | `releases/latest` 仍 `v1.66.0`；更新代理仍返回 Windows 包；`v1.66.1-macos` 为 prerelease |
+
+#### 12.10.8 遗留
+
+1. Mac 用户需**手动下载** 1.66.1（原因见 12.10.5），下次 Windows 发布后自动回到正常更新通道。
+2. 插件包 `GameSaveCloudDisk_Plugin_ffmpeg_macos_arm64_v1.66.1.zip` 与既有 cast_tv / iqiyi / kpkuang 包
+   由发布者自行上传网盘分享目录（AI 不上传）。
+3. 本体包仍随附 `docs/07-DLSS5…md`（工程设计方案，非插件代码）；如需在 Mac 包里彻底隐藏该文档，
+   可在 `pack_macos.py` 的 `COPY_TOP` 阶段按平台排除，本轮未做。
 
 ---
 
