@@ -1,10 +1,9 @@
-"""本地资源管理器 API：盘符/用户目录、目录列表、建目录、删除、搜索、系统资源管理器打开。"""
-import subprocess
+"""本地资源管理器 API：盘符/用户目录、目录列表、建目录、删除、搜索、系统文件管理器打开。"""
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
-from ..core import explorer
+from ..core import explorer, platform_compat
 from ..core.explorer import ExplorerError
 
 router = APIRouter(prefix="/local", tags=["explorer"])
@@ -66,9 +65,9 @@ def search(root: str, keyword: str):
 
 @router.post("/open-dir")
 def open_local_dir(body: dict):
-    """用 Windows 资源管理器打开指定本地目录（本地目录对话框「打开目录」按钮）。
+    """用系统文件管理器打开指定本地目录（Windows 资源管理器 / macOS 访达）。
 
-    explorer 返回码恒为 1，不作为成败依据；Popen 非阻塞，不拖慢接口响应。
+    explorer / open 返回码不作为成败依据；Popen 非阻塞，不拖慢接口响应。
     """
     path = (body.get("path") or "").strip()
     try:
@@ -81,7 +80,7 @@ def open_local_dir(body: dict):
             is_dir = False   # 非法路径（如非法字符）在 Windows 下会抛错，按不存在处理
         if not is_dir:
             raise ExplorerError("目录不存在或不是文件夹（可能已被移动、重命名或删除）", 404)
-        subprocess.Popen(["explorer", str(p)])
+        platform_compat.open_local_dir(p)
         return {"ok": True}
     except ExplorerError as e:
         http_err(e)

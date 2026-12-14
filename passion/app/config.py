@@ -8,8 +8,11 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[2]
 PASSION_DIR = ROOT_DIR / "passion"
 # 用户数据统一根目录：项目记录 / Cookie 凭据 / 密钥 / 日志全部收纳于此，
-# 随 save_proj/ 整体被 .gitignore 忽略，发布/Git 上传不会带出用户数据
-SAVE_PROJ_DIR = ROOT_DIR / "save_proj"
+# 随 save_proj/ 整体被 .gitignore 忽略，发布/Git 上传不会带出用户数据。
+# macOS .app 分发时数据必须放在 bundle 之外，可通过 GSCD_SAVE_PROJ_DIR 覆盖；
+# 未设置时与 Windows 完全一致（工程根 save_proj/）。
+_env_save_dir = os.environ.get("GSCD_SAVE_PROJ_DIR", "").strip()
+SAVE_PROJ_DIR = Path(_env_save_dir).expanduser() if _env_save_dir else ROOT_DIR / "save_proj"
 DATA_DIR = SAVE_PROJ_DIR / "data"
 LOGS_DIR = DATA_DIR / "logs"
 WEB_DIR = PASSION_DIR / "web"
@@ -124,17 +127,14 @@ def ensure_dirs() -> None:
 
 
 def _prepare_versions_dir() -> None:
-    """确保 .versions 版本管理目录存在并设置本地隐藏属性（不影响 Git 跟踪）。"""
-    VERSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        import subprocess
+    """确保 .versions 版本管理目录存在并设置本地隐藏属性（不影响 Git 跟踪）。
 
-        subprocess.run(
-            ["attrib", "+h", str(VERSIONS_DIR)],
-            capture_output=True, timeout=5, check=False,
-        )
-    except Exception:
-        pass
+    macOS 下目录名以点号开头天然隐藏，跳过 attrib（该命令在 Mac 上不存在）。
+    """
+    VERSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    from .core import platform_compat
+
+    platform_compat.hide_dir(VERSIONS_DIR)
 
 
 def _migrate_legacy_data() -> None:

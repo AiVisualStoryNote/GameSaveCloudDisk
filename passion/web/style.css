@@ -14,6 +14,9 @@
   --success: #3fb27f;
   --warn: #d9a13c;
   --danger: #e5586d;
+  /* 跨平台字体栈：Windows 仍以 Consolas / Segoe UI 优先，macOS 落到 SF Mono / PingFang */
+  --font-mono: "SF Mono", Menlo, Monaco, Consolas, "Courier New", monospace;
+  --font-ui: "Segoe UI", "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 html.dark {
@@ -53,7 +56,7 @@ html, body, #app { height: 100%; margin: 0; }
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-family: var(--font-ui);
   font-size: 13px;
   overflow: hidden;
 }
@@ -74,7 +77,7 @@ body {
 .brand { position: relative; padding: 18px 18px 12px; border-bottom: 1px solid var(--border-soft); }
 /* v1.57.0 品牌标题：Inter/SF Pro 无衬线 SemiBold + 电光青→紫罗兰渐变（品牌规范第四/五章） */
 .brand .t {
-  font-family: Inter, "SF Pro Display", "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-family: Inter, "SF Pro Display", "Segoe UI", "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
   font-size: 17px; font-weight: 700; letter-spacing: .6px;
   display: flex; align-items: center; gap: 10px;
   background: linear-gradient(90deg, #35E0FF, #7B5CFF);
@@ -89,7 +92,7 @@ body {
 .brand .s { color: var(--text-faint); font-size: 12px; margin-top: 4px; }
 .brand .v { margin-top: 8px; font-size: 12px; color: var(--text-dim); display: flex; align-items: center; gap: 5px; }
 .brand .v::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); opacity: .8; }
-.v-num { color: var(--primary); font-weight: 600; font-family: Consolas, monospace; }
+.v-num { color: var(--primary); font-weight: 600; font-family: var(--font-mono); }
 
 .aside-actions { padding: 14px 18px 6px; }
 .aside-actions .aa-row { display: flex; gap: 8px; margin-bottom: 8px; }
@@ -238,7 +241,7 @@ body {
 .donate-platform .el-icon { color: #35E0FF; }
 
 /* Cookie 凭据：生效别名展示 */
-.ck-alias { font-family: Consolas, monospace; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.ck-alias { font-family: var(--font-mono); max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 
 /* 项目列表：收藏组（置顶）+ 暗色分割线 + 普通组，两组各自垂直滚动 */
 .project-list {
@@ -363,7 +366,7 @@ body {
 }
 .ss-path {
   display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 200px;
-  font-size: 11.5px; color: var(--text-dim); font-family: Consolas, "Courier New", monospace;
+  font-size: 11.5px; color: var(--text-dim); font-family: var(--font-mono);
 }
 .ss-path .el-icon { flex-shrink: 0; color: var(--text-faint); }
 .ss-path-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -417,7 +420,7 @@ body {
 .st-src-sep { color: var(--border); }
 .st-src-label {
   min-width: 0; max-width: 270px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: Consolas, monospace; color: var(--text);
+  font-family: var(--font-mono); color: var(--text);
 }
 .st-tip { margin: 10px 2px 12px; font-size: 11.5px; line-height: 1.75; color: var(--text-faint); }
 .st-tip strong { color: var(--text-dim); font-weight: 700; }
@@ -472,12 +475,12 @@ body {
 .st-all-btn:hover:not(:disabled) { background: rgba(74, 158, 255, .1); }
 .st-all-btn:disabled { opacity: .45; cursor: not-allowed; }
 .st-count { font-size: 11.5px; color: var(--text-faint); }
-.st-count b { color: var(--primary); font-family: Consolas, monospace; font-size: 13px; }
+.st-count b { color: var(--primary); font-family: var(--font-mono); font-size: 13px; }
 
-.sync-path { font-family: Consolas, monospace; color: var(--text); word-break: break-all; }
+.sync-path { font-family: var(--font-mono); color: var(--text); word-break: break-all; }
 .sync-icon { color: var(--primary); font-size: 16px; }
 
-.target-path { font-family: Consolas, monospace; }
+.target-path { font-family: var(--font-mono); }
 .account-info { color: var(--text-dim); font-size: 12px; }
 
 /* ===== 状态徽章 ===== */
@@ -620,8 +623,8 @@ body {
 .row-selected { --el-table-tr-bg-color: rgba(74, 158, 255, .12); }
 
 /* ===== Cookie 管理 ===== */
-.cookie-preview { font-family: Consolas, monospace; font-size: 12px; color: var(--text-dim); }
-.cookie-editor-raw textarea { font-family: Consolas, monospace; }
+.cookie-preview { font-family: var(--font-mono); font-size: 12px; color: var(--text-dim); }
+.cookie-editor-raw textarea { font-family: var(--font-mono); }
 .field-table .el-table__cell { padding: 6px 0; }
 
 .required-tag { margin-left: 6px; }
@@ -804,7 +807,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
   padding: 10px 12px;
 }
 .sw-head { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text); font-size: 13px; margin-bottom: 6px; }
-.sw-stamp { font-family: Consolas, monospace; font-size: 12px; color: var(--text); word-break: break-all; }
+.sw-stamp { font-family: var(--font-mono); font-size: 12px; color: var(--text); word-break: break-all; }
 .sw-time { font-size: 12px; color: #ffd479; margin-top: 4px; }
 .sw-tip { margin-top: 10px; font-size: 12px; color: var(--text-dim); }
 
@@ -869,7 +872,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .upd-log {
   margin-top: 12px; max-height: 122px; overflow-y: auto;
   background: rgba(0, 0, 0, .28); border: 1px solid var(--border-soft); border-radius: 8px;
-  padding: 8px 14px 8px 10px; font-family: Consolas, "Courier New", monospace;
+  padding: 8px 14px 8px 10px; font-family: var(--font-mono);
   font-size: 11px; line-height: 1.7;
 }
 .upd-log .upl-line { display: flex; gap: 8px; color: var(--text-dim); }
@@ -955,12 +958,12 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .plug-row-main { flex: 1; min-width: 0; }
 .plug-row-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .plug-name { font-size: 13px; font-weight: 600; color: var(--text); }
-.plug-ver { font-size: 11px; color: var(--text-faint); font-family: Consolas, "Courier New", monospace; }
+.plug-ver { font-size: 11px; color: var(--text-faint); font-family: var(--font-mono); }
 .plug-ver-none { color: var(--text-faint); font-style: italic; }
 .plug-arrow { font-size: 11px; color: var(--text-faint); }
 /* v1.55.0 状态色规范：灰=无需操作 / 琥珀=待安装（醒目但非绿） / 绿=可更新 / 灰蓝=外部插件 */
 .plug-ver-new {
-  font-size: 11px; font-weight: 600; font-family: Consolas, "Courier New", monospace;
+  font-size: 11px; font-weight: 600; font-family: var(--font-mono);
   color: #7ee2a8; background: rgba(46, 190, 112, .16);
   border-radius: 4px; padding: 0 5px; line-height: 16px;
 }
@@ -1003,7 +1006,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 }
 .plug-fail-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .plug-fail-row { font-size: 11px; line-height: 1.6; color: var(--text-dim); }
-.plug-fail-id { font-family: Consolas, "Courier New", monospace; color: #e6a23c; margin-right: 8px; }
+.plug-fail-id { font-family: var(--font-mono); color: #e6a23c; margin-right: 8px; }
 
 @media (max-width: 760px) {
   .upd-source-grid.plug-grid { grid-template-columns: 1fr; }
@@ -1116,7 +1119,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dl-log-box {
   margin-top: 10px; height: 140px; overflow-y: auto;
   background: #0d1117; border: 1px solid var(--border-soft); border-radius: 6px;
-  padding: 8px 10px; font-family: Consolas, "Courier New", monospace; font-size: 12px;
+  padding: 8px 10px; font-family: var(--font-mono); font-size: 12px;
   line-height: 1.7;
 }
 .dl-log-line { color: #9fb0c3; word-break: break-all; white-space: pre-wrap; }
@@ -1128,7 +1131,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dl-url-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .dl-url-text {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-dim); font-size: 11.5px; font-family: Consolas, "Courier New", monospace;
+  color: var(--text-dim); font-size: 11.5px; font-family: var(--font-mono);
 }
 .dl-url-copy {
   flex-shrink: 0; width: 20px; height: 20px; padding: 0;
@@ -1183,7 +1186,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dlp-k { flex-shrink: 0; color: var(--text-faint); font-size: 12px; }
 .dlp-v { color: var(--text-dim); }
 .dlp-url { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.dlp-url-text { flex: 1; min-width: 0; font-size: 12px; color: var(--text-dim); font-family: Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlp-url-text { flex: 1; min-width: 0; font-size: 12px; color: var(--text-dim); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dlp-copy { flex-shrink: 0; border: 1px solid var(--border-soft); background: transparent; color: var(--text-dim); font-size: 11px; border-radius: 5px; padding: 1px 8px; cursor: pointer; }
 .dlp-copy:hover { color: var(--primary); border-color: var(--primary); }
 .dlp-loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 60px 0; color: var(--text-dim); font-size: 13px; }
@@ -1204,7 +1207,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dlp-thumb-empty span { font-size: 10px; }
 .dlp-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .dlp-title { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dlp-dur { flex-shrink: 0; font-size: 11px; color: var(--text-faint); font-family: Consolas, monospace; }
+.dlp-dur { flex-shrink: 0; font-size: 11px; color: var(--text-faint); font-family: var(--font-mono); }
 .dlp-single { display: flex; gap: 16px; padding: 8px 4px; align-items: flex-start; }
 .dlp-thumb-big { width: 220px; height: 220px; border-radius: 12px; }
 .dlp-single-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
@@ -1235,7 +1238,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .player-controls { position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: linear-gradient(transparent, rgba(0, 0, 0, .78)); }
 .pl-btn { color: #e8eef6 !important; font-size: 18px; }
 .pl-play { font-size: 24px; color: var(--primary) !important; }
-.pl-time { font-size: 12px; color: #cfd8e3; font-family: Consolas, monospace; white-space: nowrap; }
+.pl-time { font-size: 12px; color: #cfd8e3; font-family: var(--font-mono); white-space: nowrap; }
 .pl-seek { flex: 1; height: 4px; accent-color: var(--primary); cursor: pointer; }
 .pl-spacer { flex: 1; }
 .pl-vol { width: 90px; height: 4px; accent-color: var(--primary); cursor: pointer; }
@@ -1255,7 +1258,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .pl-item.active .pl-item-icon { color: var(--primary); }
 .pl-item-name { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-item.active .pl-item-name { color: var(--primary); font-weight: 600; }
-.pl-item-sub { width: 118px; flex-shrink: 0; text-align: right; font-size: 10.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, monospace; }
+.pl-item-sub { width: 118px; flex-shrink: 0; text-align: right; font-size: 10.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
 .pl-empty { text-align: center; color: var(--text-faint); font-size: 12px; padding: 24px 10px; line-height: 1.7; }
 
 /* ===== v1.28.0：播放器「目录 / 来源」双下拉、云盘错误态、兼容转码 ===== */
@@ -1327,7 +1330,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .sch-card-name { font-size: 13px; font-weight: 600; color: var(--text); }
 .sch-new { font-size: 9px; font-weight: 800; letter-spacing: .6px; color: #0f1419; background: var(--success); border-radius: 4px; padding: 1px 5px; }
 .sch-card-desc { font-size: 11.5px; color: var(--text-dim); line-height: 1.7; margin-top: 6px; }
-.sch-card-match { font-size: 11px; color: var(--text-faint); line-height: 1.6; margin-top: 6px; font-family: Consolas, monospace; }
+.sch-card-match { font-size: 11px; color: var(--text-faint); line-height: 1.6; margin-top: 6px; font-family: var(--font-mono); }
 .sch-card-foot { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
 .sch-scope { font-size: 10px; color: var(--primary); background: rgba(74,158,255,.1); border: 1px solid rgba(74,158,255,.28); border-radius: 5px; padding: 1px 7px; }
 .sch-empty { text-align: center; color: var(--text-faint); font-size: 12px; padding: 30px 0; }
@@ -1362,7 +1365,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .dlp-season-tab.active .dlp-season-name { color: var(--text); font-weight: 600; }
 .dlp-season-count { font-size: 10px; color: var(--text-faint); background: #0d141d; border-radius: 9px; padding: 0 6px; line-height: 16px; }
 .dlp-season-list { max-height: 46vh; }
-.dlp-ep-index { flex-shrink: 0; width: 76px; font-size: 12px; color: var(--text-dim); font-family: Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlp-ep-index { flex-shrink: 0; width: 76px; font-size: 12px; color: var(--text-dim); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* --- 播放器控制条增强 --- */
 .player-controls { padding-right: 128px; }
@@ -1747,7 +1750,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
   flex: 1; min-width: 0; height: 30px;
   padding: 0 9px; border-radius: 6px;
   border: 1px solid var(--border-soft); background: var(--bg);
-  font-family: Consolas, "Courier New", monospace; font-size: 11.5px; color: var(--text-dim);
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--text-dim);
   user-select: text;
 }
 .chv-url-input:focus { outline: none; border-color: #35E0FF; }
@@ -1765,7 +1768,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
   margin: 0 0 14px; padding: 8px 11px;
   border: 1px solid var(--border-soft); border-radius: 7px;
   background: var(--bg);
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px; color: var(--text-dim);
   word-break: break-all;
 }
@@ -1835,7 +1838,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .pt-btn.sm { height: 25px; padding: 0 9px; font-size: 11px; }
 .pt-btn.danger { color: #ff96a6; border-color: rgba(229, 88, 109, .5); background: rgba(229, 88, 109, .1); }
 .pt-btn.danger:hover:not(:disabled) { color: #fff; background: var(--danger); border-color: var(--danger); }
-.pt-count { font-size: 11px; color: var(--text-faint); font-family: Consolas, monospace; }
+.pt-count { font-size: 11px; color: var(--text-faint); font-family: var(--font-mono); }
 .pt-count.warn { color: var(--warn); }
 .pt-cfg-chip {
   max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -1971,7 +1974,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .pscr-bubble {
   position: absolute; bottom: calc(100% + 6px); transform: translateX(-50%);
   z-index: 20; pointer-events: none; white-space: nowrap;
-  padding: 2px 7px; border-radius: 5px; font-size: 10px; font-family: Consolas, monospace;
+  padding: 2px 7px; border-radius: 5px; font-size: 10px; font-family: var(--font-mono);
   color: #ffe3e3; background: rgba(24, 14, 18, .94); border: 1px solid rgba(255, 77, 79, .55);
   box-shadow: 0 4px 14px rgba(0, 0, 0, .55);
 }
@@ -1980,7 +1983,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
   border: 4px solid transparent; border-top-color: rgba(255, 77, 79, .55);
 }
 
-.ptrack-scale { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 10px; color: var(--text-faint); font-family: Consolas, monospace; }
+.ptrack-scale { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 10px; color: var(--text-faint); font-family: var(--font-mono); }
 .ptrack-hint { flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 属性面板：轨道右侧，可显示 / 隐藏。
@@ -1996,7 +1999,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .ptp-x:hover { color: var(--danger); }
 .ptp-row { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-dim); padding: 2px 0; }
 .ptp-row b { color: var(--text); font-weight: 600; }
-.ptp-row b.mono, .mono { font-family: Consolas, monospace; color: #ffd9a8 !important; }
+.ptp-row b.mono, .mono { font-family: var(--font-mono); color: #ffd9a8 !important; }
 .ptp-label { font-size: 10.5px; color: var(--text-faint); margin: 7px 0 5px; line-height: 1.5; }
 .ptp-btns { display: flex; gap: 6px; }
 .ptp-btns .pt-btn { flex: 1; padding: 0 4px; }
@@ -2031,7 +2034,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .sk-item.active .sk-dot { background: var(--primary); }
 .sk-item-name { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sk-item.active .sk-item-name { color: var(--primary); font-weight: 600; }
-.sk-item-meta { font-size: 10.5px; color: var(--text-faint); font-family: Consolas, monospace; }
+.sk-item-meta { font-size: 10.5px; color: var(--text-faint); font-family: var(--font-mono); }
 .sk-using { font-size: 10px; color: #8ce0b4; background: rgba(63, 178, 127, .14); border: 1px solid rgba(63, 178, 127, .4); border-radius: 5px; padding: 1px 6px; }
 .sk-del { background: transparent; border: none; color: var(--text-faint); cursor: pointer; font-size: 13px; display: flex; }
 .sk-del:hover { color: var(--danger); }
@@ -2086,7 +2089,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 }
 .pep-title { font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap; }
 .pep-hotkey {
-  font-size: 10px; font-family: Consolas, monospace; line-height: 1.5;
+  font-size: 10px; font-family: var(--font-mono); line-height: 1.5;
   padding: 0 5px; border-radius: 4px;
   color: var(--text-dim); background: rgba(255, 255, 255, .04); border: 1px solid var(--border);
 }
@@ -2135,7 +2138,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 }
 .pep-val {
   width: 44px; flex-shrink: 0; text-align: right;
-  font-size: 10.5px; font-family: Consolas, monospace; color: var(--text-dim);
+  font-size: 10.5px; font-family: var(--font-mono); color: var(--text-dim);
 }
 
 .pep-check {
@@ -2194,7 +2197,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .pep-hotkey-btn {
   display: inline-flex; align-items: center; gap: 8px; min-width: 86px; height: 24px;
   padding: 0 9px; border-radius: 5px; cursor: pointer;
-  font-family: Consolas, monospace; font-size: 11px; font-weight: 600;
+  font-family: var(--font-mono); font-size: 11px; font-weight: 600;
   color: var(--text); background: var(--card); border: 1px solid var(--border);
   transition: color .16s, border-color .16s, background .16s;
 }
@@ -2251,14 +2254,14 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 }
 .err-item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .err-src {
-  font-size: 10px; font-weight: 700; font-family: Consolas, monospace;
+  font-size: 10px; font-weight: 700; font-family: var(--font-mono);
   color: #ffb3c0; background: rgba(229, 88, 109, .14); border-radius: 4px; padding: 1px 6px;
 }
-.err-time { font-size: 10px; font-family: Consolas, monospace; color: var(--text-faint); }
+.err-time { font-size: 10px; font-family: var(--font-mono); color: var(--text-faint); }
 .err-count { font-size: 10px; color: var(--warn); }
 .err-msg { font-size: 12px; line-height: 1.6; color: var(--text); word-break: break-word; user-select: text; }
 .err-loc {
-  margin-top: 3px; font-size: 10px; font-family: Consolas, monospace;
+  margin-top: 3px; font-size: 10px; font-family: var(--font-mono);
   color: var(--text-faint); word-break: break-all; user-select: text;
 }
 .err-stack {
@@ -2312,7 +2315,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .pepf-grip { color: rgba(242, 176, 255, .5); font-size: 13px; line-height: 1; }
 .pepf-title { font-size: 12px; font-weight: 700; color: #f2b0ff; white-space: nowrap; }
 .pepf-hotkey {
-  font-size: 10px; font-family: Consolas, monospace; line-height: 1.5; padding: 0 5px;
+  font-size: 10px; font-family: var(--font-mono); line-height: 1.5; padding: 0 5px;
   border-radius: 4px; color: #f2b0ff;
   background: rgba(232, 121, 249, .12); border: 1px solid rgba(232, 121, 249, .4);
 }
@@ -2359,7 +2362,7 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .pepf-layer-sel { flex: 1; min-width: 0; height: 22px; font-size: 10.5px; }
 .pepf-layer-row { display: flex; align-items: center; gap: 7px; margin-top: 3px; }
 .pepf-layer-no {
-  width: 20px; flex-shrink: 0; font-size: 10px; font-family: Consolas, monospace;
+  width: 20px; flex-shrink: 0; font-size: 10px; font-family: var(--font-mono);
   color: rgba(242, 176, 255, .78);
 }
 

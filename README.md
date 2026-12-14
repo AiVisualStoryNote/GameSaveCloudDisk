@@ -4,7 +4,7 @@
 
 **DLVPlayer（DaLi Vivid Player）** —— 把 **网盘同步 / 视频下载 / AI 画质播放** 做在一处的桌面播放器：既能把本地任意文件夹（游戏存档、文档、配置目录、工作资料）定时 / 手动备份到 **百度网盘 / 夸克网盘 / 迅雷云盘**，也能从 B 站、抖音、小红书、YouTube、爱奇艺等平台下载视频（支持单视频 / 列表 / 剧集、分片并发提速），还能用内置 **DLSS 5 神经渲染播放器** 全屏观影——AI 重建画质、影院模式、跳过片头片尾、自定义快捷键。工程原名 GameSaveCloudDisk，一切都由自己做主。
 
-![版本](https://img.shields.io/badge/当前版本-v1.64.0-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows-2A3440) [![相关教学](https://img.shields.io/badge/相关教学-Bilibili课程-FB7299)](https://www.bilibili.com/cheese/play/ss513353063)
+![版本](https://img.shields.io/badge/当前版本-v1.64.0-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS-2A3440) [![相关教学](https://img.shields.io/badge/相关教学-Bilibili课程-FB7299)](https://www.bilibili.com/cheese/play/ss513353063)
 
 > **当前版本：v1.64.0**（发布日期 2026-12-13）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
 
@@ -110,6 +110,8 @@
 3. 浏览器自动打开管理页面 `http://127.0.0.1:8765/`；
 4. 按顺序：**新建项目 → 选择同步目录 → 配置 Cookie → 浏览网盘选定备份目标 → 立即备份**。
 
+> **macOS 用户**：下载 `DLVPlayer_macOS_v*_arm64.zip`（Intel 机型用 `_x86_64`）并解压，双击包内 **`一键启动_mac.command`** 即可——包内自带 Python 运行时、全部依赖与 FFmpeg，**不用安装任何环境**；首次如提示「来自身份不明的开发者」，处理方式见 [docs/11-macOS安装与使用说明.md](docs/11-macOS安装与使用说明.md)。Mac 与 Windows 功能一致，`.bat` / `.exe` 仅 Windows 使用。
+
 > 详细图文步骤：[docs/使用说明.md](docs/使用说明.md) ｜ Cookie 获取教程（F12 → Network → Fetch/XHR → Headers 复制）：[docs/Cookie获取教程.md](docs/Cookie获取教程.md) ｜ 视频教学课程：[Bilibili 课程 ss513353063](https://www.bilibili.com/cheese/play/ss513353063)
 
 ## 数据安全
@@ -122,7 +124,7 @@
 
 - 后端：Python 3.13 便携版 + FastAPI + Uvicorn（127.0.0.1:8765）
 - 前端：Vue 3 + Element Plus（暗色主题，运行时模板编译）
-- 打包：`pack_release.py` 一键产出发布 ZIP（工具包 + 每个插件独立包 + 插件清单）
+- 打包：`pack_release.py` 一键产出 Windows 发布 ZIP（工具包 + 每个插件独立包 + 插件清单）；`mac_release/pack_macos.py` 产出 macOS 自包含包（自带 Python 运行时，解压即用）
 
 ```
 ├─ passion/            # 源码（app/ 后端 FastAPI，web/ 前端页面）
@@ -131,9 +133,12 @@
 ├─ python/             # 便携运行时（不入库）
 ├─ docs/               # 使用说明、Cookie 教程、API 文档、docs/plugins/ 插件开发文档
 ├─ .versions/          # 每个版本的变更明细 JSON
-├─ pack_release.py     # 一键打包发布脚本（工具包 out_exe/ + 插件包 out_exe/plugins/）
+├─ pack_release.py     # Windows 一键打包发布脚本（工具包 out_exe/ + 插件包 out_exe/plugins/）
+├─ mac_release/        # macOS 独立打包脚本（产物 mac_release/out/，与 Windows 打包完全隔离）
+├─ macos_assets/       # macOS 构建输入：双架构离线 FFmpeg wheel + 第三方许可说明
 ├─ LICENSE             # MIT 开源协议
-└─ 一键启动.bat         # 启动服务并打开浏览器
+├─ 一键启动.bat         # Windows：启动服务并打开浏览器
+└─ 一键启动_mac.command # macOS：启动服务并打开浏览器（自带运行时，解压即用）
 ```
 
 ## 插件扩展开发

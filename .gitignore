@@ -4,12 +4,19 @@ save_proj/
 # ==== 便携 Python 运行时（非代码资产） ====
 python/
 
+# ==== macOS 首次启动自动创建的虚拟环境（引导产物，非代码资产） ====
+.venv/
+
 # ==== FFmpeg 可选组件（大体积二进制，随插件包分发、不入代码库） ====
 # v1.51.0：FFmpeg 已迁入 plugins/ffmpeg 作为可独立安装的插件组件；
 # 旧的工程根 ffmpeg/ 仍保留忽略规则，兼容未迁移的开发环境。
 # 注意：必须写成 /ffmpeg/ 只忽略工程根目录，否则会连带忽略 plugins/ffmpeg/ 整个插件（含 plugin.json）。
 /ffmpeg/
 plugins/ffmpeg/ffmpeg.exe
+# macOS / Linux 版 ffmpeg 二进制（按架构命名，同样不入库）
+plugins/ffmpeg/ffmpeg
+plugins/ffmpeg/ffmpeg-arm64
+plugins/ffmpeg/ffmpeg-x86_64
 
 # ==== Python 缓存 ====
 __pycache__/
@@ -21,6 +28,9 @@ passion/app/plugins_manifest.json
 # ==== 本地截图/调试缓存 ====
 .screenshots/
 out_exe/
+
+# ==== macOS 专用打包产物（脚本保留入库，ZIP / 报告不入库） ====
+mac_release/out/
 
 # 一致性时间戳目录（同步目录运行时产物，含用户数据，绝不入代码库）
 **/.GameSaveCloudDisk/

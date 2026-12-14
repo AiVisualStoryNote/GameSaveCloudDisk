@@ -31,6 +31,13 @@ from .platforms import COOKIE_DOMAINS, PLATFORMS, detect_platform, write_netscap
 MAX_CONCURRENCY = 3          # 并发下载量上限（列表下载「并发下载量」输入框 1-3，默认 1）
 DOWNLOAD_CANCELLED_HINT = "下载已由用户停止"
 
+
+def _yt_windows_filenames() -> bool:
+    """yt-dlp 文件名清洗：Windows 保持 True，macOS 关闭以免误删合法字符。"""
+    from ..platform_compat import yt_windows_filenames
+
+    return yt_windows_filenames()
+
 # v1.35.0：下载子目录允许为空（空 = 本地同步目录根 / 网盘备份目标目录根）；
 # 列表下载解析出多个页签时，按页签名字再建一层子文件夹分类存放。
 # 相对目录统一为 "sub_dir/group"，两者都为空时是 ""（根目录）。
@@ -100,15 +107,16 @@ def _find_ffmpeg() -> str | None:
     v1.51.0：FFmpeg 已从工具包移出，作为可独立安装的插件组件放在
     ``plugins/ffmpeg/``；旧版安装目录里的 ``ffmpeg/`` 仍然保留在候选里，
     老用户升级后不装组件也能继续用。
+    macOS 分支复用同一顺序，但二进制不带 .exe，并支持 arm64 / x86_64 命名与 Homebrew。
     """
-    for candidate in (
-        config.ROOT_DIR / "plugins" / "ffmpeg" / "ffmpeg.exe",
-        config.ROOT_DIR / "ffmpeg" / "ffmpeg.exe",
-        config.ROOT_DIR / "ffmpeg.exe",
-        config.ROOT_DIR / "python" / "ffmpeg.exe",
-    ):
+    from ..platform_compat import ffmpeg_candidates, ffmpeg_system_paths
+
+    for candidate in ffmpeg_candidates(config.ROOT_DIR):
         if candidate.is_file():
             return str(candidate)
+    for system_path in ffmpeg_system_paths():
+        if Path(system_path).is_file():
+            return system_path
     return shutil.which("ffmpeg")
 
 
@@ -747,7 +755,8 @@ class DownloadEngine:
             "skip_unavailable_fragments": True,
             "keep_fragments": False,
             "progress_hooks": [progress_hook],
-            "windowsfilenames": True,
+            # Windows 需要按 Win32 规则清洗文件名；macOS 上该规则会误删合法字符
+            "windowsfilenames": _yt_windows_filenames(),
         }
         options.update(_yt_dlp_js_runtime_options())
         if ffmpeg_binary:

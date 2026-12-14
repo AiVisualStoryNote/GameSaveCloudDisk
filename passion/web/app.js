@@ -205,6 +205,14 @@ const AppRoot = {
       projectDetail: null,
       selectedName: null,
       activeCloud: 'baidu',
+      /* macOS 跨平台：由 /api/app/platform 与浏览器 UA 双重判定，
+         Windows 上保持 isMac=false、所有文案与改造前一致 */
+      isMac: /Mac|iPhone|iPad/i.test((navigator.platform || '') + ' ' + (navigator.userAgent || '')),
+      osPlatform: 'windows',
+      osArch: '',
+      rootLabel: '此电脑',
+      explorerName: 'Windows 资源管理器',
+      pathHint: '输入完整路径后回车定位，如 D:\\Games\\Saves',
       cloudIds: ['baidu', 'quark', 'xunlei'],
       cloudNames: { baidu: '百度网盘', quark: '夸克网盘', xunlei: '迅雷云盘' },
       /* v1.36.0 插件扩展：空插件目录时保持全空，界面不出现任何扩展说明 */
@@ -4312,7 +4320,7 @@ const AppRoot = {
       if (!this.selectedName || !this.projectDetail.sync_path) return;
       try {
         await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/open-dir`);
-        ElMessage.success('已在 Windows 资源管理器中打开同步目录');
+        ElMessage.success('已在' + this.explorerName + '中打开同步目录');
       } catch (e) { ElMessage.error(e.message); }
     },
 
@@ -4600,6 +4608,44 @@ const AppRoot = {
       } catch (e) { ElMessage.error(e.message); } finally { d.saving = false; }
     },
 
+    /* ---------- 平台适配（macOS） ---------- */
+    applyPlatform(j) {
+      if (!j || !j.ok) return;
+      this.osPlatform = j.os || 'windows';
+      this.osArch = j.arch || '';
+      this.isMac = !!j.is_mac;
+      this.rootLabel = this.isMac ? '启动磁盘' : '此电脑';
+      this.explorerName = this.isMac ? '访达' : 'Windows 资源管理器';
+      this.pathHint = this.isMac
+        ? '输入完整路径后回车定位，如 /Users/你的名字/Games/Saves'
+        : '输入完整路径后回车定位，如 D:\\Games\\Saves';
+    },
+    /* 路径分隔符自适应：Windows 盘符保持原 slice(0,3) 语义，macOS 走 POSIX 根 '/' */
+    expPathRoot(p) {
+      if (!p) return '';
+      const win = /^[A-Za-z]:[\\/]/.test(p) || (!p.startsWith('/') && p.includes('\\'));
+      return win ? p.slice(0, 3) : '/';
+    },
+    expPathSep(p) {
+      if (!p) return '/';
+      return (/^[A-Za-z]:[\\/]/.test(p) || (!p.startsWith('/') && p.includes('\\'))) ? '\\' : '/';
+    },
+    expPathParts(p) {
+      const sep = this.expPathSep(p);
+      const root = this.expPathRoot(p);
+      const rest = p.slice(root.length).replace(/^[\\/]+/, '');
+      return rest ? rest.split(/[\\/]+/).filter(Boolean) : [];
+    },
+    expParent(p) {
+      if (!p) return null;
+      const sep = this.expPathSep(p);
+      const root = this.expPathRoot(p);
+      if (p === root) return null;
+      const trimmed = p.replace(/[\\/]+$/, '');
+      const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+      if (idx < root.length) return root;
+      return trimmed.slice(0, idx) || root;
+    },
     /* ---------- 本地资源管理器 ---------- */
     async openExplorer() {
       const d = this.dlgExplorer;
@@ -4625,8 +4671,8 @@ const AppRoot = {
           const ex = await api('GET', '/api/local/exists?path=' + encodeURIComponent(sp));
           if (ex.exists && ex.is_dir) { await this.expList(sp); return; }
           if (ex.exists && !ex.is_dir) {
-            const parent = sp.replace(/\\[^\\]+$/, '');
-            await this.expList(parent.length >= 3 ? parent : sp.slice(0, 3));
+            const parent = this.expParent(sp);
+            await this.expList(parent || this.expPathRoot(sp));
             return;
           }
         } catch (e) { /* 检查失败按无路径处理 */ }
@@ -4696,23 +4742,21 @@ const AppRoot = {
     expCrumbSegments() {
       const p = this.dlgExplorer.path;
       if (!p) return [];
-      const segs = [{ label: p.slice(0, 3), path: p.slice(0, 3) }];
-      const rest = p.slice(3);
-      if (rest) {
-        const parts = rest.split('\\').filter(Boolean);
-        let acc = p.slice(0, 3);
-        for (const part of parts) {
-          acc = acc.endsWith('\\') ? acc + part : acc + '\\' + part;
-          segs.push({ label: part, path: acc });
-        }
+      const sep = this.expPathSep(p);
+      const root = this.expPathRoot(p);
+      const segs = [{ label: root, path: root }];
+      let acc = root;
+      for (const part of this.expPathParts(p)) {
+        acc = acc.endsWith(sep) ? acc + part : acc + sep + part;
+        segs.push({ label: part, path: acc });
       }
       return segs;
     },
     expUp() {
       const d = this.dlgExplorer;
       if (!d.path) return;
-      const parent = d.path.slice(0, 3) === d.path ? null : d.path.replace(/\\[^\\]+\\?$/, '');
-      if (!parent || parent.length < 3) this.expHome();
+      const parent = this.expParent(d.path);
+      if (!parent) this.expHome();
       else this.expList(parent);
     },
     /* ---------- 路径输入定位 ---------- */
@@ -5616,7 +5660,9 @@ const AppRoot = {
           if (Date.now() - t0 > 8 * 60 * 1000) {
             this.dlgUpd.busy = false;
             this.dlgUpd.state = 'error';
-            this.dlgUpd.error = '等待服务重启超时，请手动打开「DLVPlayer启动器.exe」重新启动服务';
+            this.dlgUpd.error = this.isMac
+              ? '等待服务重启超时，请手动运行「一键启动_mac.command」重新启动服务'
+              : '等待服务重启超时，请手动打开「DLVPlayer启动器.exe」重新启动服务';
             return;
           }
           setTimeout(tryOnce, 2000);
@@ -6100,6 +6146,8 @@ const AppRoot = {
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) this.watchBootId();
     });
+    // 平台信息：驱动文件管理器名称、路径示例、快捷键文案（Windows 上值不变）
+    api('GET', '/api/app/platform').then((j) => this.applyPlatform(j)).catch(() => {});
     api('GET', '/api/version').then((j) => { this.appVersion = j.version; }).catch(() => {});
     // 启动即检查 GitHub 最新版本（静默）：有新版本时版本号旁显示"可更新"标签
     this.checkUpdate(true);

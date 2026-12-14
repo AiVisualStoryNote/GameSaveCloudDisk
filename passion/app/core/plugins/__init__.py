@@ -108,6 +108,12 @@ def load(force: bool = False) -> list[dict]:
             for entry in sorted(PLUGINS_DIR.iterdir(), key=lambda p: p.name):
                 if not entry.is_dir() or entry.name.startswith((".", "_")):
                     continue
+                # Mac 跳过 Windows 专属插件（当前仅 dlss5）；Windows 行为不变
+                # 注意：本模块是 app.core.plugins 包，platform_compat 位于上级 app.core
+                from .. import platform_compat
+
+                if not platform_compat.plugin_supported(entry.name):
+                    continue
                 manifest = entry / MANIFEST_NAME
                 if not manifest.is_file():
                     continue  # 没有清单的目录不是插件，静默跳过
@@ -551,13 +557,16 @@ def _valid_pid(pid: str) -> bool:
 
 
 def state_root() -> Path:
-    """插件配置根目录：``%LOCALAPPDATA%\\GameSaveCloudDisk\\plugins``。
+    """插件配置根目录。
 
-    不放工程目录（避免污染代码库），也不放 ``save_proj/``（用户数据红线）；
-    兼容非 Windows 环境退回 ``~/AppData/Local``。
+    Windows：``%LOCALAPPDATA%\\GameSaveCloudDisk\\plugins``（行为不变）。
+    macOS：``~/Library/Application Support/GameSaveCloudDisk/plugins``。
+
+    不放工程目录（避免污染代码库），也不放 ``save_proj/``（用户数据红线）。
     """
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(base) / "GameSaveCloudDisk" / "plugins"
+    from .. import platform_compat
+
+    return platform_compat.plugin_state_root()
 
 
 def config_path(pid: str) -> Path | None:

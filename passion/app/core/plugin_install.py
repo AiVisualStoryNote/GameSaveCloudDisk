@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -34,6 +35,7 @@ from pathlib import Path
 
 from .. import config
 from ..providers.base import ProviderError, ShareItem
+from . import platform_compat
 from . import version as version_core
 from .credential_store import credential_store
 from .registry import get_provider
@@ -49,7 +51,7 @@ _PLUGIN_RE = re.compile(
 )
 _NAME_TPL = "GameSaveCloudDisk_Plugin_{id}_v{ver}.zip"
 
-WORK_DIR = Path(os.environ.get("TEMP", str(config.ROOT_DIR))) / "gscd_plugin"
+WORK_DIR = platform_compat.temp_root(config.ROOT_DIR) / "gscd_plugin"
 INSTALLED_PATH = config.DATA_DIR / "plugins_installed.json"
 PLUGINS_DIR = config.ROOT_DIR / "plugins"
 
@@ -140,6 +142,14 @@ def local_plugins() -> dict:
         meta_path = d / "plugin.json"
         if not d.is_dir() or not meta_path.is_file():
             continue
+        # Mac 端跳过 Windows 专属插件（dlss5），避免展示无意义的安装 / 更新项
+        if not platform_compat.plugin_supported(d.name):
+            continue
+        # Mac 的 FFmpeg 由 macos_ffmpeg.py 内置的原生二进制提供（开箱即用），
+        # 与 Windows 的 ffmpeg.exe 独立插件包是两条隔离链路；
+        # 不在插件管理器里展示它，避免用户误以为还需要手动安装组件。
+        if platform_compat.IS_MAC and d.name == "ffmpeg":
+            continue
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -221,6 +231,10 @@ def items() -> list:
     for p in manifest.get("plugins") or []:
         pid = str(p.get("id") or "")
         if not pid:
+            continue
+        # 清单里的 ffmpeg 条目描述的是 Windows 的 ffmpeg.exe 插件包；
+        # Mac 已内置原生 FFmpeg，不能引导用户去网盘转存 Windows 插件包。
+        if platform_compat.IS_MAC and pid == "ffmpeg":
             continue
         target = str(p.get("version") or "")
         cur = local.get(pid)
@@ -437,14 +451,34 @@ def _hot_reload() -> dict:
 
 
 def _post_apply(pid: str) -> None:
-    """安装后的副作用：FFmpeg 组件需要重置路径缓存才能立即被识别。"""
-    if pid == "ffmpeg":
-        try:
-            from .downloader.engine import reset_ffmpeg_cache
+    """安装后的副作用：FFmpeg 组件需要重置路径缓存才能立即被识别。
 
-            reset_ffmpeg_cache()
-        except Exception:  # noqa: BLE001 - 缓存重置失败不影响安装结果
-            pass
+    Windows 分支（``pid == "ffmpeg"``）行为逐字不变。Mac 专用 FFmpeg 插件
+    （id 形如 ``ffmpeg_macos_arm64``）额外补 Unix 可执行位与清隔离属性：
+    ``zipfile.extractall`` 不会恢复 ZIP 的 Unix 权限，不补会导致二进制不可执行。
+    """
+    mac_ffmpeg_plugin = platform_compat.IS_MAC and str(pid).startswith("ffmpeg_macos_")
+    if pid != "ffmpeg" and not mac_ffmpeg_plugin:
+        return
+    if mac_ffmpeg_plugin:
+        d = PLUGINS_DIR / pid
+        if d.is_dir():
+            for f in d.rglob("ffmpeg*"):
+                if not f.is_file() or f.name.endswith(".json"):
+                    continue
+                try:
+                    f.chmod(0o755)
+                    subprocess.run(["xattr", "-d", "com.apple.quarantine", str(f)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=8, check=False)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+    try:
+        from .downloader.engine import reset_ffmpeg_cache
+
+        reset_ffmpeg_cache()
+    except Exception:  # noqa: BLE001 - 缓存重置失败不影响安装结果
+        pass
 
 
 # ---------------------------------------------------------------- 安装编排
@@ -705,7 +739,7 @@ def _worker(source: str, targets: list) -> None:
 # 用户在「手动更新」里拖入自行下载的插件包；ZIP 经 raw body 流式上传落盘，
 # 先解析结构给出预览，确定后再由本模块安装。临时文件只用随机 token 命名，
 # 绝不采用用户提供的文件名拼路径，避免路径穿越。
-MANUAL_DIR = Path(os.environ.get("TEMP", str(config.ROOT_DIR))) / "gscd_manual_zips"
+MANUAL_DIR = platform_compat.temp_root(config.ROOT_DIR) / "gscd_manual_zips"
 _MANUAL_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _manual_files: dict = {}
 _manual_lock = threading.Lock()

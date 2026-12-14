@@ -25,6 +25,8 @@ import time
 import urllib.request
 import webbrowser
 
+from app.core import platform_compat  # noqa: E402  (passion/ 已在 sys.path)
+
 PAGE_TITLE = "DLVPlayer"   # v1.57.0 品牌化改名
 # 兼容升级前仍开着旧标题页面 / 尚未刷新的窗口，避免重复开页签
 LEGACY_PAGE_TITLES = ("游戏存档云备份管理器",)
@@ -43,6 +45,7 @@ PROBE_ERROR = 4     # 本地环境异常（如无法确定自身路径）
 
 
 def _user32():
+    # macOS / Linux 没有 user32；调用方按「聚焦失败就新开页签」降级
     return ctypes.windll.user32
 
 
@@ -125,6 +128,8 @@ def browser_page_windows(title_marker) -> list:
     不会匹配到其他应用或其他实例的同名窗口。
     """
     markers = (title_marker,) if isinstance(title_marker, str) else tuple(title_marker)
+    if not platform_compat.IS_WINDOWS:
+        return []
     user32 = _user32()
     hits = []
 
@@ -141,7 +146,12 @@ def browser_page_windows(title_marker) -> list:
 
 
 def focus_page(title_marker: str) -> bool:
-    """把已打开的页面浏览器窗口带到前台（最小化则先还原）；命中返回 True。"""
+    """把已打开的页面浏览器窗口带到前台（最小化则先还原）；命中返回 True。
+
+    非 Windows 平台没有等价的窗口枚举 / 前台 API，返回 False，由调用方新开页签。
+    """
+    if not platform_compat.IS_WINDOWS:
+        return False
     user32 = _user32()
     for hwnd in browser_page_windows(title_marker):
         if user32.IsIconic(hwnd):
@@ -178,17 +188,7 @@ def wait_page_window(instance: str, timeout: float = 15.0) -> bool:
 
 def _kill_browser_tree(pid) -> None:
     """只结束本次刚启动的 Chromium 进程树（独立配置目录，不碰用户其它浏览器）。"""
-    if not pid or os.name != "nt":
-        return
-    try:
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=10,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except Exception:
-        pass
+    platform_compat.terminate(pid)
 
 
 def _open_default_browser(url: str, reason: str, error="", category="", record: bool = True) -> None:
@@ -224,6 +224,16 @@ def open_page(url: str, port: int) -> None:
         # 端口被其他程序占用：绝不打开别人的页面，打印提示（正常启动流程里
         # run.py 会在启动前就拦截；此分支是兜底）。
         print(f"[提示] 端口 {port} 已被其他程序占用，未打开任何页面。", file=sys.stderr)
+        return
+    # macOS：内置 Chromium 的完整链路（Win32 窗口检测 / 无头预热 / taskkill
+    # 兜底）不适用，直接使用系统默认浏览器打开同一本地页面，功能等价。
+    # 这条分支在 Windows 上完全不执行，内置浏览器行为保持不变。
+    if platform_compat.IS_MAC:
+        print("[浏览器] macOS 使用系统默认浏览器打开管理页面", file=sys.stderr)
+        try:
+            webbrowser.open(url)
+        except Exception as exc:  # noqa: BLE001
+            print("[浏览器] 系统默认浏览器打开失败：" + str(exc), file=sys.stderr)
         return
     # v1.61.0：内置 Chromium 在此环境已被标记为不可用 → 直接走系统默认浏览器，
     # 不再下载、不再预热、不再启动任何 Chromium 进程。

@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from .. import config
+from ..core import platform_compat
 
 router = APIRouter(tags=["misc"])
 
@@ -222,6 +223,17 @@ def app_identify():
     return {"app_id": config.APP_ID, "instance_id": config.instance_id(), "port": config.PORT}
 
 
+@router.get("/app/platform")
+def app_platform():
+    """当前运行平台 / 架构：前端据此切换路径示例、文件管理器名称与快捷键文案。
+
+    Windows 返回 os=windows；macOS 返回 os=macos + arch=arm64/x86_64。
+    """
+    info = platform_compat.platform_info()
+    info["ok"] = True
+    return info
+
+
 # ---------------------------------------------------------------------------
 # UI 窗口显示器选择（v1.56.0）
 # ---------------------------------------------------------------------------
@@ -242,7 +254,7 @@ def app_monitors():
         "monitors": monitors,
         "current_id": display_settings.load_target_id(),
         "count": len(monitors),
-        "platform": "windows" if os.name == "nt" else "unsupported",
+        "platform": platform_compat.PLATFORM_KEY,
     }
 
 

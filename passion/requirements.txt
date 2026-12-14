@@ -15,3 +15,9 @@ urllib3==2.6.3
 pydantic==2.12.5
 certifi==2026.11.20
 idna==3.20
+# ==== macOS 专用：随 wheel 内置原生 FFmpeg 二进制（开箱即用，无需用户安装） ====
+# sys_platform 环境标记使 Windows 上 pip 完全跳过本行；Windows 的 ffmpeg.exe
+# 插件包 / plugins/ffmpeg/ffmpeg.exe 查找顺序 / pack_release.py 产物结构均不变。
+# wheel 按当前 Mac 架构自动选择 arm64 或 x86_64，内含 ad-hoc 签名的 Mach-O 二进制。
+# 详见 docs/10-macOS跨平台支持技术方案.md 第 9 章与 passion/app/core/macos_ffmpeg.py。
+imageio-ffmpeg==0.8.2; sys_platform == "darwin"

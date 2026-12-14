@@ -43,6 +43,8 @@ import time
 import zipfile
 from pathlib import Path
 
+IS_MAC = sys.platform == "darwin"
+
 # passion/runtime_guard.py -> parents[1] = 工程根目录
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "python" / "Lib" / "site-packages"
@@ -187,7 +189,28 @@ def _restore() -> bool:
     return True
 
 
+def _mac_main() -> int:
+    """macOS：只做依赖探测，绝不用 Windows 基线包回滚（里面是 Windows .pyd）。
+
+    依赖缺失时给出明确指引：运行 一键启动_mac.command 会自动创建 .venv
+    并按 passion/requirements.txt 安装对应架构的依赖。
+    """
+    core_ok = _core_healthy()
+    opt_ok, opt_missing = _optional_status()
+    if not opt_ok:
+        _warn_optional(opt_missing)
+    if core_ok:
+        _log("OK (macOS)")
+        return 0
+    _log("ERROR: core dependencies cannot be imported by " + sys.executable)
+    _log("       missing core modules: " + (", ".join(_missing(CORE_MODULES)) or "unknown"))
+    _log("HINT : run 一键启动_mac.command; it bootstraps .venv from passion/requirements.txt")
+    return 1
+
+
 def main() -> int:
+    if IS_MAC:
+        return _mac_main()
     if not SITE.is_dir():
         _log("ERROR: site-packages not found: " + str(SITE))
         return 1

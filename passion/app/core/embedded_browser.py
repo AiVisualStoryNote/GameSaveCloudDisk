@@ -44,6 +44,14 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+try:
+    from . import platform_compat
+except ImportError:  # 脚本方式直接运行（下载内置浏览器.bat / 命令行）
+    import sys as _sys
+
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from app.core import platform_compat
+
 ROOT = Path(__file__).resolve().parents[3]
 BROWSER_DIR = ROOT / "browser"
 VERSION_FILE = BROWSER_DIR / "version.json"
@@ -90,6 +98,14 @@ _SYSTEM_CANDIDATES = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
 )
 
+# macOS 上内置 Chromium 链路整体跳过（open_page.py 直接走系统默认浏览器），
+# 这里仅保留系统浏览器候选供 status / 诊断展示。
+_MAC_SYSTEM_CANDIDATES = (
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+)
+
 
 def _as_int(value) -> int:
     try:
@@ -100,6 +116,8 @@ def _as_int(value) -> int:
 
 
 def _bundled_candidates() -> list[Path]:
+    if platform_compat.IS_MAC:
+        return []  # Mac 不下载、不捆绑独立 Chromium
     return [
         BROWSER_DIR / "chrome-win64" / "chrome.exe",
         BROWSER_DIR / "chrome.exe",
@@ -111,11 +129,15 @@ def resolve() -> tuple[str, str]:
     for p in _bundled_candidates():
         if p.is_file():
             return str(p), "bundled"
-    for p in _SYSTEM_CANDIDATES:
+    if platform_compat.IS_MAC:
+        candidates, names = _MAC_SYSTEM_CANDIDATES, ("google-chrome", "chromium")
+    else:
+        candidates, names = _SYSTEM_CANDIDATES, ("chrome.exe", "msedge.exe")
+    for p in candidates:
         if Path(p).is_file():
             return p, "system"
     # PATH 兜底（便携版 / 用户自定义安装位置）
-    for name in ("chrome.exe", "msedge.exe"):
+    for name in names:
         hit = shutil.which(name)
         if hit:
             return hit, "system"
@@ -127,7 +149,12 @@ def profile_dir() -> Path:
     override = os.environ.get("GSCD_BROWSER_PROFILE_DIR", "").strip()
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    if platform_compat.IS_MAC:
+        base = os.environ.get("GSCD_APP_SUPPORT_DIR") or str(
+            Path.home() / "Library" / "Application Support"
+        )
+    else:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return Path(base) / "GameSaveCloudDisk" / "browser-profile"
 
 
@@ -844,7 +871,9 @@ def ensure_downloaded(progress=print, version: str = "") -> dict:
     exe, src = resolve()
     if exe and src == "bundled":
         return {"ok": True, "path": exe, "source": "bundled", "note": "内置浏览器已存在"}
-
+    if platform_compat.IS_MAC:
+        return {"ok": False,
+                "error": "macOS 不支持内置 Chromium，请使用系统默认浏览器（Safari / Chrome / Edge 均可）"}
     cfg = _load_chrome_proxy()
     info = None
     proxy_err = ""
@@ -1081,7 +1110,9 @@ def launch(url: str, port: int) -> dict:
     """启动（或复用）独立应用窗口；返回 ``{ok, pid, source, note}``。"""
     exe, src = resolve()
     if not exe:
-        return {"ok": False, "error": "未找到可用的 Chromium，请运行工程根目录的「下载内置浏览器.bat」",
+        hint = ("请安装任意现代浏览器（系统默认浏览器即可）"
+                if platform_compat.IS_MAC else "请运行工程根目录的「下载内置浏览器.bat」")
+        return {"ok": False, "error": "未找到可用的 Chromium，" + hint,
                 "category": "missing"}
 
     prof = profile_dir()

@@ -1,21 +1,22 @@
-"""本地资源管理器服务：盘符/用户目录枚举、目录列表、建目录、删除、搜索。"""
-import ctypes
+"""本地资源管理器服务：盘符/卷枚举、用户目录、目录列表、建目录、删除、搜索。
+
+Windows 分支逐字保留原有 Win32 行为；macOS 分支用 /Volumes + 用户家目录提供
+等价的 {letter,path,label,type,removable} 契约，前端无需为数据结构分叉。
+Win32 依赖全部改为函数内延迟导入，保证本模块在 macOS 上可安全 import。
+"""
 import os
 import shutil
 import stat
-import time
-import winreg
 from pathlib import Path
-from typing import Optional
 
-k32 = ctypes.windll.kernel32
+from . import platform_compat
 
 FILE_ATTRIBUTE_HIDDEN = 0x2
 FILE_ATTRIBUTE_SYSTEM = 0x4
 
 DRIVE_TYPE_NAMES = {3: "固定磁盘", 4: "可移动磁盘", 5: "光驱", 2: "可移动磁盘", 6: "RAM 磁盘"}
 
-# Shell Folders 注册表键 -> 显示名
+# Shell Folders 注册表键 -> 显示名（仅 Windows 使用）
 _SHELL_FOLDERS = [
     ("Desktop", "桌面"),
     ("{374DE290-123F-4565-9164-39C4925E467B}", "下载"),
@@ -24,6 +25,16 @@ _SHELL_FOLDERS = [
     ("Personal", "文档"),
     ("My Music", "音乐"),
 ]
+
+# macOS 用户目录：与 Windows 的六个 Shell Folders 一一对应
+_MAC_USER_DIRS = (
+    ("桌面", "Desktop"),
+    ("下载", "Downloads"),
+    ("图片", "Pictures"),
+    ("视频", "Movies"),
+    ("文档", "Documents"),
+    ("音乐", "Music"),
+)
 
 
 class ExplorerError(Exception):
@@ -44,52 +55,105 @@ def path_exists(path: str) -> dict:
 
 
 def list_drives() -> list[dict]:
-    """枚举所有盘符（位掩码 + 类型 + 卷标）。"""
-    k32.GetLogicalDrives.restype = ctypes.c_uint32
-    bitmask = k32.GetLogicalDrives()
-    drives = []
-    for i in range(26):
-        if bitmask & (1 << i):
-            letter = chr(ord("A") + i)
-            root = f"{letter}:\\"
-            dtype = k32.GetDriveTypeW(ctypes.c_wchar_p(root))
-            if dtype == 0 or dtype == 1:  # UNKNOWN / NO_ROOT_DIR
-                continue
-            label = ctypes.c_wchar_p()
-            _ = ctypes.c_wchar_p()
-            ok = k32.GetVolumeInformationW(
-                ctypes.c_wchar_p(root), ctypes.byref(label), 0, None, None, None, None, 0
-            )
-            drives.append(
-                {
-                    "letter": f"{letter}:",
-                    "path": root,
-                    "label": label.value if ok and label.value else "",
-                    "type": DRIVE_TYPE_NAMES.get(dtype, "其他"),
-                    "removable": dtype in (2, 4, 5),
-                }
-            )
+    """枚举所有盘符 / 挂载卷（返回字段保持 Windows 契约不变）。"""
+    if platform_compat.IS_WINDOWS:
+        # ---- 以下为改造前原逻辑，Windows 行为逐字保留 ----
+        import ctypes
+
+        k32 = ctypes.windll.kernel32
+        k32.GetLogicalDrives.restype = ctypes.c_uint32
+        bitmask = k32.GetLogicalDrives()
+        drives = []
+        for i in range(26):
+            if bitmask & (1 << i):
+                letter = chr(ord("A") + i)
+                root = f"{letter}:\\"
+                dtype = k32.GetDriveTypeW(ctypes.c_wchar_p(root))
+                if dtype == 0 or dtype == 1:  # UNKNOWN / NO_ROOT_DIR
+                    continue
+                label = ctypes.c_wchar_p()
+                ok = k32.GetVolumeInformationW(
+                    ctypes.c_wchar_p(root), ctypes.byref(label), 0, None, None, None, None, 0
+                )
+                drives.append(
+                    {
+                        "letter": f"{letter}:",
+                        "path": root,
+                        "label": label.value if ok and label.value else "",
+                        "type": DRIVE_TYPE_NAMES.get(dtype, "其他"),
+                        "removable": dtype in (2, 4, 5),
+                    }
+                )
+        return drives
+
+    if not platform_compat.IS_MAC:
+        return []
+    # ---- macOS：启动磁盘 + 家目录 + /Volumes 下所有挂载点 ----
+    drives = [
+        {
+            "letter": "启动磁盘", "path": "/", "label": "Macintosh HD",
+            "type": "固定磁盘", "removable": False,
+        },
+        {
+            "letter": "个人", "path": str(Path.home()), "label": "个人文件夹",
+            "type": "固定磁盘", "removable": False,
+        },
+    ]
+    volumes = Path("/Volumes")
+    try:
+        entries = sorted(volumes.iterdir(), key=lambda p: p.name)
+    except OSError:
+        entries = []
+    for vol in entries:
+        if vol.name.startswith(".") or not vol.is_dir():
+            continue
+        # /Volumes 下除启动磁盘外通常都是可移动 / 网络卷；用 statvfs 判断只读
+        try:
+            fstype = os.statvfs(str(vol))
+            readonly = bool(getattr(fstype, "f_flag", 0) & 0x0001)  # ST_RDONLY
+        except OSError:
+            readonly = False
+        drives.append({
+            "letter": vol.name,
+            "path": str(vol),
+            "label": vol.name,
+            "type": "只读卷" if readonly else "外置/网络磁盘",
+            "removable": not readonly,
+        })
     return drives
 
 
 def user_dirs() -> list[dict]:
-    """读取资源管理器已知文件夹（桌面/下载/图片/视频/文档/音乐）。"""
+    """读取已知用户文件夹（桌面/下载/图片/视频/文档/音乐）。"""
+    if platform_compat.IS_WINDOWS:
+        # ---- 改造前原逻辑，Windows 逐字保留 ----
+        import winreg
+
+        result = []
+        try:
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders",
+            )
+            for value_name, display in _SHELL_FOLDERS:
+                try:
+                    path, _ = winreg.QueryValueEx(key, value_name)
+                    if path and Path(path).exists():
+                        result.append({"name": display, "path": path})
+                except OSError:
+                    continue
+            winreg.CloseKey(key)
+        except OSError:
+            pass
+        return result
+
+    if not platform_compat.IS_MAC:
+        return []
     result = []
-    try:
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders",
-        )
-        for value_name, display in _SHELL_FOLDERS:
-            try:
-                path, _ = winreg.QueryValueEx(key, value_name)
-                if path and Path(path).exists():
-                    result.append({"name": display, "path": path})
-            except OSError:
-                continue
-        winreg.CloseKey(key)
-    except OSError:
-        pass
+    for display, folder in _MAC_USER_DIRS:
+        p = Path.home() / folder
+        if p.exists():
+            result.append({"name": display, "path": str(p)})
     return result
 
 
@@ -102,6 +166,9 @@ def _entry_info(entry: os.DirEntry) -> dict:
         hidden = bool(attrs & FILE_ATTRIBUTE_HIDDEN) or bool(attrs & FILE_ATTRIBUTE_SYSTEM)
     except AttributeError:
         hidden = bool(st.st_file_attributes) if hasattr(st, "st_file_attributes") else False
+    # macOS / Linux 没有文件属性位，点号开头即隐藏文件（与访达行为一致）
+    if not hidden and entry.name.startswith("."):
+        hidden = True
     return {
         "name": entry.name,
         "path": entry.path,

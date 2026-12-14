@@ -2,7 +2,7 @@
   "version": "1.64.0",
   "date": "2026-12-13",
   "title": "修复发布包缺 curl_cffi 导致 Win10 启动自检失败",
-  "summary": "有 Win10 用户启动即报「[runtime-guard] core dependencies cannot be imported → 从干净基线恢复后仍不健康 → 回滚」，无法进入程序。根因是发布包从未把 curl_cffi 打进便携运行时：开发机的便携 Python 会额外加载 AppData\\Roaming\\Python\\Python313\\site-packages（user site），那里恰好装过 curl_cffi，普通依赖探测被它蒙混过关，直到干净用户机才暴露；而 runtime_guard 的恢复基线也是从同一个缺失的 site-packages 生成，恢复后依然缺 curl_cffi，于是复检失败、整目录回滚。本次把 curl_cffi 随包补齐，并将自检升级为分层 + 隔离探测：核心依赖缺失才修复，curl_cffi / yt_dlp 归为可选增强依赖，缺失只降级对应站点下载、不再阻断备份与播放器；打包前新增隔离依赖完整性校验，从源头防止再次漏打。",
+  "summary": "有 Win10 用户启动即报「[runtime-guard] core dependencies cannot be imported → 从干净基线恢复后仍不健康 → 回滚」，无法进入程序。根因是发布包从未把 curl_cffi 打进便携运行时：开发机的便携 Python 会额外加载 AppData\\Roaming\\Python\\Python313\\site-packages（user site），那里恰好装过 curl_cffi，普通依赖探测被它蒙混过关，直到干净用户机才暴露；而 runtime_guard 的恢复基线也是从同一个缺失的 site-packages 生成，恢复后依然缺 curl_cffi，于是复检失败、整目录回滚。本次把 curl_cffi 随包补齐，并将自检升级为分层 + 隔离探测：核心依赖缺失才修复，curl_cffi / yt_dlp 归为可选增强依赖，缺失只降级对应站点下载、不再阻断备份与播放器；打包前新增隔离依赖完整性校验，从源头防止再次漏打。同一版本号 v1.64.0 内另新增 macOS 全平台支持（Windows 功能与代码行为不变），Mac 产物以独立标记的 tag v1.64.0-macos 与独立资产名发布，复用同一个 v1.64.0 Release。",
   "changes": [
     {
       "type": "fix",
@@ -27,6 +27,26 @@
     {
       "type": "test",
       "desc": "py_compile 通过；runtime_guard 五条分支 mock 测试（可选缺失/核心缺失/修复失败/混装/全健康）全部符合预期；隔离探测、缺依赖拦截、基线 curl_cffi 关键文件齐全、干净基线恢复模拟均通过"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 macOS（Apple Silicon / Intel）全平台支持，功能与 Windows 保持一致：新增平台兼容层 platform_compat.py 统一平台常量、应用支持目录、资源管理器根目录、ffmpeg 候选路径与插件适用性；新增 一键启动_mac.command / launcher/launcher_macos.py / bootstrap_macos.py 启动链路；API、项目存储、资源管理器、内置浏览器、数据导入导出、自动更新、前端快捷键与字体均按平台分流，Windows 分支逐字不变"
+    },
+    {
+      "type": "feature",
+      "desc": "Mac 端 FFmpeg 开箱即用：新增 macos_ffmpeg.py + macos_ffmpeg_check.py，按「随分发 Mac 插件包 → .venv 内 imageio-ffmpeg wheel → macos_assets 离线 wheel → 多镜像自动下载」四级供给，读 Mach-O cputype 判架构 + 实跑 ffmpeg -version 双重校验，不适配时明确告知并自动下载匹配版本（SHA256 校验、逐来源报错、最多重试 3 次、可降级启动）"
+    },
+    {
+      "type": "feature",
+      "desc": "新增 mac_release/pack_macos.py 独立打包脚本（与 Windows pack_release.py 完全隔离）：自带 python-build-standalone 运行时与已装依赖，产出 DLVPlayer_macOS_v<版本>_<架构>.zip 解压即用；同时产出与 Windows 同构的插件包目录（含 Mac 专用 ffmpeg 插件包）与 plugins_manifest.json；内置 Mach-O 架构校验、结构校验、可执行位保留与解压后端到端校验"
+    },
+    {
+      "type": "docs",
+      "desc": "新增 docs/10-macOS跨平台支持技术方案.md（12 章，含代码级改造点、缺陷复盘、实测记录）、docs/11-macOS安装与使用说明.md（用户向解压即用说明与 FAQ）、docs/12-macOS与Windows双平台版本_tag与发版规范.md（分支/版本号/tag/Release/更新链路规范）；README 平台徽章改为 Windows | macOS，快速开始补 macOS 入口与目录结构"
+    },
+    {
+      "type": "test",
+      "desc": "macOS 实测（Darwin/arm64，Python 3.13.12）：依赖安装、runtime_guard、插件加载与过滤、资源管理器/项目/数据导入导出、FFmpeg 四级供给与自动下载、4 个插件包手动安装与热重载、解压后真实入口启动服务与接口冒烟、libx264 转码全部通过；Windows 分支经 diff 逐行核对未变"
     }
   ],
   "files": [
@@ -35,6 +55,37 @@
     "python/Lib/site-packages/curl_cffi/",
     "python/Lib/site-packages/curl_cffi.libs/",
     "README.md",
-    ".versions/1.64.0.json"
+    ".versions/1.64.0.json",
+    ".gitignore",
+    "passion/requirements.txt",
+    "passion/open_page.py",
+    "passion/bootstrap_macos.py",
+    "passion/macos_ffmpeg_check.py",
+    "passion/app/config.py",
+    "passion/app/api/explorer.py",
+    "passion/app/api/misc.py",
+    "passion/app/api/projects.py",
+    "passion/app/core/platform_compat.py",
+    "passion/app/core/macos_ffmpeg.py",
+    "passion/app/core/data_transfer.py",
+    "passion/app/core/explorer.py",
+    "passion/app/core/project_store.py",
+    "passion/app/core/update.py",
+    "passion/app/core/embedded_browser.py",
+    "passion/app/core/plugin_install.py",
+    "passion/app/core/plugins/__init__.py",
+    "passion/app/core/downloader/engine.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "launcher/launcher_macos.py",
+    "一键启动_mac.command",
+    "mac_release/pack_macos.py",
+    "macos_assets/ffmpeg/imageio_ffmpeg-0.8.2-py3-none-macosx_12_0_arm64.whl",
+    "macos_assets/ffmpeg/imageio_ffmpeg-0.8.2-py3-none-macosx_10_13_x86_64.whl",
+    "macos_assets/ffmpeg/THIRD_PARTY_NOTICES.md",
+    "docs/10-macOS跨平台支持技术方案.md",
+    "docs/11-macOS安装与使用说明.md",
+    "docs/12-macOS与Windows双平台版本_tag与发版规范.md"
   ]
 }

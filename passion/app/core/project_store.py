@@ -272,15 +272,10 @@ def set_sync_path(name: str, path: str, is_file: bool, rename_conflict: bool = F
 
 
 def _hide_windows(p: Path) -> None:
-    """Windows 下为文件夹设置系统隐藏属性（尽力而为）。"""
-    try:
-        import subprocess
+    """Windows 下为文件夹设置系统隐藏属性（尽力而为）；Mac 点号目录天然隐藏。"""
+    from . import platform_compat
 
-        subprocess.run(
-            ["attrib", "+h", str(p)], capture_output=True, timeout=5, check=False
-        )
-    except Exception:
-        pass
+    platform_compat.hide_dir(p)
 
 
 def _ts() -> str:

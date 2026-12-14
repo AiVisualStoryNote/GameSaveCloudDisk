@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DLVPlayer</title>
   <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.59.6">
+  <!-- macOS / Safari 优先 PNG；Windows 仍沿用上面的 ICO -->
+  <link rel="icon" type="image/png" href="/assets/brand/dlvp_icon.png?v=1.59.6">
   <link rel="stylesheet" href="/assets/element-plus.css">
   <link rel="stylesheet" href="/style.css?v=1.59.6">
 </head>
@@ -730,7 +732,7 @@
           <el-icon><FolderAdd /></el-icon>&nbsp;新建项目同名文件夹
         </el-button>
         <el-button size="small" type="danger" plain :disabled="!dlgExplorer.selected" @click="expDelete"><el-icon><Delete /></el-icon>&nbsp;删除</el-button>
-        <el-button size="small" class="btn-opendir" :disabled="!dlgExplorer.path" @click="expOpenDir" title="用 Windows 资源管理器打开当前浏览的目录"><el-icon><FolderOpened /></el-icon>&nbsp;打开目录</el-button>
+        <el-button size="small" class="btn-opendir" :disabled="!dlgExplorer.path" @click="expOpenDir" :title="'用' + explorerName + '打开当前浏览的目录'"><el-icon><FolderOpened /></el-icon>&nbsp;打开目录</el-button>
         <div class="flex-sp"></div>
         <el-input v-model="dlgExplorer.keyword" size="small" style="width:220px" placeholder="搜索当前目录（含子目录）"
                   clearable @keyup.enter="expSearch" @clear="expSearch">
@@ -739,7 +741,7 @@
       </div>
       <div class="exp-body">
         <div class="exp-side">
-          <div class="side-group-title">此电脑</div>
+          <div class="side-group-title">{{ rootLabel }}</div>
           <div v-for="dv in dlgExplorer.drives" :key="dv.letter" class="side-item"
                :class="{ active: dlgExplorer.path === dv.path }" @click="expList(dv.path)" :title="dv.path">
             <el-icon class="drive"><Monitor /></el-icon>
@@ -756,17 +758,17 @@
         <div class="exp-main">
           <div class="breadcrumb">
             <el-input v-if="dlgExplorer.pathEditing" ref="pathEditInput" v-model="dlgExplorer.pathInput"
-                      size="small" style="flex:1" placeholder="输入完整路径后回车定位，如 D:\Games\Saves"
+                      size="small" style="flex:1" :placeholder="pathHint"
                       clearable @keyup.enter="expGoto" @keyup.esc="expCancelEdit" @clear="expCancelEdit">
               <template #append><el-button @click="expGoto"><el-icon><Position /></el-icon>&nbsp;定位</el-button></template>
             </el-input>
-            <template v-else-if="!dlgExplorer.path"><span class="crumb-seg current">此电脑</span></template>
+            <template v-else-if="!dlgExplorer.path"><span class="crumb-seg current">{{ rootLabel }}</span></template>
             <template v-else-if="dlgExplorer.searching">
               <span class="crumb-seg current">「{{ dlgExplorer.keyword }}」的搜索结果（{{ dlgExplorer.entries.length }}）</span>
               <el-button link type="primary" size="small" style="margin-left:auto" @click="expList(dlgExplorer.path)">返回目录</el-button>
             </template>
             <template v-else>
-              <span class="crumb-seg" @click="expHome">此电脑</span>
+              <span class="crumb-seg" @click="expHome">{{ rootLabel }}</span>
               <template v-for="(seg, i) in expCrumbSegments()" :key="seg.path">
                 <span class="crumb-sep">›</span>
                 <span class="crumb-seg" :class="{ current: i === expCrumbSegments().length - 1 }" @click="expList(seg.path)">{{ seg.label }}</span>
@@ -1363,7 +1365,7 @@
         <template v-else-if="dlgPlugRun.state === 'done'">
           <el-alert type="success" :closable="false" show-icon
                     :title="'插件安装完成（' + dlgPlugRun.done.length + ' 个）'" />
-          <div class="sp-sub">界面已自动刷新插件信息；若播放器按钮或下载提示未变化，按 Ctrl+F5 强制刷新一次页面即可。</div>
+          <div class="sp-sub">界面已自动刷新插件信息；若播放器按钮或下载提示未变化，按 {{ isMac ? '⌘+Shift+R' : 'Ctrl+F5' }} 强制刷新一次页面即可。</div>
         </template>
         <template v-else>
           <div class="sp-label"><el-icon class="is-loading"><Loading /></el-icon>&nbsp;{{ dlgPlugRun.message || '正在安装插件…' }}</div>

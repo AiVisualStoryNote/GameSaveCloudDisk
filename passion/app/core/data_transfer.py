@@ -21,7 +21,7 @@ import threading
 import time
 import traceback
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Optional
 
 from .. import config
@@ -317,11 +317,21 @@ def _staging_dir() -> Path:
 
 
 def _safe_target(dest_root: Path, rel_posix: str) -> Optional[Path]:
-    """计算解压目标路径并防 zip-slip；越界返回 None。"""
-    rel = Path(rel_posix.replace("/", "\\"))
-    if rel.is_absolute() or ".." in rel.parts:
+    """计算解压目标路径并防 zip-slip；越界返回 None。
+
+    ZIP 条目名按 POSIX 约定用 ``/`` 分隔（导出端 arcname 即如此）。旧实现把
+    ``/`` 强行换成 ``\\``，在 Windows 正确，但在 macOS / Linux 会把整条相对
+    路径当成一个含反斜杠的文件名，导致导入后目录层级全乱。这里改为按
+    PurePosixPath 拆段后逐段 join，Windows 上生成的仍是 ``a\\b``，行为不变。
+    同时拒绝 ``\\`` 与绝对路径，避免不同平台对同一条目 interpret 不一致。
+    """
+    name = str(rel_posix or "")
+    if not name or name.startswith(("/", "\\")) or "\\" in name:
         return None
-    target = dest_root / rel
+    parts = PurePosixPath(name).parts
+    if ".." in parts:
+        return None
+    target = dest_root.joinpath(*parts)
     try:
         if not target.resolve().is_relative_to(dest_root.resolve()):
             return None

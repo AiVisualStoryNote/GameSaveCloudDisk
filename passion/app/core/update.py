@@ -73,6 +73,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from .. import config
+from . import platform_compat
 from . import update_netdisk
 from . import version
 from .engine import engine
@@ -100,7 +101,7 @@ _START_BAT = "一键启动.bat"
 _LAUNCHER_EXE = "DLVPlayer启动器.exe"
 _LEGACY_LAUNCHER_EXES = ("启动器.exe", "启动游戏存档云备份.exe")
 # 更新工作目录（TEMP 下独立目录：下载的 ZIP / 解压结果 / 部署脚本都放这里）
-WORK_DIR = Path(os.environ.get("TEMP", str(config.ROOT_DIR))) / "gscd_update"
+WORK_DIR = platform_compat.temp_root(config.ROOT_DIR) / "gscd_update"
 
 # ---- 极速下载参数（环境变量可调；默认值来自真实资产实测）----
 # 4MB/段：摊薄 TLS 握手开销；256KB/512KB 小段实测反而更慢
@@ -836,8 +837,8 @@ def _install_package(zip_path: Path, version_label: str) -> None:
         if not any(n.startswith("GameSaveCloudDisk/") for n in names):
             raise UpdateError("更新包结构异常（缺少 GameSaveCloudDisk 顶层目录），请改用手动更新")
         zf.extractall(extract_dir)
-    bat = _write_updater_bat(extract_dir, os.getpid())
-    _state.update(state="ready", message="更新包已就绪，正在自动安装…", bat_path=str(bat))
+    script = _write_updater_script(extract_dir, os.getpid())
+    _state.update(state="ready", message="更新包已就绪，正在自动安装…", bat_path=str(script))
     _log("解压校验完成，正在安装并重启服务…")
 
 
@@ -904,6 +905,66 @@ def _worker(source: str, assets: list, latest_version: str) -> None:
 
 
 # ---------------------------------------------------------------- 部署
+def _write_updater_script(new_pkg_dir: Path, wait_pid: int) -> Path:
+    """平台分发：Windows 仍生成 .bat；macOS 生成 POSIX shell 脚本。"""
+    if platform_compat.IS_MAC:
+        return _write_updater_sh(new_pkg_dir, wait_pid)
+    return _write_updater_bat(new_pkg_dir, wait_pid)
+
+
+def _write_updater_sh(new_pkg_dir: Path, wait_pid: int) -> Path:
+    """macOS 部署脚本（UTF-8 / LF）：等待退出 → 逐项覆盖 → 重启 → 清理。
+
+    绝不镜像删除目标目录：save_proj/ 用户数据必须原样保留。
+    实验阶段 Mac 源码运行 PACKAGED=False 不会触发本脚本；此实现是为后续
+    .app 分发预留的安全分支，避免直接沿用 Windows 的 cmd/robocopy 而崩溃。
+    """
+    pkg_root = new_pkg_dir / "GameSaveCloudDisk"
+    install_root = config.ROOT_DIR
+    if not pkg_root.is_dir():
+        raise UpdateError("更新包解压后缺少 GameSaveCloudDisk 目录")
+    entries = sorted(pkg_root.iterdir(), key=lambda p: (not p.is_dir(), p.name))
+    lines = [
+        "#!/bin/sh",
+        "# GameSaveCloudDisk 自动更新部署脚本（自动生成，完成后自删）",
+        "set -u",
+        f"NEW={shlex_quote(str(new_pkg_dir))}",
+        f"INST={shlex_quote(str(install_root))}",
+        f"WAIT_PID={int(wait_pid)}",
+        "i=0",
+        'while kill -0 "$WAIT_PID" 2>/dev/null; do',
+        '  i=$((i+1)); [ "$i" -gt 60 ] && break',
+        "  sleep 1",
+        "done",
+    ]
+    for entry in entries:
+        rel = entry.name
+        src = shlex_quote(str(pkg_root / rel))
+        dst = shlex_quote(str(install_root / rel))
+        if entry.is_dir():
+            lines.append(f"mkdir -p {dst} 2>/dev/null || true")
+            lines.append(f"(cd {src} && tar cf - .) | (cd {dst} && tar xf -)")
+        else:
+            lines.append(f"cp -f {src} {dst} 2>/dev/null || true")
+    lines += [
+        # 运行时守卫：Mac 下若 site-packages 结构不同，只探测不回滚
+        f'"$INST/python/bin/python3" "$INST/passion/runtime_guard.py" >/dev/null 2>&1 || true',
+        f'cd "$INST" && nohup sh "$INST/一键启动_mac.command" >/dev/null 2>&1 &',
+        f"rm -rf {shlex_quote(str(new_pkg_dir))}",
+        'rm -f "$0"',
+        "exit 0",
+    ]
+    sh_path = WORK_DIR / "updater_mac.sh"
+    sh_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    sh_path.chmod(0o755)
+    return sh_path
+
+
+def shlex_quote(value: str) -> str:
+    """POSIX shell 单引号转义（路径含空格 / 中文 / 单引号时仍安全）。"""
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
 def _write_updater_bat(new_pkg_dir: Path, wait_pid: int) -> Path:
     """生成部署脚本（GBK 编码：cmd 默认代码页 CP936 可正确解析中文路径）。
 
@@ -996,21 +1057,31 @@ def trigger_restart() -> None:
     except Exception as exc:  # noqa: BLE001 - 标记失败绝不阻断更新
         print(f"[更新] 写入密语转存待处理标记失败（不阻断更新）：{exc}")
     # 脱离父进程启动部署脚本：本进程退出后脚本继续等待→覆盖→重启服务
-    subprocess.Popen(
-        ["cmd", "/c", str(bat_path)],
-        cwd=str(WORK_DIR),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
-    )
+    if platform_compat.IS_MAC:
+        subprocess.Popen(
+            ["/bin/sh", str(bat_path)],
+            cwd=str(WORK_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    else:
+        subprocess.Popen(
+            ["cmd", "/c", str(bat_path)],
+            cwd=str(WORK_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
     # 给 HTTP 响应留出返回时间后立即退出（部署脚本按 PID 等待本进程消失）
     threading.Timer(1.5, os._exit, args=(0,)).start()
 
 # ---------------------------------------------------------------- 手动更新：本地工具包 ZIP（v1.55.0）
 # 用户自行从官网下载完整工具包 ZIP 后拖入；上传阶段只做结构校验并展示，
 # 确定更新后复用 _install_package() 生成部署脚本，再走既有 ready → apply → 重启链路。
-MANUAL_UPLOAD_DIR = Path(os.environ.get("TEMP", str(config.ROOT_DIR))) / "gscd_manual_update"
+MANUAL_UPLOAD_DIR = platform_compat.temp_root(config.ROOT_DIR) / "gscd_manual_update"
 _UPDATE_VER_RE = re.compile(r"GameSaveCloudDisk[_-]?v?(\d+(?:\.\d+){1,3})", re.I)
 _manual_uploads: dict = {}
 _manual_upload_lock = threading.Lock()
