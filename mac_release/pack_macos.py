@@ -108,6 +108,30 @@ PLUGIN_IGNORE_SUFFIX = {".pyc", ".log"}
 #            （id=ffmpeg_macos_<arch>），与 Windows 的 ffmpeg 插件彻底隔离。
 MAC_UNSUPPORTED_PLUGINS = {"dlss5", "ffmpeg"}
 
+
+def _extend_windows_only() -> set:
+    """把客户端平台表里的 Windows 专属插件并入排除集合（单一事实来源）。
+
+    ``passion/app/core/platform_compat.py`` 的 ``WINDOWS_ONLY_PLUGINS`` 是客户端
+    过滤安装 / 更新项的依据；打包侧若不同步，将来新增 Windows 专属插件时会出现
+    「客户端不显示、Mac 包里却带着」的漏洞。读取失败时退回静态集合，不让打包中断。
+    """
+    import importlib.util
+
+    path = ROOT / "passion" / "app" / "core" / "platform_compat.py"
+    try:
+        spec = importlib.util.spec_from_file_location("_gscd_platform_compat", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        extra = {str(x).strip().lower() for x in getattr(mod, "WINDOWS_ONLY_PLUGINS", set())}
+        return extra - set(MAC_UNSUPPORTED_PLUGINS)
+    except Exception as e:  # noqa: BLE001 - 兜底：静态集合已覆盖当前已知插件
+        print("  [警告] 读取 platform_compat.WINDOWS_ONLY_PLUGINS 失败：%s" % e)
+        return set()
+
+
+MAC_UNSUPPORTED_PLUGINS |= _extend_windows_only()
+
 # 包内顶层复制清单（显式白名单，天然排除所有 .bat / .exe / plugins/ / launcher/）
 COPY_TOP = [
     "一键启动_mac.command",

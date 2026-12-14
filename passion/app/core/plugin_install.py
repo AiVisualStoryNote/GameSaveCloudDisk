@@ -58,6 +58,15 @@ PLUGINS_DIR = config.ROOT_DIR / "plugins"
 _CLOUD_NAME = {"baidu": "百度网盘", "quark": "夸克网盘"}
 
 
+def _platform_name() -> str:
+    "面向用户的平台名（macOS / Windows），用于「当前系统不支持该插件」提示。"
+    if platform_compat.IS_MAC:
+        return "macOS"
+    if platform_compat.IS_WINDOWS:
+        return "Windows"
+    return platform_compat.PLATFORM_KEY
+
+
 class PluginInstallError(Exception):
     """插件安装业务错误：message 直接面向用户展示。"""
 
@@ -232,6 +241,11 @@ def items() -> list:
         pid = str(p.get("id") or "")
         if not pid:
             continue
+        # 平台专属插件一律不展示（当前仅 dlss5：Magpie / D3D12 / nvngx_dlssnr.dll /
+        # gscd_filter.exe，纯 Windows 专属）。Windows 侧 plugin_supported() 恒为 True，
+        # 本分支不生效，行为与改造前逐字一致。
+        if not platform_compat.plugin_supported(pid):
+            continue
         # 清单里的 ffmpeg 条目描述的是 Windows 的 ffmpeg.exe 插件包；
         # Mac 已内置原生 FFmpeg，不能引导用户去网盘转存 Windows 插件包。
         if platform_compat.IS_MAC and pid == "ffmpeg":
@@ -324,6 +338,10 @@ def sources() -> dict:
         "manifest_available": bool(manifest.get("plugins")),
         "installed_record": installed_info(),
         "running": _state["state"] == "running",
+        # v1.66.1：前端按本机平台切换插件说明文案（macOS 不展示 DLSS 5）。
+        # 以服务端 platform_compat 为准，不用浏览器 UA——手机连 Windows 主机时
+        # UA 是 iPhone，按 UA 判断会把 Windows 主机误判成 macOS。
+        "platform": platform_compat.PLATFORM_KEY,
     }
 
 
@@ -490,6 +508,16 @@ def start(source: str, only=None) -> dict:
     source = (source or "").strip().lower()
     if source not in PLUGIN_CLOUDS:
         raise PluginInstallError(f"未知的插件来源：{source}")
+    # 平台专属插件在 items() 里已被排除；这里再兜一层，防止手工构造请求
+    # （POST /api/plugins/install {"plugins": ["dlss5"]}）绕过界面。
+    # 放在凭据校验之前：这类请求永远不可能成功，不该先要求用户去配 Cookie。
+    if only:
+        blocked = [str(i) for i in only if not platform_compat.plugin_supported(i)]
+        if blocked:
+            raise PluginInstallError(
+                f"当前系统（{_platform_name()}）不支持插件 {'、'.join(blocked)}："
+                "该插件为 Windows 专属（依赖 Magpie / D3D12 / .exe），macOS 版不提供"
+            )
     if not credential_store.get_effective(source):
         raise PluginInstallError(
             f"缺少{_CLOUD_NAME[source]}凭证：请先在「管理 Cookie」中粘贴并选用一条有效凭据，再回来安装插件"
@@ -586,6 +614,11 @@ def _worker(source: str, targets: list) -> None:
         span = 92.0 / total
         for idx, entry in enumerate(targets, 1):
             pid = entry["id"]
+            # 兜底：网盘分享目录里 Windows / Mac 插件包是混放的，任何路径都不允许
+            # 把平台专属插件（dlss5）落到 macOS 的 plugins/ 下。Windows 恒为 True。
+            if not platform_compat.plugin_supported(pid):
+                _log(f"[{idx}/{total}] 跳过 {pid}：{_platform_name()} 不支持该 Windows 专属插件")
+                continue
             with _lock:
                 _state["current"] = pid
                 _state["index"] = idx
@@ -809,6 +842,13 @@ def manual_analyze_saved(token: str, path: Path, filename: str, size: int) -> di
                             pid = next(iter(ids))
                             if not _MANUAL_ID_RE.match(pid):
                                 error = "插件 id 非法"
+                            elif not platform_compat.plugin_supported(pid):
+                                # 手动更新允许用户任选本地 ZIP：Windows 用户可能把
+                                # dlss5 包发给 Mac 用户，或旧 Windows 机器导出包带回 dlss5。
+                                error = (
+                                    f"该插件包（{pid}）为 Windows 专属，"
+                                    f"{_platform_name()} 版不支持安装，请改用 macOS 可用的插件包"
+                                )
                             else:
                                 meta_name = "GameSaveCloudDisk/plugins/" + pid + "/plugin.json"
                                 if meta_name not in names:
