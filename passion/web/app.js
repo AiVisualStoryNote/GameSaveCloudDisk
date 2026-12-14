@@ -4618,9 +4618,28 @@ const AppRoot = {
         title,
         { confirmButtonText: '复制错误信息', type: 'error', customStyle: { maxWidth: '640px' } }
       ).then(() => {
-        navigator.clipboard.writeText(text)
+        // 手机经局域网 http://192.168.x.x 打开时属于非安全上下文，
+        // navigator.clipboard 为 undefined；直接调会在 then 里抛 TypeError，
+        // 既不提示也不复制。这里先判空再降级到 execCommand。
+        const write = (navigator.clipboard && navigator.clipboard.writeText)
+          ? navigator.clipboard.writeText(text)
+          : Promise.reject(new Error('clipboard unavailable'));
+        write
           .then(() => ElMessage.success('错误信息已复制，可直接粘贴反馈'))
-          .catch(() => ElMessage.warning('复制失败：请手动选择文本复制'));
+          .catch(() => {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = text;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              const ok = document.execCommand('copy');
+              document.body.removeChild(ta);
+              if (ok) { ElMessage.success('错误信息已复制，可直接粘贴反馈'); return; }
+            } catch (_) { /* 继续走失败提示 */ }
+            ElMessage.warning('复制失败：请手动选择文本复制');
+          });
       }).catch(() => { /* 用户直接关闭 */ });
     },
 
