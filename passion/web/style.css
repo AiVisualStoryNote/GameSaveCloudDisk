@@ -1469,6 +1469,17 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .player-overlay.is-cinema.ui-hidden,
 .player-overlay.is-cinema.ui-hidden .player-video { cursor: none; }
 
+/* ===== v1.69.0：非全屏进度条区域无操作 8 秒自动隐藏 =====
+   仅隐藏「进度条区域」= 跳过轨道面板 + 播放控制条；视频画面 / 标题栏 / 视频列表按钮不动。
+   :not(.is-cinema) 保证与全屏影院 3 秒闲置逻辑完全隔离；active 由 app.js 的
+   controlsIdle 状态驱动，任意操作（capture 活动监听）立即淡入恢复。 */
+.player-overlay:not(.is-cinema) .player-track-panel,
+.player-overlay:not(.is-cinema) .player-controls { transition: opacity .28s ease; }
+.player-overlay.controls-idle:not(.is-cinema) .player-track-panel,
+.player-overlay.controls-idle:not(.is-cinema) .player-controls {
+  opacity: 0; pointer-events: none;
+}
+
 /* ===== v1.30.0 播放器目录按钮 + 多级目录选择框 ===== */
 .psb-dir-picker {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;

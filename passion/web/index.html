@@ -2076,7 +2076,8 @@
 
     <!-- ============ 视频观看播放器（页面内全屏 + 右侧播放列表） ============ -->
     <div class="player-overlay" v-if="dlgPlayer.visible"
-         :class="{ 'is-cinema': dlgPlayer.cinema, 'ui-hidden': dlgPlayer.cinema && !dlgPlayer.uiVisible }">
+         :class="{ 'is-cinema': dlgPlayer.cinema, 'ui-hidden': dlgPlayer.cinema && !dlgPlayer.uiVisible,
+                   'controls-idle': !dlgPlayer.cinema && dlgPlayer.controlsIdle }">
       <div class="player-stage-wrap">
         <div class="player-head">
           <span class="player-head-title" :title="dlgPlayer.current ? (dlgPlayer.current.title || dlgPlayer.current.file) : ''">
@@ -2220,6 +2221,8 @@
             <div class="ptrack-toolbar">
               <button type="button" class="pt-btn primary" :disabled="dlgPlayer.skip.regions.length >= 10 || !dlgPlayer.duration"
                       @click="skipAddRegion" title="在当前红线位置新增一个 30 秒的跳过区域（最多 10 个；位置冲突时自动顺延）">＋ 添加跳过区域</button>
+              <button type="button" class="pt-btn" @click="skipClearConfig"
+                      title="清空当前所有跳过区域，并设为「不使用任何跳过配置」（重新打开或切换下一集都保持无跳过）">清空配置</button>
               <button type="button" class="pt-btn" @click="skipOpenConfigs" title="选用已保存的跳过区域配置">选择已有配置</button>
               <button type="button" class="pt-btn" @click="skipOpenSave"
                       :title="dlgPlayer.skip.currentConfigId ? '更新当前配置，或另存为新配置' : '把当前轨道上的区域保存为一个新配置'">

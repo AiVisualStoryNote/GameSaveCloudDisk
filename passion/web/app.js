@@ -99,6 +99,9 @@ const SKIP_ADD_LEN = 30;
 /* 手动定位 / 拖拽红线时距视频末尾保留的余量（秒）：
    currentTime 精确等于 duration 会立即触发 ended，导致列表播放误切下一集（Video.js 同样做了此保护） */
 const SCRUB_END_GUARD = 0.05;
+/* v1.69.0 非全屏进度条区域无操作自动隐藏延时（毫秒）。
+   与全屏影院的 3 秒空闲独立，仅控制 .player-track-panel + .player-controls 的淡出。 */
+const PLAYER_CONTROLS_IDLE_MS = 8000;
 
 async function api(method, url, body) {
   const opt = { method, headers: { 'Content-Type': 'application/json' } };
@@ -392,6 +395,8 @@ const AppRoot = {
         castSync: false,            // 当前选中集由投屏同步驱动：本地 video 暂停、不自动加载
         uiVisible: true,            // 影院模式下 UI 是否可见（空闲 3 秒后隐藏）
         _idleTimer: null,           // 影院空闲计时器
+        controlsIdle: false,        // v1.69.0 非全屏下进度条区域是否因无操作隐藏（空闲 8 秒）
+        _controlsIdleTimer: null,   // v1.69.0 非全屏进度条空闲计时器（与影院 _idleTimer 完全隔离）
         _cinemaExitAt: 0,           // 最近一次退出全屏时间戳（避免 Esc 误关播放器）
         _timer: null, _dragIdx: -1, _overIdx: -1,
         /* 目录 / 来源切换（本地同步目录、三家云盘备份目录） */
@@ -2357,9 +2362,14 @@ const AppRoot = {
       if (on) {
         if (this._cinemaFsHandler) return;
         this._cinemaFsHandler = () => this.playerCinemaSync();
-        this._cinemaActivityHandler = () => this.playerCinemaActivity();
+        // capture 阶段监听两类活动：全屏影院 UI 显隐 + 非全屏进度条区域空闲显隐。
+        // 两者走各自的计时器与状态（uiVisible/_idleTimer vs controlsIdle/_controlsIdleTimer），
+        // 由 handler 内部按当前是否全屏分流，互不干扰。
+        this._cinemaActivityHandler = () => {
+          this.playerCinemaActivity();
+          this.playerControlsActivity();
+        };
         document.addEventListener('fullscreenchange', this._cinemaFsHandler);
-        // capture 阶段监听：全屏元素内部、控制条内部的活动都能捕获到
         events.forEach((t) => document.addEventListener(t, this._cinemaActivityHandler, true));
       } else {
         if (this._cinemaFsHandler) {
@@ -2370,6 +2380,8 @@ const AppRoot = {
         }
         clearTimeout(d._idleTimer);
         d._idleTimer = null; d.cinema = false; d.cinemaFallback = false; d.uiVisible = true;
+        clearTimeout(d._controlsIdleTimer);
+        d._controlsIdleTimer = null; d.controlsIdle = false;
       }
     },
     playerCinemaSync() {
@@ -2382,11 +2394,17 @@ const AppRoot = {
       d.cinemaFallback = false;
       if (isOurs) {
         d.uiVisible = true;
+        // v1.69.0：进入全屏时清除非全屏进度条空闲计时，两套显隐逻辑不叠加
+        clearTimeout(d._controlsIdleTimer);
+        d._controlsIdleTimer = null; d.controlsIdle = false;
         this.playerCinemaArm();
       } else {
         clearTimeout(d._idleTimer);
         d._idleTimer = null; d.uiVisible = true;
         d._cinemaExitAt = Date.now();
+        // v1.69.0：回到非全屏状态，重置并重新启动进度条区域 8 秒空闲隐藏计时
+        d.controlsIdle = false;
+        this.playerControlsArm();
         // 退出原生/自定义全屏后解除横屏锁定，避免影响后续页面浏览
         if (!document.fullscreenElement) this.playerUnlockOrientation();
       }
@@ -2403,6 +2421,27 @@ const AppRoot = {
       d._idleTimer = setTimeout(() => {
         if (d.cinema && d.visible) d.uiVisible = false;
       }, 3000);
+    },
+    /* ---------- v1.69.0 非全屏进度条区域：无操作 8 秒自动隐藏，任意操作立即恢复 ---------- */
+    // 与全屏影院 uiVisible 完全隔离：仅非全屏（!cinema && !cinemaFallback）且已就绪时生效。
+    // 隐藏的只是 .player-track-panel（跳过轨道）+ .player-controls（播放控制条）这块「进度条区域」，
+    // 视频画面、标题栏、视频列表按钮都不动；任何操作由 playerBindCinema 的 capture 监听触发恢复。
+    playerControlsActivity() {
+      const d = this.dlgPlayer;
+      if (!d.visible || d.cinema || d.cinemaFallback) return;
+      // 任意操作：立即显示进度条区域，并重新开始 8 秒倒计时
+      if (d.controlsIdle) d.controlsIdle = false;
+      this.playerControlsArm();
+    },
+    playerControlsArm() {
+      const d = this.dlgPlayer;
+      clearTimeout(d._controlsIdleTimer);
+      d._controlsIdleTimer = null;
+      // 未就绪 / 全屏时不启动非全屏隐藏计时
+      if (!d.visible || d.cinema || d.cinemaFallback || !d.ready) return;
+      d._controlsIdleTimer = setTimeout(() => {
+        if (d.visible && !d.cinema && !d.cinemaFallback && d.ready) d.controlsIdle = true;
+      }, PLAYER_CONTROLS_IDLE_MS);
     },
     /* 文件已丢失的条目：列表播放 / 列表循环播放自动跳过 */
     playerPlayable(it) { return !!it && it.exists !== false; },
@@ -2644,6 +2683,9 @@ const AppRoot = {
       }
       d._pendingTime = 0;
       this.skipOnMetaReady();   // v1.38.0：套用使用中配置 + 开头跳过区域直接从末点起播
+      // v1.69.0：视频就绪后启动非全屏进度条区域 8 秒空闲隐藏计时（全屏时 playerControlsArm 内部会跳过）
+      d.controlsIdle = false;
+      this.playerControlsArm();
     },
     playerOnError() {
       const d = this.dlgPlayer;
@@ -3223,6 +3265,35 @@ const AppRoot = {
       } catch (e) {
         ElMessage.error(e.message || '取消使用中失败');
       } finally { c.busy = false; }
+    },
+    /* v1.69.0「清空配置」：把当前轨道的跳过区域全部移除，相当于选用「没有任何跳过区域」的状态。
+       与「取消使用中配置」不同——后者只解除自动套用、轨道区域仍保留；这里连当前区域一并清空。
+       持久化走后端 active_id=''（set_active 会落盘）：这样重新打开播放器、切换下一集时，
+       skipOnMetaReady → skipApplyActiveConfig 找不到使用中配置，regions 保持空，清空状态得以延续；
+       若下次改用某个已有配置，active_id 写回该 id，则照旧自动套用。已有配置本身绝不被删除/修改，
+       「保存 / 更新配置」仍要求 regions 非空（见 skipOpenSave），逻辑不变。 */
+    async skipClearConfig() {
+      const d = this.dlgPlayer, s = d.skip;
+      // 1) 立即清空当前轨道运行时状态（先做，确保点击必有反馈，不受网络影响）
+      this.skipCleanupDrag();
+      s.regions = [];
+      s.selectedId = '';
+      s.currentConfigId = '';
+      s.currentConfigName = '';
+      s.dirty = false;
+      s.propsVisible = false;
+      s._settleUntil = Date.now() + SKIP_SETTLE_MS;
+      s._appliedKey = d.current ? this.playerKeyOf(d.current) : '';  // 同一视频不再重复套用
+      // 2) 持久化「不使用任何跳过配置」
+      try {
+        const j = await api('POST', '/api/app/skip-configs/active', { id: '' });
+        s.activeId = j.active_id || '';
+        this.dlgSkipConfigs.activeId = s.activeId;
+        ElMessage.success('已清空跳过区域，之后播放其他视频也不会套用跳过配置');
+      } catch (e) {
+        // 运行时已清空；持久化失败单独提示，用户下次进同一对话框仍为空
+        ElMessage.warning('当前跳过区域已清空，但保存「不使用配置」状态失败：' + (e.message || '未知错误'));
+      }
     },
     skipAskDelete(c) {
       this.dlgSkipConfigs.deleteTarget = c;
