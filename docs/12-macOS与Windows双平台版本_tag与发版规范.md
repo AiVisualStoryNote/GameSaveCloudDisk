@@ -661,6 +661,87 @@ def _collect_assets(...):
    ```
    （已推送的提交不改写历史。）
 
+### 12.9 v1.65.0 / v1.66.0 macOS 兼容复核与发版记录（2026-12-14）
+
+#### 12.9.1 结论速览
+
+| 版本 | 新功能 | macOS 是否需要改代码 | 结论 |
+|---|---|---|---|
+| 1.65.0 | 通用模式 TS 分片列表解析合并（接口发现 / POST 回退 / AES-128 / 转 MP4） | **不需要** | 纯标准库 + 随包 `cryptography` + 平台化 `ffmpeg_path()`，Mac 端到端实测通过 |
+| 1.66.0 | 局域网访问、移动端竖屏适配、手机端投屏修复 | **需要（3 处，均在平台判定分支内）** | 见 12.9.3；Windows 行为逐字未变 |
+
+最终发布物：`DLVPlayer_macOS_v1.66.0_arm64.zip`（52.62 MiB）+ `SHA256SUMS_v1.66.0_macos_arm64.txt`，
+追加到既有 `v1.66.0` Release；4 个插件包**只留本地** `mac_release/out/plugins/`。
+
+#### 12.9.2 1.65.0 复核：为什么 Mac 不用改
+
+| 关键点 | 结论（代码位置） |
+|---|---|
+| AES-128 解密 | 依赖 `cryptography`，已在 `passion/requirements.txt` 锁定 46.0.3，且 `mac_release/pack_macos.py` 的必需依赖清单包含它 → 随包可用 |
+| 转封装 MP4 | `engine.ffmpeg_path()` → `platform_compat.ffmpeg_candidates()` → 优先 `mac_ffmpeg_binary()`，再插件目录 / Homebrew / PATH；缺失时降级保留 TS，不影响下载成功 |
+| 网络层 | 全部 `urllib.request`（标准库），不走 `curl_cffi`；无 `winreg` / `os.startfile` / 依赖 `CREATE_NO_WINDOW`（POSIX 下 `creationflags=0` 合法） |
+| 文件落盘 | `tempfile.mkstemp` + `os.replace` 原子转正，macOS 同卷重命名可用 |
+| 文件名 | `store.sanitize_name()` 用 Windows 非法字符集，对 macOS 属「过度清洗但安全」 |
+
+实测（同一脚本跑两遍：开发 venv 与**包内自带 python**）：
+
+- 场景 A：HLS master 选流 + AES-128 加密分片 → 解密剥 PKCS#7 → 合并 **88360 B，字节级与原始 TS 完全一致、188 对齐余数 0**，`remux_ts_to_mp4` 产出 4.04s MP4（video=h264 / audio=aac，解码返回码 0）；
+- 场景 B：页面无媒体标签 → 仅接受 POST 的播放接口 → `x-cdn-auth` 透传 → JSON TS 列表 → 合并字节级一致。
+- 回归脚本已入库：`mac_release/test_generic_web_macos.py`（自带 mock 服务，仓库内或解压后包根均可运行）。
+
+#### 12.9.3 1.66.0 复核：Mac 侧到底改了什么
+
+**（1）更新渠道与选包（真问题，非新功能本身）**
+
+实测 `www.winvpet.top/api/gscd-release/latest` **只镜像 Windows 资产**。Mac 客户端若先走代理，
+`_collect_assets()` 会回退到 `GameSaveCloudDisk_v*.zip`，解压后顶层目录不符 → 安装必然失败；即使不失败，
+`_asset_entry()` 还会把下载地址重写成代理端点（代理无此资产，必 404）。修复（提交 `e43de9b`）：
+
+- `_query_release()`：macOS 改为「GitHub 直连优先、代理兜底」；Windows 顺序不变；
+- `_collect_assets()`：macOS **不再跨平台回退**，无本平台包时返回空并由 `check_latest()` 给出明确 message；
+- `_is_own_package()`：mac 包再按 `machine_arch()` 过滤（为将来 arm64 / x86_64 双资产铺路）；
+- `_asset_entry()`：mac 不把 GitHub 下载地址重写为代理端点。
+
+**（2）防火墙 / 本地网络提示**：`passion/netinfo.py` 原文案是 Windows 的「专用网络」，
+mac 改为「系统设置 → 隐私与安全性 → 本地网络，允许 Python/终端；或在防火墙中允许传入连接」。
+macOS 15+ 首次监听局域网会弹授权框，若曾拒绝需手动打开——这条提示是刚需。
+
+**（3）启动脚本对齐**：`一键启动_mac.command` 在「服务已在运行」分支补调 `netinfo.py --port 8765`，
+与 Windows `一键启动.bat` 行为一致（此前只打印回环地址）。
+
+**（4）附带修复**：手机经 `http://192.168.x.x` 访问属非安全上下文，`navigator.clipboard` 为 `undefined`，
+`showErrDialog()` 直接调用会抛 TypeError（既不复制也无提示）→ 判空后降级 `execCommand('copy')`，桌面端路径不变。
+
+#### 12.9.4 实测核验记录（全部在解压后的包内执行）
+
+| 项 | 方法 | 结果 |
+|---|---|---|
+| 局域网监听 | 包内 `run.py`（临时端口 8797 / 8798） | `*:port LISTEN`；手机视角 `http://192.168.31.140:port/` 返回 200 |
+| 仅本机模式 | `GSCD_BIND_HOST=127.0.0.1` | 只监听 `127.0.0.1`，局域网连接被拒，横幅显示「已关闭」 |
+| 地址探测 | `netinfo.lan_ipv4_addresses()` / `dlna.local_ips()` | 均返回 `192.168.31.140` |
+| 投屏媒体服务 | 插件包内 `media_server.py` + 模拟上游（支持 Range） | LAN bind OK、`Range 206` 内容一致、全量一致、非法 origin 拒绝、本机主机名放行 |
+| 移动端布局 | 无头 Chrome（iPhone UA，390×844） | 出现左上「项目」抽屉按钮与移动端空态文案；1440×900 桌面布局不变 |
+| 1.65 功能回归 | 包内 python 跑 `test_generic_web_macos.py` | 两场景全部断言通过 |
+| 旧客户端升级 | 伪装 1.64.0 Mac 客户端调 `check_latest()` | `source=github`、`asset=DLVPlayer_macOS_v1.66.0_arm64.zip`、URL 为 GitHub 原址、`can_auto_update=true` |
+
+#### 12.9.5 执行结果
+
+| 项 | 结果 |
+|---|---|
+| 版本号 | `1.66.0`（未升），`.versions/1.66.0.json` 由 Windows 侧提供，Mac 未改 |
+| 提交 | `e43de9b`（更新链路，1.65 期间）、`a8aef73`（回归脚本）、`0b1d250`（剪贴板兜底）、`08aefc9`（Mac 提示与脚本） |
+| Tag | `v1.66.0` → `2fdcade`（Windows 发布点，未动）；`v1.66.0-macos` → `08aefc9`；`v1.65.0-macos` → `a8aef73`（仅代码标记） |
+| Release | `v1.66.0`（id `481081800`）追加 `DLVPlayer_macOS_v1.66.0_arm64.zip`（55,180,836 B，sha256 `bfdbd143…`）+ `SHA256SUMS_v1.66.0_macos_arm64.txt`；未改说明、未新建 Release、**无插件包** |
+| 线上复核 | Windows→`GameSaveCloudDisk_v1.66.0.zip`、macOS→`DLVPlayer_macOS_v1.66.0_arm64.zip`；云端 digest 与本地一致；`latest` 仍 `v1.66.0`；`v1.66.0-macos` 无 Release（404） |
+
+#### 12.9.6 遗留
+
+1. **v1.65.0 无 Mac 资产**：Windows 先发 1.65.0，Mac 打包完成时 1.66.0 已发布，故直接发 1.66.0；
+   `v1.65.0-macos` 仅作代码标记点（与 `v1.64.0-macos` 语义不同，后者有资产）。
+2. **代理侧若要支持 Mac 自动更新**，需透出 `DLVPlayer_macOS_*`；代码已按「直连优先、代理兜底」写好，代理支持后无需再改。
+3. Intel（x86_64）包、`.app` 打包与签名公证仍未做。
+4. macOS 真机首次监听局域网会要求「本地网络」授权（用户侧一次性操作，已写入 docs/11）。
+
 ---
 
 ## 附录 A · 权威依据
