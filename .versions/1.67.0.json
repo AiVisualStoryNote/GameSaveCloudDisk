@@ -1,0 +1,37 @@
+{
+  "version": "1.67.0",
+  "date": "2026-12-14",
+  "title": "Windows 与 macOS 版本对齐 1.67.0，修复局域网下复制错误信息失败",
+  "summary": "本版是双平台版本线对齐版：macOS 侧 v1.66.1 的跨平台共享改动（平台能力判定收敛到 platform_compat、插件列表/安装/落盘/本地 ZIP 四层平台过滤、插件说明按服务端平台标记分流、局域网防火墙提示按系统分流）已并入主干，Windows 侧逐一复核为零影响——plugin_supported() 在 Windows 恒为 True，四层过滤全部是空分支；插件按钮 tooltip、插件管理说明、导出说明的 Windows 文案逐字保留在原 v-else 分支；mac_release/test_plugin_platform_filter.py 的 17 项断言里专门有三条验证「Windows 列表与改造前完全一致」「Windows dlss5 仍可见且可勾选」「Windows sources.platform == windows」，全部通过。Windows 侧唯一的可见改进是手机/平板经局域网 http 访问时（非安全上下文，navigator.clipboard 为 undefined）「复制错误信息」不再静默失败：先判空，再降级到 execCommand 兜底，仍失败才提示手动复制。plugins/ 自 v1.66.0 起零改动，插件版本号与插件包全部复用，不产生新插件包。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "修复局域网 http 访问下「复制错误信息」失败：手机经 http://192.168.x.x 打开属于非安全上下文，navigator.clipboard 为 undefined，原代码在 then 里直接调用会抛 TypeError 且静默不提示。改为先判空、失败后降级用临时 textarea + document.execCommand('copy') 兜底，仍失败才提示手动复制；桌面端 localhost 为安全上下文，走原 clipboard 路径，行为不变"
+    },
+    {
+      "type": "refactor",
+      "desc": "同步 macOS v1.66.1 的跨平台能力收敛（对 Windows 零影响）：插件安装链路统一走 platform_compat.plugin_supported(pid)，Windows 恒返 True 因而四层过滤（列表 / start 请求 / 下载落盘 / 本地 ZIP 手动安装）均为空分支；/api/plugins/install/sources 新增 platform 字段（Windows 为 windows），前端插件说明、左栏 tooltip、导出说明按该字段分流，Windows 文案逐字保留"
+    },
+    {
+      "type": "refactor",
+      "desc": "局域网防火墙提示按系统分流：netinfo._firewall_hint() 在 macOS 给出「隐私与安全性 → 本地网络」指引，Windows 保持原文案「首次访问若被防火墙拦截，请允许本程序的“专用网络”访问」逐字不变"
+    },
+    {
+      "type": "chore",
+      "desc": "版本线对齐：Windows 与 macOS 统一到 1.67.0，避免 macOS 的 1.66.1 补丁版本号在 Windows 侧无产物却显示在界面上；plugins/ 自 v1.66.0 起未改动，cast_tv / dlss5 保持 1.66.0，ffmpeg / iqiyi / kpkuang 保持原版本，插件包全部复用"
+    }
+  ],
+  "files": [
+    "passion/app/core/plugin_install.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/netinfo.py",
+    "mac_release/pack_macos.py",
+    "mac_release/test_plugin_platform_filter.py",
+    "AGENTS.md",
+    "docs/11-macOS安装与使用说明.md",
+    "docs/12-macOS与Windows双平台版本_tag与发版规范.md",
+    "README.md",
+    ".versions/1.67.0.json"
+  ]
+}
