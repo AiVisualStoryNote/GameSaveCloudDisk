@@ -222,21 +222,49 @@ def _asset_entry(a: dict, latest: str, source: str) -> dict:
     }
 
 
+def _is_own_package(name: str) -> bool:
+    """判断该资产是否是**本平台**的工具包。
+
+    同一个 Release 会同时挂 Windows 与 macOS 两个工具包，而 GitHub 返回的
+    ``assets`` 是**按文件名升序**排列的：``DLVPlayer_macOS_*``（D）排在
+    ``GameSaveCloudDisk_*``（G）之前。若仍按「取第一个 .zip」，Windows 客户端
+    会拿到 Mac 包（解压后顶层目录不符，安装校验失败）。因此先按平台特征精确挑包。
+    """
+    low = name.lower()
+    if not low.endswith(".zip"):
+        return False
+    is_mac_pkg = "macos" in low
+    if platform_compat.IS_MAC:
+        return is_mac_pkg
+    # Windows：包名形如 GameSaveCloudDisk_v<版本>.zip，且不带 macos 标记
+    return (not is_mac_pkg) and low.startswith("gamesaveclouddisk_v")
+
+
 def _collect_assets(payload: dict, latest: str, source: str) -> list:
     """收集升级包资产：优先单个完整 ZIP，否则按序号收集 .zip.NNN 分卷。
 
     v1.49.0：发布包约 475 MiB，单文件上传 / 下载易中断，因此 Release 支持分卷
     （GameSaveCloudDisk_vX.Y.Z.zip.001…）。客户端两种形态通吃，自动合并后解压。
+
+    多平台：优先取「本平台」的完整 ZIP（见 ``_is_own_package``）；若 Release 里
+    没有任何本平台特征（旧版本只有一个包的情况），回退为「第一个 .zip」，
+    与历史行为完全一致。
     """
     whole = None
+    fallback = None
     parts = []
     for a in payload.get("assets") or []:
         name = str(a.get("name") or "")
         low = name.lower()
         if low.endswith(".zip"):
-            whole = whole or _asset_entry(a, latest, source)
+            if fallback is None:
+                fallback = _asset_entry(a, latest, source)
+            if whole is None and _is_own_package(name):
+                whole = _asset_entry(a, latest, source)
         elif re.search(r"\.zip\.\d{3,4}$", low):
             parts.append(_asset_entry(a, latest, source))
+    if whole is None:
+        whole = fallback
     if whole:
         return [whole]
     parts.sort(key=lambda x: x["name"])
