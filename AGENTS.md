@@ -45,6 +45,7 @@
 
 - scope 可选，常用：`api` / `core` / `web` / `docs` / `version`
 - 多内容提交用 body 列要点（每行一个 `- ` 条目），版本发布提交在 body 注明版本号并指向 `.versions/` 记录
+- **开发前必先拉取（强制）**：任何功能开发 / 修复开工前，先 `git stash push -u`（若有未提交改动）→ `git pull --ff-only origin main` → `git stash pop`，确认已拉到 `origin/main` 最新代码再动手修改，随后再提交；禁止在过期基线上开发后才发现冲突。多端（Windows / macOS）都可能推送代码，务必先拉后改
 - **提交前流程**：① 读本文件；② `git status` 确认不含用户数据；③ `node --check passion/web/app.js`（若改了前端）；④ 服务健康检查通过后才提交
 - 一次提交聚焦一个主题；版本文件随对应功能一起提交
 - **单远程（强制）**：仅 `origin` = GitHub 一个远程；每次提交后执行 `git push origin main`。**Gitee 远程已被移除并永久弃用**：禁止新增 `gitee` 远程、禁止向其推送任何分支 / tag / Release

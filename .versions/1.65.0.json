@@ -1,0 +1,47 @@
+{
+  "version": "1.65.0",
+  "date": "2026-12-14",
+  "title": "通用模式新增 TS 分片列表解析合并方案，修复任务历史勾选",
+  "summary": "通用模式此前只识别页面里直接出现的 video/source/og:video/媒体链接，遇到资源靠接口获取、页面无媒体标签的站点直接返回 skip；实测发现这类站点的播放接口多用 POST JSON 且需要 CDN 自定义鉴权头，旧方案一律 GET 导致接口根本拿不到。本版新增「TS 分片列表解析合并方案」：从 HTML 内联/同源脚本提取接口线索、结合页面 ID 生成常见播放接口模板，GET 不通自动改 POST JSON，递归扫描接口 JSON 提取 m3u8 / TS 分片列表 / 媒体直链，并把 id、timestamp、key、auth 等参数与 CDN 鉴权头透传到后续请求；支持 master 选最高码率与 AES-128 加密逐片解密，分片按 RFC 8216 剥离 PKCS#7 填充后再拼接，保证 MPEG-TS 188 字节包对齐；下载完成自动用 FFmpeg 无损重封装成 MP4，播放器和网盘都能直接打开。另修复三个网盘「任务历史 → 下载历史 / 收藏夹」列表因每次渲染生成新数组而无法勾选、无法删除的问题。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "通用模式新增 TS 分片列表解析合并方案：从页面内联与同源外链脚本自动发现播放接口（接口名不写死，靠内容特征识别），用页面 query 里的数字 ID 生成常见播放接口模板，按关键词打分、限深 3 层 / 20 次请求做广度探测；递归扫描接口 JSON，识别 m3u8 链接、内嵌播放列表、TS 分片数组与媒体直链，并把 id/timestamp/key/auth 等 token 转发到下一跳；yt-dlp 解析不出时自动兜底，专用平台不受影响"
+    },
+    {
+      "type": "fix",
+      "desc": "接口探测支持 POST JSON：实测播放接口只接受 POST、GET 返回 405，现每个候选 GET 失败后自动 POST 回退（带已知 id/timestamp 参数），并用 application/json 请求头；从接口响应递归提取 authKey/authValue/app，作为 x-cdn-auth / x-cdn-app 透传给 m3u8、key 与分片请求"
+    },
+    {
+      "type": "fix",
+      "desc": "AES-128 分片解密后剥离 PKCS#7 填充：旧版按 256KB 数据块边解密边写，把每个分片末尾的 1~16 字节填充拼进 TS，实测 131 万个 188 字节包中有 126 万个不同步，导致 ffmpeg 报 ADTS 头错误、播放器无法解码；改为按完整分片解密、仅在末尾 pad 个字节全部等于 pad 时剥离，再顺序合并，实测对齐错误降为 0"
+    },
+    {
+      "type": "fix",
+      "desc": "下载完成后自动无损转 MP4：合并出的 TS 虽已修复对齐，但浏览器 video 标签与部分网盘不支持 TS 容器；新增 remux_ts_to_mp4 用 ffmpeg -c copy + faststart 秒级重封装（不重编码、不损画质），写 .part 原子转正并清理中间 TS，失败时保留原 TS 不影响下载成功；方案抽屉与 API 预览同步显示「AES-128 · N 分片」"
+    },
+    {
+      "type": "fix",
+      "desc": "修复任务历史列表无法勾选与删除：模板里 :data 直接调用 dlHistPage()/dlFavPage()，每次勾选触发重渲染都会生成新数组，Element Plus 表格检测到 data 引用变化即清空 selection；改为 computed 缓存 dlHistPageRows/dlFavPageRows，下载历史与收藏夹页签均可正常多选并删除"
+    },
+    {
+      "type": "docs",
+      "desc": "AGENTS.md 新增强制规范：任何功能开发 / 修复开工前先 stash → git pull --ff-only origin main → stash pop，确认拉到最新代码再动手，避免多端提交产生冲突；README 顶部版本徽章与当前版本行同步 v1.65.0，功能特性补充 TS 分片方案说明"
+    },
+    {
+      "type": "test",
+      "desc": "本地 mock（POST-only 接口 + 强制 CDN 头 + PKCS#7 加密分片）10/10 通过；真实地址完整下载 235MB / 50 秒，TS 包对齐错误从 126 万降为 0、ffmpeg 转 MP4 成功；无头浏览器实测历史列表连选两行后勾选数为 1、2 且删除按钮可用；py_compile 与 node --check 通过"
+    }
+  ],
+  "files": [
+    "passion/app/core/downloader/generic_web.py",
+    "passion/app/core/downloader/engine.py",
+    "passion/app/core/downloader/schemes.py",
+    "passion/app/api/downloader.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "AGENTS.md",
+    "README.md",
+    ".versions/1.65.0.json"
+  ]
+}

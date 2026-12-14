@@ -1,5 +1,6 @@
 """下载器 API：设置 / 平台凭证 / 下载子目录 / 下载任务 / URL 历史 / 下载记录。"""
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -266,6 +267,52 @@ def _plugin_fields(name: str, cloud: str, platform: str) -> dict:
     return {}
 
 
+def _generic_web_info(url: str) -> dict | None:
+    """通用模式下 yt-dlp 失败时，用 TS 分片列表解析合并方案解析接口链/直链。
+
+    返回与 video_info 相同结构的 info；不适用时返回 None。
+    """
+    from ..core.downloader import generic_web
+
+    plan = generic_web.resolve(url, timeout=30)
+    if plan.get("status") != "ok":
+        return None
+    media_url = plan["media_url"]
+    title = (plan.get("title") or "").strip() or Path(urlsplit(media_url).path).name or "未命名视频"
+    ext = str(plan.get("ext") or "").lstrip(".")
+    playlist = plan.get("playlist") or {}
+    segments = playlist.get("segments") or 0
+    encrypted = bool(playlist.get("encrypted"))
+    label = "TS 分片" if plan.get("kind") == "ts_list" else "HLS"
+    if encrypted:
+        label += " · AES-128"
+    return {
+        "title": title[:200],
+        "uploader": "",
+        "duration": 0,
+        "thumbnail": "",
+        "webpage_url": plan.get("page_url") or url,
+        "direct_url": media_url[:2000],
+        "ext": ext,
+        "resolution": f"{label} · {segments} 分片" if segments else label,
+        "scheme": "generic_web",
+    }
+
+
+def _generic_web_list(url: str) -> dict | None:
+    """普通列表兜底失败时，用通用解析方案解析页面里的媒体链接 / 单视频接口链。"""
+    from ..core.downloader import generic_web
+
+    result = generic_web.resolve_list(url, timeout=30)
+    if not result:
+        return None
+    return {
+        "kind": "generic_web", "title": result["title"],
+        "videos": result["videos"], "has_more": False,
+        "context": {"url": url, "generic_web": True},
+    }
+
+
 def _pluginize(start_url: str, items, fields: dict):
     """v1.36.0：把命中插件的「页面地址」转成插件返回的真实媒体直链。
 
@@ -413,11 +460,25 @@ def parse_list(name: str, cloud: str, body: dict):
     if platform not in PLATFORMS:
         platform = detect_platform(url) or ""
     cookiefile = None
+    flat_error: Exception | None = None
     try:
         fields, cookiefile = _list_credentials(name, cloud, platform)
         kind = list_sources.detect_list_kind(url) or {"kind": "flat", "url": url}
-        result = list_sources.preview(kind, cookies=fields, cookiefile=cookiefile)
-        return {"result": result}
+        if kind.get("kind") != "flat" or platform:
+            # 专用列表（平台 / 插件）保持原链路，不被通用方案覆盖
+            return {"result": list_sources.preview(kind, cookies=fields, cookiefile=cookiefile)}
+        try:
+            result = list_sources.preview(kind, cookies=fields, cookiefile=cookiefile)
+            if result.get("videos"):
+                return {"result": result}
+            flat_error = ListSourceError("通用列表解析未找到视频条目")
+        except ListSourceError as exc:
+            flat_error = exc
+        # vNext：通用模式下的 flat 兜底失败 → 用 download_video.py 方案解析页面媒体链接
+        generic = _generic_web_list(url)
+        if generic and generic.get("videos"):
+            return {"result": generic}
+        raise flat_error or ListSourceError("未解析到任何视频条目")
     except ListSourceError as e:
         raise HTTPException(status_code=400, detail={"code": "LIST_SOURCE_ERROR", "message": str(e)})
     except Exception as e:  # noqa: BLE001
@@ -525,10 +586,20 @@ def video_info(name: str, cloud: str, body: dict):
             "resolution": str(entry.get("resolution") or ""),
         }}
     except HTTPException:
+        # vNext：通用模式（platform 为空）下 yt-dlp 未解析出条目 → download_video.py 方案兜底
+        generic = _generic_web_info(url) if not platform else None
+        if generic:
+            return {"info": generic}
         raise
     except yt_dlp.utils.DownloadError as e:  # noqa: BLE001
+        generic = _generic_web_info(url) if not platform else None
+        if generic:
+            return {"info": generic}
         raise HTTPException(status_code=400, detail={"code": "VIDEO_INFO_ERROR", "message": _friendly_error(e)})
     except Exception as e:  # noqa: BLE001
+        generic = _generic_web_info(url) if not platform else None
+        if generic:
+            return {"info": generic}
         raise HTTPException(status_code=500, detail={"code": "VIDEO_INFO_ERROR", "message": str(e)[:300]})
     finally:
         if cookiefile:

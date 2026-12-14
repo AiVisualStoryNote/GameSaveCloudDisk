@@ -483,6 +483,15 @@ const AppRoot = {
     histPageXunlei() {
       return this.histPage('xunlei');
     },
+    /* 任务历史抽屉：下载历史 / 收藏夹当前页数据用 computed 稳定缓存。
+       直接在模板里写 dlHistPage()/dlFavPage() 会在每次勾选触发重渲染时返回新数组，
+       el-table 检测到 data 引用变化后清空 selection，导致「无法勾选、无法删除」。 */
+    dlHistPageRows() {
+      return this.dlHistPage();
+    },
+    dlFavPageRows() {
+      return this.dlFavPage();
+    },
     /* v1.49.0 更新渠道：当前选中渠道 / 是否可用 / 提示文案 */
     currentUpdateSource() {
       return (this.dlgUpdate.sources || []).find((x) => x.source === this.dlgUpdate.source) || null;

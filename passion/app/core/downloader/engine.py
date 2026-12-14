@@ -250,6 +250,9 @@ class DownloadEngine:
             resolved_platform = platform
         else:
             resolved_platform = detect_platform(url) or ""
+        # vNext：通用模式（未识别具体平台 / 用户显式选「通用」）在 yt-dlp 失败后
+        # 允许用 generic_web（TS 分片列表解析合并方案）兜底解析接口链与 HLS。
+        generic_mode = not bool(resolved_platform)
         job_id = f"dl_{int(time.time())}_{threading.get_ident() % 10000}"
         job = {
             "job_id": job_id,
@@ -257,6 +260,7 @@ class DownloadEngine:
             "cloud": cloud,
             "url": url,
             "platform": resolved_platform or detect_platform(url),
+            "generic_mode": generic_mode,
             "sub_dir": sub_dir,
             "skip_existing": bool(skip_existing),
             "cloud_upload": bool(cloud_upload),
@@ -853,6 +857,14 @@ class DownloadEngine:
                         _safe_unlink(p)
             except OSError:
                 pass
+            # vNext：通用模式下 yt-dlp「不支持 URL / 解析失败」时，用 download_video.py
+            # 方案兜底解析普通网页与完整未加密 HLS；命中即视为成功，不覆盖原异常。
+            if job.get("generic_mode") and not job["cancel"] and not cancel_event.is_set():
+                if self._try_generic_download(
+                    job, item_id, url, directory, rel_dir, cancel_event,
+                    skip_existing, forced_title,
+                ):
+                    return
             raise
 
     def _generate_thumbnail(self, video_path: Path, job: dict, rel_dir: str = ""):
@@ -908,6 +920,110 @@ class DownloadEngine:
             store.save_record(job["project"], job["cloud"], record)
         except Exception:
             pass
+
+    # ---------- TS 分片列表解析合并兜底（generic_web） ----------
+    def _try_generic_download(
+        self, job: dict, item_id: str, page_url: str, directory: Path,
+        rel_dir: str, cancel_event: threading.Event, skip_existing: bool,
+        forced_title,
+    ) -> bool:
+        """yt-dlp 失败后在通用模式下尝试 TS 分片列表解析合并方案。
+
+        先解析页面里的媒体标签与直链；页面不暴露地址时从脚本/接口链发现播放接口，
+        提取 m3u8 或 TS 分片列表；支持 AES-128 加密逐片解密，逐分片写入临时 .part，
+        下载完整后原子转正，避免留下「看起来完整的坏文件」。
+
+        返回 True 表示已成功下载并回填条目；False 表示此方案不适用（调用方保留
+        原异常）。异常在内部吞掉并记录，不覆盖 yt-dlp 的原始错误。
+        """
+        from . import generic_web
+
+        if job["cancel"] or cancel_event.is_set():
+            return False
+        try:
+            plan = generic_web.resolve(page_url, timeout=30)
+            if plan.get("status") != "ok":
+                self._log(job, f"TS 分片解析未命中：{str(plan.get('reason') or '')[:120]}")
+                return False
+            self._log(job, f"TS 分片解析命中（{plan.get('kind')}）：{plan['media_url'][:150]}")
+
+            import hashlib
+
+            short_id = hashlib.md5(page_url.encode("utf-8")).hexdigest()[:10]
+            title = (forced_title or plan.get("title") or "").strip()
+            base = store.sanitize_name(title, "视频标题") if title else "video"
+            ext = str(plan.get("ext") or ".mp4")
+            if not ext.startswith("."):
+                ext = "." + ext
+            output = directory / f"{base} [{short_id}]{ext}"
+
+            def progress(done: int, total: int, seg_index: int, seg_count: int):
+                if job["cancel"] or cancel_event.is_set():
+                    raise generic_web.GenericWebCancelled()
+                pct = round(min(99.9, done * 100 / total), 1) if total else (
+                    round(min(99.9, seg_index * 100 / seg_count), 1) if seg_count else 0.0
+                )
+                self._update_item(
+                    job, item_id, status="downloading", progress=pct,
+                    downloaded_bytes=done, total_bytes=total or 0,
+                    speed=None, eta=None,
+                )
+
+            def cancelled() -> bool:
+                return bool(job["cancel"] or cancel_event.is_set())
+
+            self._update_item(job, item_id, status="extracting", progress=0.0)
+            job["message"] = "TS 分片解析下载中…"
+            before = output.stat().st_size if output.is_file() else None
+            downloaded = generic_web.download(
+                plan, output, progress=progress, cancel=cancelled,
+                skip_existing=skip_existing,
+            )
+            # 合并出的 TS 虽已修复分片填充，但浏览器 <video> 不支持 TS 容器；
+            # 有 ffmpeg 时立即无损重封装成 MP4，播放器/网盘都能直接打开。
+            if downloaded.suffix.lower() == ".ts":
+                ffmpeg = ffmpeg_path()
+                if ffmpeg:
+                    try:
+                        converted = generic_web.remux_ts_to_mp4(downloaded, ffmpeg)
+                        if converted != downloaded:
+                            self._log(job, "TS 已无损转换为 MP4，可直接播放")
+                        downloaded = converted
+                        ext = ".mp4"
+                    except Exception as conv_exc:  # noqa: BLE001 - 转换失败保留原 TS
+                        self._log(job, f"TS 转 MP4 未成功，保留原 TS：{_friendly_error(conv_exc)[:150]}")
+            output = downloaded
+            final_size = output.stat().st_size if output.is_file() else 0
+            if not final_size:
+                return False
+
+            info = {
+                "title": title or Path(urlsplit(plan["media_url"]).path).name or "未命名视频",
+                "extractor_key": "generic_web",
+                "ext": ext.lstrip("."),
+                "webpage_url": page_url,
+            }
+            if ffmpeg_path():
+                self._generate_thumbnail(output, job, rel_dir)
+            self._write_download_record(job, output, page_url, info, forced_title, rel_dir)
+            if skip_existing and before is not None and before == final_size:
+                self._update_item(
+                    job, item_id, status="skipped", progress=100.0,
+                    filename=output.name, total_bytes=final_size,
+                )
+                self._log(job, f"已存在同名文件，跳过：{output.name}")
+            else:
+                self._update_item(
+                    job, item_id, status="completed", progress=100.0,
+                    filename=output.name, total_bytes=final_size,
+                )
+                self._log(job, f"下载完成（TS 分片解析）：{output.name}")
+            return True
+        except generic_web.GenericWebCancelled:
+            raise DownloadCancelled()
+        except Exception as exc:  # noqa: BLE001 - 兜底失败不覆盖 yt-dlp 原始错误
+            self._log(job, f"TS 分片解析下载失败：{_friendly_error(exc)[:200]}")
+            return False
 
     # ---------- 上传阶段 ----------
     def _ensure_remote_dir(self, provider, target_handle: str, name: str) -> str:

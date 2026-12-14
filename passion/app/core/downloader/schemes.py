@@ -34,6 +34,15 @@ SCHEMES: list[dict] = [
         "scopes": ["单视频"],
     },
     {
+        "id": "generic_web",
+        "group": "single",
+        "name": "TS 分片列表解析合并方案",
+        "desc": "通用模式专有兜底：页面不直接暴露视频地址时，自动分析 HTML 与内联/外链脚本里的接口线索，结合页面 ID 发现播放接口（接口名不固定，靠内容特征识别，GET 不通自动改 POST JSON）；递归读取接口 JSON，提取 m3u8 / TS 分片列表 / 媒体直链，并把 id、timestamp、key、auth 等参数转发到下一跳，接口返回的 CDN 鉴权头透传给后续媒体请求。支持完整 m3u8（master 自动选最高码率、AES-128 加密逐片解密）、JSON 分片列表与 HTML5 媒体标签；每个分片解密后剥离 PKCS#7 填充再顺序合并（保证 188 字节 TS 包对齐），全程写 .part 临时文件并原子转正，取消自动清理；合并完成后若可用 FFmpeg 会自动无损重封装成 MP4，方便播放器与网盘直接打开。直播、SAMPLE-AES/DRM、fMP4、BYTERANGE 等无法保证完整性的流会明确拒绝。yt-dlp 无法解析时自动启用。",
+        "match": "页面 JS 调接口获取播放地址的站点；m3u8（含 AES-128 加密）、JSON 格式 TS 分片列表；video/source 标签与 mp4 等直链",
+        "scopes": ["单视频", "普通列表"],
+        "is_new": True,
+    },
+    {
         "id": "youtube_playlist",
         "group": "list",
         "name": "YouTube 播放列表 / 频道 / 搜索",

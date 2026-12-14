@@ -1680,7 +1680,7 @@
             </el-select>
             <el-button size="small" @click="dlHistResetQuery">重置</el-button>
           </div>
-          <el-table :data="dlHistPage()" size="small" :height="drawerDlHistory.tableHeight" empty-text="暂无下载历史（开始一次下载后自动记录）"
+          <el-table :data="dlHistPageRows" size="small" :height="drawerDlHistory.tableHeight" empty-text="暂无下载历史（开始一次下载后自动记录）"
                     @selection-change="drawerDlHistory.urlSelection = $event">
             <el-table-column type="selection" width="42" />
             <el-table-column prop="created_at" label="时间" width="160" />
@@ -1726,7 +1726,7 @@
             </el-select>
             <el-button size="small" @click="dlFavResetQuery">重置</el-button>
           </div>
-          <el-table :data="dlFavPage()" size="small" :height="drawerDlHistory.tableHeight" empty-text="暂无收藏（在下载历史里点「收藏」即可加入）">
+          <el-table :data="dlFavPageRows" size="small" :height="drawerDlHistory.tableHeight" empty-text="暂无收藏（在下载历史里点「收藏」即可加入）">
             <el-table-column label="别名" min-width="150">
               <template #default="{ row }">
                 <button type="button" class="dl-fav-alias" title="点击修改别名" @click="favDialogOpen('rename', row)">{{ row.alias }}</button>
