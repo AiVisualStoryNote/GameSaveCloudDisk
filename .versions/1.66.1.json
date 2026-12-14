@@ -1,0 +1,36 @@
+{
+  "version": "1.66.1",
+  "date": "2026-12-14",
+  "title": "修复 macOS 插件管理误显示 DLSS 5（Windows 专属插件）",
+  "summary": "macOS 版插件管理对话框的说明文字、左栏插件按钮提示与导出说明都写死了「DLSS 5 神经渲染增强 / FFmpeg 转码组件」，与实际能力不符：DLSS 5 依赖 Magpie 私有引擎、D3D12、nvngx_dlssnr.dll 与 gscd_filter.exe，是纯 Windows 逐帧滤镜，macOS 上没有任何可运行路径；FFmpeg 在 macOS 版已随包内置、无需用户安装。同时后端 items() 只对 ffmpeg 做了 macOS 判断，若清单里出现 dlss5（例如把 Windows 打包生成的开发用清单副本放在程序目录），列表会把 DLSS 5 当成待安装项并把按钮拉成「更新插件」。本次把「Windows 专属插件」收敛为单一事实来源 platform_compat.WINDOWS_ONLY_PLUGINS，macOS 侧在列表、安装请求、下载落盘、本地 ZIP 手动安装四层全部排除，Mac 打包脚本自动并入同一集合并在出包后断言；前端文案改为按服务端平台标记分流，Windows 文案逐字不变。本版仅 macOS 有产物，Windows 代码路径与界面文案零改动。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "macOS 插件列表排除 DLSS 5：plugin_install.items() 原先只对 ffmpeg 做 IS_MAC 判断，清单里若含 dlss5（Windows 专属）会被当成 install / upgrade 项。改为统一走 platform_compat.plugin_supported(pid) 判定，Windows 侧该函数恒为 True，列表与按钮态逐字不变；macOS 下 DLSS 5 不再出现，也不再让左栏按钮误报「更新插件」"
+    },
+    {
+      "type": "fix",
+      "desc": "安装入口三层加固（仅 macOS 生效）：start() 对手工构造的 {\"plugins\":[\"dlss5\"]} 直接返回「当前系统（macOS）不支持插件 dlss5」；_worker() 下载循环再判一次，网盘分享目录里 Windows / Mac 插件包混放也不会把 dlss5 落到 plugins/；manual_analyze_saved() 解析出 dlss5 的本地 ZIP 立即拒绝并删除临时包（含 Windows 用户把插件包转给 Mac 用户的场景）"
+    },
+    {
+      "type": "fix",
+      "desc": "插件界面文案按平台分流：插件管理对话框说明、左栏插件按钮 tooltip、导出说明三处不再对 macOS 写死 DLSS 5 / FFmpeg。平台标记由 /api/plugins/install/sources 新增的 platform 字段下发（取服务端 platform_compat.PLATFORM_KEY，不依赖浏览器 UA，避免手机连 Windows 主机时 UA 为 iPhone 被误判），Windows 文案保留在原 v-else 分支逐字不变"
+    },
+    {
+      "type": "refactor",
+      "desc": "Mac 打包脚本排除集合与客户端同源：pack_macos.py 的 MAC_UNSUPPORTED_PLUGINS 自动并入 platform_compat.WINDOWS_ONLY_PLUGINS（读取失败退回静态集合，不中断打包），将来新增 Windows 专属插件不会出现「客户端不显示、Mac 包里却带着」的漏洞；仍保留「含 .exe / .bat 一律跳过」与出包后「清单不得含专属 id、必须恰好 4 个 Mac 插件」的断言"
+    }
+  ],
+  "files": [
+    "passion/app/core/plugin_install.py",
+    "passion/web/index.html",
+    "passion/web/app.js",
+    "mac_release/pack_macos.py",
+    "mac_release/test_plugin_platform_filter.py",
+    "AGENTS.md",
+    "docs/11-macOS安装与使用说明.md",
+    "docs/12-macOS与Windows双平台版本_tag与发版规范.md",
+    "README.md",
+    ".versions/1.66.1.json"
+  ]
+}

@@ -156,6 +156,12 @@ DLVPlayer_macOS_v1.64.0_arm64/
 > 纯 Windows 专属）。这就是「两个系统功能隔离」的具体含义：Windows 打 5 个插件包，
 > Mac 打 4 个，只少 DLSS 5。
 
+> **v1.66.1 起，界面里也不会再出现 DLSS 5**：插件管理对话框的说明文字、左栏插件按钮提示
+> 只列 macOS 实际可用的插件（站点解析；FFmpeg 已内置）。就算把 Windows 的
+> `GameSaveCloudDisk_Plugin_dlss5_v*.zip` 拖进「手动更新」，也会被拒绝并提示
+> 「该插件包（dlss5）为 Windows 专属，macOS 版不支持安装」。Windows 端的插件列表、文案与
+> 安装行为完全不变。
+
 **FFmpeg 插件不用你装**：首次双击 `一键启动_mac.command` 时，终端会打印
 「检查随分发提供的 Mac 专用插件包 → 插件组件适配当前环境，已就绪」，程序自动校验
 平台/架构、二进制 SHA256 与实跑结果后，把 FFmpeg 收纳到

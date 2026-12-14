@@ -173,3 +173,74 @@ python\python.exe release_publish.py --split 0
 
 按钮态：一个都没装 → `install`（「插件安装」）；有 `install`/`upgrade` → `update`（「更新插件」+ 琥珀色闪烁）；
 全部最新 → `idle`（「插件管理」灰显但仍可点进去重装）。
+
+## 9. macOS 平台专属约束（强制，v1.66.1 起）
+
+> 本节只约束 macOS 侧。**Windows 的代码路径与界面文案必须逐字不变**，任何改动都要能用
+> `git diff` 证明 Windows 分支未变（条件分支用 `v-else` 保留原文、后端用 `plugin_supported()` 恒真短路）。
+
+### 9.1 唯一事实来源：`WINDOWS_ONLY_PLUGINS`
+
+`passion/app/core/platform_compat.py`：
+
+| 符号 | 作用 |
+|------|------|
+| `WINDOWS_ONLY_PLUGINS = frozenset({"dlss5"})` | Windows 专属插件 id 集合，**唯一事实来源** |
+| `plugin_supported(pid)` | Windows 恒返回 `True`；macOS 返回 `pid not in WINDOWS_ONLY_PLUGINS` |
+| `PLATFORM_KEY` | `windows` / `macos` / `unsupported`，经接口下发给前端做文案分流 |
+
+**新增 Windows 专属插件时只改这一处**：客户端 4 层过滤与 Mac 打包脚本会自动生效。
+
+### 9.2 为什么 `dlss5` 在 macOS 上必须排除
+
+`plugins/dlss5` 依赖 Magpie Experimental 私有引擎、D3D12、`nvngx_dlssnr.dll`、`gscd_filter.exe`、
+UI Automation 与 Win32 窗口操作，是纯 Windows 的逐帧滤镜。macOS 上没有任何可运行路径：
+装进去只会得到一个永远点不亮的「DLSS 5」按钮，并让左栏按钮误报「有插件可升级」。
+
+### 9.3 客户端四层过滤（缺一不可）
+
+| 层 | 位置 | 行为 |
+|----|------|------|
+| L1 | `plugin_install.py::items()` | 清单中的 Windows 专属插件不进列表（`plugin_supported` 判定），按钮态不再被它拉成 `update` |
+| L2 | `plugin_install.py::start()` | 手工 POST `{"plugins":["dlss5"]}` → 报错「当前系统（macOS）不支持插件 dlss5」 |
+| L3 | `plugin_install.py::_worker()` | 下载循环再判一次：网盘分享目录 Windows / Mac 插件包混放，任何路径都不许落盘 |
+| L4 | `plugin_install.py::manual_analyze_saved()` | 本地 ZIP 手动更新：解析出 `dlss5` 立即拒绝并删除临时包（含 Windows 用户转给 Mac 用户的场景） |
+
+### 9.4 打包侧第 5 层
+
+`mac_release/pack_macos.py`：
+
+- `MAC_UNSUPPORTED_PLUGINS`（静态 `dlss5` + `ffmpeg`）会自动并入 `WINDOWS_ONLY_PLUGINS`，
+  两者取并集后再 `_scan_mac_plugins()`，将来新增专属插件不会漏；
+- 目录内含 `.exe` / `.bat` 的插件一律跳过（兜底防线）；
+- 出包后断言：清单 `platform == macos`、不得含专属 id、必须恰好 4 个 Mac 插件
+  （`cast_tv` / `iqiyi` / `kpkuang` / `ffmpeg_macos_<arch>`）、本体包内不得出现任何 FFmpeg 二进制。
+
+### 9.5 前端文案只能用服务端平台标记
+
+插件管理对话框说明、左栏按钮 tooltip、导出说明按平台分流时：
+
+- 用 `sources().platform`（写入 `dlgPlugin.platform`）或 `osPlatform`；
+- **禁止用 `isMac`**：它初值来自浏览器 UA，手机连 Windows 主机时 UA 是 iPhone，会把 Windows 误判成 macOS；
+- Windows 文案必须逐字保留在原 `v-else` 分支，不得改写。
+
+### 9.6 验收（每次动插件链路都要跑）
+
+```bash
+python mac_release/test_plugin_platform_filter.py    # 列表 / 请求 / 本地 ZIP / 平台标记 共 17 项断言
+python3 mac_release/pack_macos.py                    # 出包并跑脚本自带断言
+unzip -l mac_release/out/DLVPlayer_macOS_v*_arm64.zip | grep -i dlss   # 必须无输出
+```
+
+### 9.7 Mac 专属补丁版本的发布方式（不碰 Windows）
+
+macOS 单独修复、Windows 没有对应版本时（如 `1.66.0 → 1.66.1`）：
+
+1. 版本号**第三位 +1**，只写 `.versions/<新版本>.json` 与 README，不产出 Windows 包；
+2. tag 用 `v<版本>-macos`（annotated），**不建** Windows 式 `v<版本>` 发布点；
+3. Release 必须标 **Pre-release**：GitHub 的 `releases/latest` 会跳过 prerelease，
+   从而保证仍停在旧版的 Windows 客户端不会被引向「只有 Mac 包」的 Release——
+   它们的 `_collect_assets()` 在无本平台资产时会回退取第一个 zip，拿到 Mac 包必然安装失败；
+4. 发布后必须实测更新代理与 `releases/latest` 仍指向旧的 Windows 版本；
+5. 等下一次 Windows 同版本发布，`latest` 自然前移，该 prerelease 转为历史记录，
+   Mac 用户从那条统一 Release 拿到包含本次修复的新版本。
