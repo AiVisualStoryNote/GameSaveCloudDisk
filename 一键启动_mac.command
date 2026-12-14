@@ -79,6 +79,8 @@ if [ "$PROBE" -eq 2 ]; then
 fi
 if [ "$PROBE" -eq 0 ]; then
   echo "[提示] 服务已在运行中，正在打开/聚焦页面..."
+  # 与 Windows 一键启动.bat 对齐：已在运行时也打印本机 / 局域网访问地址
+  "$PY" "$ROOT/passion/netinfo.py" --port 8765
   "$PY" "$ROOT/passion/open_page.py"
   exit 0
 fi

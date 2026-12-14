@@ -10,6 +10,7 @@ import argparse
 import ipaddress
 import os
 import socket
+import sys
 
 # 常见家庭 / 办公局域网网段，按可访问概率排序
 _PREFERRED_NETWORKS = (
@@ -79,6 +80,16 @@ def lan_ipv4_addresses() -> list[str]:
     return [ip for ip, _ in sorted(ranked.items(), key=lambda item: item[1])]
 
 
+def _firewall_hint() -> str:
+    """各平台「手机打不开」时的放行指引（文案必须与实际系统设置项一致）。"""
+    if sys.platform == "darwin":
+        # macOS 15+ 首次监听局域网会弹「允许查找本地网络设备」；若曾点拒绝，
+        # 需去「隐私与安全性 → 本地网络」重新打开；防火墙拦截则允许传入连接。
+        return ("  若手机打不开：系统设置 → 隐私与安全性 → 本地网络，允许 Python/终端；"
+                "或在「防火墙」中允许 Python 接受传入连接")
+    return "  首次访问若被防火墙拦截，请允许本程序的“专用网络”访问"
+
+
 def access_lines(port: int, include_lan: bool = True) -> list[str]:
     """生成终端展示的访问地址文本行。"""
     lines = [f"  本机访问：http://127.0.0.1:{port}/"]
@@ -90,7 +101,7 @@ def access_lines(port: int, include_lan: bool = True) -> list[str]:
         for address in addresses:
             lines.append(f"  局域网访问：http://{address}:{port}/")
         lines.append("  手机/平板请与电脑连接同一 Wi-Fi，打开上面的局域网地址")
-        lines.append("  首次访问若被防火墙拦截，请允许本程序的“专用网络”访问")
+        lines.append(_firewall_hint())
     else:
         lines.append("  局域网访问：未检测到可用 IPv4 地址，请检查网络连接")
     return lines
