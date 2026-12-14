@@ -2,7 +2,7 @@
 <html class="dark" lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>DLVPlayer</title>
   <link rel="icon" type="image/x-icon" href="/assets/brand/dlvp_icon.ico?v=1.59.6">
   <!-- macOS / Safari 优先 PNG；Windows 仍沿用上面的 ICO -->
@@ -16,8 +16,20 @@
 
   <script type="text/x-template" id="tpl-root">
   <el-container class="layout">
+    <!-- 移动端：左上角项目菜单按钮 + 左侧抽屉遮罩（桌面端由 CSS 隐藏） -->
+    <div class="mobile-topbar">
+      <button type="button" class="mobile-nav-toggle"
+              :aria-expanded="mobileNavOpen ? 'true' : 'false'" aria-controls="project-sidebar"
+              title="打开项目列表" @click="mobileNavOpen = true">
+        <el-icon><Menu /></el-icon><span>项目</span>
+      </button>
+      <span class="mobile-topbar-title">{{ selectedName || 'DLVPlayer' }}</span>
+    </div>
+    <div class="mobile-nav-mask" v-if="mobileNavOpen" @click="mobileNavOpen = false"></div>
     <!-- ============ 左侧项目栏 ============ -->
-    <el-aside width="300px">
+    <el-aside id="project-sidebar" width="300px" :class="{ 'mobile-open': mobileNavOpen }">
+      <button type="button" class="mobile-nav-close" title="关闭项目列表"
+              @click="mobileNavOpen = false"><el-icon><Close /></el-icon></button>
       <div class="brand">
         <div class="donate-btn" @click="openDonate" title="支持开发者">
           <div class="donate-icon">
@@ -52,7 +64,8 @@
              @dragover="projDragOver($event, true)" @drop="projDrop($event, true)">
           <div v-for="(p, i) in starredProjects" :key="p.name" class="project-item"
                :class="{ active: p.name === selectedName, 'drop-top': isDropTop(true, i), 'drop-bottom': isDropBottom(true, i) }"
-               draggable="true" @dragstart="projDragStart($event, p)" @dragend="projDragEnd" @click="selectProject(p.name)">
+               :draggable="!isMobileLayout()" @dragstart="projDragStart($event, p)" @dragend="projDragEnd"
+               @click="projClick(p.name)" @touchstart="projTouchStart($event)" @touchend="projTouchEnd(p, $event)">
             <button type="button" class="hist-star pi-star" :class="{ on: p.starred }"
                     :title="p.starred ? '取消收藏（不再置顶）' : '收藏置顶'" @click.stop="toggleStar(p)">
               <svg viewBox="0 0 24 24" width="15" height="15" :fill="p.starred ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.6"><path d="M12 2.7l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.57l-5.8 3.03 1.1-6.47L2.6 9.55l6.5-.95L12 2.7z"/></svg>
@@ -72,7 +85,8 @@
              @dragover="projDragOver($event, false)" @drop="projDrop($event, false)">
           <div v-for="(p, i) in normalProjects" :key="p.name" class="project-item"
                :class="{ active: p.name === selectedName, 'drop-top': isDropTop(false, i), 'drop-bottom': isDropBottom(false, i) }"
-               draggable="true" @dragstart="projDragStart($event, p)" @dragend="projDragEnd" @click="selectProject(p.name)">
+               :draggable="!isMobileLayout()" @dragstart="projDragStart($event, p)" @dragend="projDragEnd"
+               @click="projClick(p.name)" @touchstart="projTouchStart($event)" @touchend="projTouchEnd(p, $event)">
             <button type="button" class="hist-star pi-star" :class="{ on: p.starred }"
                     :title="p.starred ? '取消收藏（不再置顶）' : '收藏置顶'" @click.stop="toggleStar(p)">
               <svg viewBox="0 0 24 24" width="15" height="15" :fill="p.starred ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.6"><path d="M12 2.7l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.57l-5.8 3.03 1.1-6.47L2.6 9.55l6.5-.95L12 2.7z"/></svg>
@@ -474,7 +488,7 @@
 
       <div v-else class="empty-state">
         <el-icon><Folder /></el-icon>
-        <div>在左侧创建并选中一个项目开始使用</div>
+        <div><span class="empty-hint-desktop">在左侧创建并选中一个项目开始使用</span><span class="empty-hint-mobile">点左上角「项目」创建或选择项目开始使用</span></div>
         <div style="margin-top:6px;font-size:12px">每个项目对应 save_proj/ 下的一个子文件夹，绑定一个本地同步目录与各网盘备份配置</div>
       </div>
     </el-main>
@@ -2064,7 +2078,7 @@
           <span class="player-head-title" :title="dlgPlayer.current ? (dlgPlayer.current.title || dlgPlayer.current.file) : ''">
             {{ dlgPlayer.current ? (dlgPlayer.current.title || dlgPlayer.current.file) : '视频观看' }}
           </span>
-          <el-button size="small" text class="player-close" @click="closePlayer"><el-icon><Close /></el-icon>&nbsp;关闭（Esc）</el-button>
+          <el-button size="small" text class="player-close" title="关闭（Esc）" @click="closePlayer"><el-icon><Close /></el-icon><span class="player-close-txt">&nbsp;关闭（Esc）</span></el-button>
         </div>
         <div class="player-stage">
           <video ref="playerVideo" class="player-video" playsinline
@@ -2337,9 +2351,16 @@
           </button>
         </div>
       </div>
-      <div class="player-side" v-show="dlgPlayer.listVisible">
+      <!-- 移动端：播放列表改为右侧悬浮抽屉，遮罩点击关闭；桌面端不显示遮罩 -->
+      <div class="player-side-mask" v-if="dlgPlayer.listVisible"
+           @click="dlgPlayer.listVisible = false"></div>
+      <div class="player-side" :class="{ 'is-open': dlgPlayer.listVisible }" v-show="dlgPlayer.listVisible">
         <div class="player-side-head">
-          <span class="player-side-title">播放列表（{{ dlgPlayer.list.length }}）</span>
+          <div class="player-side-titlebar">
+            <span class="player-side-title">播放列表（{{ dlgPlayer.list.length }}）</span>
+            <button type="button" class="player-side-close" title="收起播放列表"
+                    @click="dlgPlayer.listVisible = false"><el-icon><Close /></el-icon></button>
+          </div>
           <div class="player-side-tools">
             <!-- v1.54.0：三个页签统一走 @click，才能捕获「再点已选中的时间」切换正序/倒序；
                  :model-value 只用于呈现选中态（el-radio-group 点击已选中项不会 emit update）。 -->

@@ -1,0 +1,44 @@
+{
+  "version": "1.66.0",
+  "date": "2026-12-14",
+  "title": "支持局域网访问与移动端竖屏适配，修复手机端投屏与项目选中",
+  "summary": "服务改为监听 0.0.0.0 并在启动终端打印本机与局域网访问地址，手机 / 平板在同一 Wi-Fi 下即可打开界面；为此对竖屏移动端做了样式层适配：左侧项目栏改为左上角按钮唤出的抽屉，右侧播放列表改为悬浮在画面之上的滑出抽屉，选中项目后自动收起，DLSS 5 在手机 / 平板上一律不启用（避免误拉 Windows 滤镜引擎）。同时修复两个只在局域网 / 触摸访问时才暴露的问题：一是手机访问页面后点「投屏」会报「媒体源必须来自本机回环地址」——投屏中继服务原先把页面 origin 当成上游地址并要求必须是 127.0.0.1，现在把来源校验放宽为「回环 / 本机网卡 IP / 本机主机名」并统一归一化成回环上游，电视侧仍从局域网地址拉流；二是手机上项目列表首次点按只触发悬停揭示、必须点两次才选中——触摸设备改为删除图标常显并用 touchend 兜底选中，合成 click 按时间戳去重。桌面端布局、拖拽排序与全屏逻辑均保持原样。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "局域网访问：uvicorn 默认监听 0.0.0.0（可用环境变量 GSCD_BIND_HOST 覆盖），启动终端横幅打印「本机访问 http://127.0.0.1:8765/」与「局域网访问 http://<本机IP>:8765/」；新增 passion/netinfo.py 枚举可用局域网 IPv4，排除回环、APIPA 与代理 TUN 虚拟网卡（198.18.0.0/15、100.64.0.0/10）；一键启动.bat 不再写死地址，改由 run.py 统一输出"
+    },
+    {
+      "type": "feature",
+      "desc": "移动端竖屏样式适配（仅样式层，桌面端节点全部 display:none）：≤820px 时左侧项目栏改为左上角「项目」按钮唤出的抽屉（宽 min(86vw,340px) + 遮罩，选中项目自动收起）；播放列表改为从右侧滑出的悬浮抽屉（宽 min(88vw,360px)，浮在画面之上不挤压视频），手机上默认收起、选中视频后自动收起；viewport 增加 viewport-fit=cover，抽屉高度用 100dvh + 安全区，触摸目标加大到 30~38px"
+    },
+    {
+      "type": "fix",
+      "desc": "修复手机端投屏失败：plugins/cast_tv 的局域网媒体服务原先把页面 origin 直接当上游地址并要求 host 必须是 127.0.0.1，手机访问时 origin 是 192.168.x.x 因而报「媒体源必须来自本机回环地址」。改为校验来源属于本机（回环 / dlna.local_ips 枚举的网卡 IP / 本机主机名 / 解析到本机的主机名）后，把上游统一归一化成 127.0.0.1:<端口>，电视侧仍从 http://<局域网IP>:<端口>/t/<token> 拉流；外站域名、路径穿越、协议相对路径仍然拒绝"
+    },
+    {
+      "type": "fix",
+      "desc": "修复手机端项目列表必须点两次才选中：删除图标原本只在 .project-item:hover 时才 visible，触摸设备首次点按会被浏览器当成「悬停揭示」而吞掉 click。触摸设备（hover:none / pointer:coarse）改为删除图标常显、取消粘滞 hover 底色，并给条目加 touch-action:manipulation；同时用 touchend 兜底选中（滑动超过 10px 视为滚动、点在收藏/删除按钮上不选中），浏览器补发的合成 click 按时间戳去重。桌面端仍走原 @click，拖拽排序在手机上关闭（HTML5 拖拽本就不支持触摸）"
+    },
+    {
+      "type": "fix",
+      "desc": "移动端不启用 DLSS 5：plugins/dlss5 的 shouldRun() 增加移动设备判定（UA 或 coarse pointer + 多指触控），syncImpl() 在移动端直接关闭开关、清理计时器并跳过「仅全屏生效」提示，避免手机访问时误拉起 Windows 侧滤镜引擎"
+    }
+  ],
+  "files": [
+    "passion/app/config.py",
+    "passion/netinfo.py",
+    "passion/run.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "plugins/cast_tv/media_server.py",
+    "plugins/cast_tv/plugin.py",
+    "plugins/cast_tv/plugin.json",
+    "plugins/dlss5/web/ui.js",
+    "plugins/dlss5/plugin.json",
+    "一键启动.bat",
+    "README.md",
+    ".versions/1.66.0.json"
+  ]
+}

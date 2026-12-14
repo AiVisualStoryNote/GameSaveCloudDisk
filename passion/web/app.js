@@ -204,6 +204,8 @@ const AppRoot = {
       projects: [],
       projectDetail: null,
       selectedName: null,
+      /* 移动端项目列表抽屉：桌面端不使用，也不影响桌面布局 */
+      mobileNavOpen: false,
       activeCloud: 'baidu',
       /* macOS 跨平台：由 /api/app/platform 与浏览器 UA 双重判定，
          Windows 上保持 isMac=false、所有文案与改造前一致 */
@@ -675,6 +677,17 @@ const AppRoot = {
         this.dlgSettings.saving = false;
       }
     },
+    /* ---------- 移动端判定 ---------- */
+    isMobileLayout() {
+      return !!(window.matchMedia && window.matchMedia('(max-width: 820px)').matches);
+    },
+    isMobileDevice() {
+      if (!this.isMobileLayout()) return false;
+      const ua = navigator.userAgent || '';
+      return (navigator.maxTouchPoints || 0) > 0
+        || /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+    },
+
     /* ---------- 项目 ---------- */
     async loadProjects() {
       const j = await api('GET', '/api/projects');
@@ -684,6 +697,32 @@ const AppRoot = {
         this.projectDetail = null;
       }
     },
+    /* ---------- 项目列表：移动端「单击即选中」 ----------
+       触摸设备没有 hover：删除图标原本只在 .project-item:hover 时才 visible，
+       个别浏览器（iOS Safari 尤甚）会把第一次点按当成「悬停揭示」处理并吞掉 click，
+       表现为必须点两下才选中。这里用 touchend 兜底选中，浏览器随后补发的合成 click
+       用时间戳去重；桌面端 _projTapAt 恒为 0，走的还是原来的 @click，行为不变。 */
+    projTouchStart(ev) {
+      const t = ev.touches && ev.touches[0];
+      this._projTouch = t ? { x: t.clientX, y: t.clientY } : null;
+    },
+    projTouchEnd(p, ev) {
+      const start = this._projTouch;
+      this._projTouch = null;
+      const t = ev.changedTouches && ev.changedTouches[0];
+      if (!start || !t) return;
+      // 手指明显滑动 → 视为滚动列表，不选中
+      if (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10) return;
+      // 点在收藏 / 删除按钮上 → 交给按钮自己的 click，避免误选中
+      if (ev.target && ev.target.closest && ev.target.closest('.pi-star, .pi-del')) return;
+      this._projTapAt = Date.now();
+      this.selectProject(p.name);
+    },
+    projClick(name) {
+      // touchend 已处理过同一次点按：忽略浏览器补发的合成 click
+      if (Date.now() - (this._projTapAt || 0) < 400) return;
+      this.selectProject(name);
+    },
     async selectProject(name) {
       // 下载任务运行中禁止切换项目（下载过程锁定，与页签切换拦截一致）
       if (this.selectedName && this.selectedName !== name && this.hasRunningDlForProject()) {
@@ -692,6 +731,8 @@ const AppRoot = {
       }
       this.selectedName = name;
       await this.loadProject();
+      // 移动端：选中项目后自动收起左侧项目抽屉
+      if (this.isMobileLayout()) this.mobileNavOpen = false;
     },
     async loadProject() {
       if (!this.selectedName) return;
@@ -1870,7 +1911,10 @@ const AppRoot = {
       d.visible = true; d.cloud = cloud;
       d.ready = false; d.transcoding = false; d.progress = 0; d.stage = ''; d.error = '';
       d.playing = false; d.curTime = 0; d.duration = 0; d._dragIdx = -1; d._overIdx = -1;
-      d.listVisible = true; d.rate = 1;   // 每次打开播放器：列表默认展开、倍速归 1x
+      // 桌面端列表默认展开；移动端先让视频占满画面，点「视频列表」再弹出右侧抽屉
+      d.listVisible = !this.isMobileLayout();
+      d.rate = 1;   // 每次打开播放器倍速归 1x
+      this.mobileNavOpen = false;
       d.cinema = false; d.cinemaFallback = false; d.uiVisible = true; d._cinemaExitAt = 0;
       d._restore = null; d._pendingTime = 0; d._lastSaveAt = Date.now();
       d._externalLastKey = '';   // 外部播放源（如投屏）同步的当前集 key，见 playerNoteExternalEpisode
@@ -2202,6 +2246,15 @@ const AppRoot = {
       if (video) video.playbackRate = v;
     },
     playerFullscreen() {
+      // 手机优先使用原生视频全屏：能隐藏浏览器地址栏、由系统处理横屏与手势，
+      // 也避免自定义全屏层在窄屏上把控制条和视频互相挤压。
+      if (this.isMobileDevice()) {
+        this.playerMobileFullscreen();
+        return;
+      }
+      this.playerOverlayFullscreen();
+    },
+    playerOverlayFullscreen() {
       const el = document.querySelector('.player-overlay');
       if (!el) return;
       const d = this.dlgPlayer;
@@ -2226,6 +2279,72 @@ const AppRoot = {
         }
       } catch (e) { /* 同步异常兜底 */ }
       // 真实全屏的状态由 fullscreenchange 统一同步（进入/退出都走 playerCinemaSync）
+    },
+    playerMobileFullscreen() {
+      const video = this.$refs.playerVideo;
+      if (!video) return;
+      if (document.fullscreenElement) {
+        try {
+          const p = document.exitFullscreen();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (e) { /* ignore */ }
+        return;
+      }
+      const ua = navigator.userAgent || '';
+      const isIOS = /iPhone|iPad|iPod/i.test(ua)
+        || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+      const restoreControls = () => {
+        if (document.fullscreenElement) return;
+        video.controls = false;
+        document.removeEventListener('fullscreenchange', restoreControls);
+      };
+      // iPhone / iPad Safari：只有 video 自带的原生全屏入口，不支持页面元素全屏
+      if (isIOS && typeof video.webkitEnterFullscreen === 'function') {
+        try {
+          video.webkitEnterFullscreen();
+          return;
+        } catch (e) { /* 继续走标准 Fullscreen API / 窗口内全屏兜底 */ }
+      }
+      if (typeof video.requestFullscreen === 'function') {
+        video.controls = true;
+        document.addEventListener('fullscreenchange', restoreControls);
+        try {
+          const p = video.requestFullscreen({ navigationUI: 'hide' });
+          if (p && typeof p.then === 'function') {
+            p.then(() => this.playerLockLandscape()).catch(() => {
+              video.controls = false;
+              document.removeEventListener('fullscreenchange', restoreControls);
+              this.playerOverlayFullscreen();
+            });
+          } else {
+            this.playerLockLandscape();
+          }
+        } catch (e) {
+          video.controls = false;
+          document.removeEventListener('fullscreenchange', restoreControls);
+          this.playerOverlayFullscreen();
+        }
+        return;
+      }
+      // 极旧 WebView：退回窗口内影院模式
+      this.playerOverlayFullscreen();
+    },
+    playerLockLandscape() {
+      // Android Chrome 等支持 Screen Orientation API；iOS Safari 不支持自动锁定，
+      // 原生播放器会按用户旋转方向进入横屏，这里静默忽略即可。
+      try {
+        const orientation = screen.orientation;
+        if (orientation && typeof orientation.lock === 'function') {
+          const p = orientation.lock('landscape');
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      } catch (e) { /* ignore */ }
+    },
+    playerUnlockOrientation() {
+      try {
+        const orientation = screen.orientation;
+        if (orientation && typeof orientation.unlock === 'function') orientation.unlock();
+      } catch (e) { /* ignore */ }
     },
 
     /* ---------- 全屏影院模式：3 秒无操作只保留视频画面 ---------- */
@@ -2265,6 +2384,8 @@ const AppRoot = {
         clearTimeout(d._idleTimer);
         d._idleTimer = null; d.uiVisible = true;
         d._cinemaExitAt = Date.now();
+        // 退出原生/自定义全屏后解除横屏锁定，避免影响后续页面浏览
+        if (!document.fullscreenElement) this.playerUnlockOrientation();
       }
     },
     playerCinemaActivity() {
@@ -2600,6 +2721,8 @@ const AppRoot = {
         ElMessage.warning('本地文件已丢失，无法播放（列表播放会自动跳过）');
         return;
       }
+      // 移动端：选中视频后收起播放列表抽屉，回到视频画面
+      if (this.isMobileLayout()) d.listVisible = false;
       if (d.current && d.current._key === rec._key && d.ready) {
         const video = this.$refs.playerVideo;
         if (video) video.play().catch(() => {});
@@ -2644,6 +2767,7 @@ const AppRoot = {
       this.dlgSkipConfigs.visible = false;
       this.dlgSkipSave.visible = false;
       if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) { /* ignore */ } }
+      this.playerUnlockOrientation();
       // v1.45.0：播放器关闭时通知插件停止 Windows 滤镜进程
       this.enhanceNotifyPlayerClose();
     },
@@ -6148,6 +6272,10 @@ const AppRoot = {
     this.poll();
     this.watchBootId();
     this.applyTitleInstanceId();
+    // 窗口拉宽回到桌面布局时收起移动端项目抽屉，避免状态残留
+    window.addEventListener('resize', () => {
+      if (!this.isMobileLayout()) this.mobileNavOpen = false;
+    });
     // v1.63.0：点击控制条菜单以外区域时收起菜单（菜单容器自身已 @click.stop）
     document.addEventListener('click', () => { this.dlgPlayer.controlMenu = ''; });
     setInterval(() => this.watchBootId(), 5000);

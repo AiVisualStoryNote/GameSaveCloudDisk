@@ -140,6 +140,15 @@
     return !!document.querySelector('.player-overlay.is-cinema');
   }
 
+  /* 手机 / 平板不启用 DLSS 5：移动端全屏使用系统视频播放器，
+     Windows 侧滤镜没有意义，也会把桌面端引擎误拉起。桌面窄窗口不受影响。 */
+  function isMobileDevice() {
+    var ua = navigator.userAgent || '';
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+    return (navigator.maxTouchPoints || 0) > 1
+      && !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  }
+
   function modeOf(p) {
     var cinema = !!document.querySelector('.player-overlay.is-cinema');
     return (isFullscreenStage(p) ? 'fs' : 'win') + (cinema ? '-cinema' : '') + '-' + p.dpr;
@@ -148,7 +157,7 @@
   function shouldRun(p) {
     var d = (app && app.dlgPlayer) || {};
     var st = stateRef || { fields: {} };
-    return !!(d.visible && st.fields.enabled && isFullscreenStage(p));
+    return !!(d.visible && st.fields.enabled && isFullscreenStage(p) && !isMobileDevice());
   }
 
   /* 程序化改开关：借宿主的 enhanceSet，保证 UI、状态、通知链路一起更新。
@@ -293,6 +302,17 @@
     var d = app.dlgPlayer || {};
     var st = stateRef || { fields: {} };
     var p = buildPayload();
+    if (isMobileDevice()) {
+      // 移动端全屏不启动 Windows 滤镜，也不弹「仅全屏生效」提示
+      userOff = false;
+      cancelPendingStart();
+      cancelVerify();
+      lastMode = '';
+      lastSig = '';
+      if (st.fields && st.fields.enabled) setEnabled(false);
+      if (filterOn) { filterOn = false; requestStop(); }
+      return;
+    }
     var full = isFullscreenStage(p);
     var now = Date.now();
     if (full) { if (!fullSince) fullSince = now; } else { fullSince = 0; }

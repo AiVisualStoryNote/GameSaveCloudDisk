@@ -210,11 +210,18 @@ def _play_item_locked(item: dict, device: dict, origin: str) -> tuple[dict, str]
         _SESSION["server"] = None
 
     try:
-        bind_ip = dlna.ip_toward(str(device.get("ip") or "")) or (dlna.local_ips() or [""])[0]
-        srv = media_server.CastMediaServer(bind_ip, origin, src_url, mime)
+        # 本机网卡 IP：既用于 bind，也用于确认「页面 origin 来自本机」。
+        # 手机 / 平板用局域网地址打开页面时 origin 就是其中之一，因此能正常投屏；
+        # 上游仍被归一化成 127.0.0.1（见 media_server._safe_upstream）。
+        self_hosts = dlna.local_ips()
+        bind_ip = dlna.ip_toward(str(device.get("ip") or "")) or (self_hosts or [""])[0]
+        srv = media_server.CastMediaServer(bind_ip, origin, src_url, mime,
+                                           self_hosts=self_hosts)
         media_url = srv.start()
     except Exception as exc:
-        return {"ok": False, "error": f"启动局域网媒体服务失败：{exc}。请检查网络与本机防火墙。"}, ""
+        # 只有真正的网络/绑定失败才提示防火墙；来源校验失败时异常本身已说明怎么处理
+        hint = "请检查网络与本机防火墙。" if isinstance(exc, OSError) else ""
+        return {"ok": False, "error": f"启动局域网媒体服务失败：{exc}{hint}"}, ""
 
     meta = dlna.didl_metadata(title, mime, media_url)
     control = str(device.get("avt_control") or "")
@@ -441,7 +448,8 @@ def action_play(body: dict | None = None) -> dict:
 
     body 字段（由插件 ui.js 从宿主播放器上下文组装）：
       device              action_scan 返回的设备对象（需含 ip / avt_control）
-      origin              页面 origin，如 http://127.0.0.1:8765
+      origin              页面 origin：桌面为 http://127.0.0.1:8765，
+                          手机 / 平板为 http://192.168.x.x:8765（同样支持，上游自动归一化到回环）
       src_url / name / title   当前视频（兼容旧调用 / 单集投屏）
       queue               可选：整张播放队列 [{src_url,name,title,exists}]
       play_mode           可选：list | loop_list | loop_one（默认 list）

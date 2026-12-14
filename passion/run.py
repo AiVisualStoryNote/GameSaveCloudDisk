@@ -10,6 +10,7 @@ if str(PASSION_DIR) not in sys.path:
     sys.path.insert(0, str(PASSION_DIR))
 
 from app import config  # noqa: E402
+from netinfo import print_access_info  # noqa: E402
 from open_page import open_page as open_page_url  # noqa: E402
 
 
@@ -35,6 +36,16 @@ class _QuietAccessFilter(logging.Filter):
         return not any(mark in msg for mark in self.QUIET_MARKS)
 
 
+def _print_access_banner() -> None:
+    """终端展示本机与局域网访问地址，方便手机 / 平板直接打开。"""
+    print("=" * 52)
+    print("  DLVPlayer")
+    include_lan = config.BIND_HOST not in ("127.0.0.1", "localhost", "::1")
+    print_access_info(config.PORT, include_lan=include_lan)
+    print("  关闭本窗口即停止服务与定时备份")
+    print("=" * 52)
+
+
 def _open_browser():
     # 统一入口：浏览器已有本应用页面窗口 → 聚焦，否则等服务就绪后新开页签
     try:
@@ -57,7 +68,8 @@ if __name__ == "__main__":
         print("[解决] 请关闭占用该端口的程序后重试。")
         sys.exit(1)
     if _pre == "ours":
-        print(f"[提示] 服务已在运行中：http://{config.HOST}:{config.PORT}/，聚焦已有页面。")
+        print("[提示] 服务已在运行中，正在聚焦已有页面。")
+        _print_access_banner()
         _open_page_url(f"http://{config.HOST}:{config.PORT}/", config.PORT)
         sys.exit(0)
     # uvicorn.run 的 dictConfig 只重设 handlers/level，不清已有 filters
@@ -66,5 +78,11 @@ if __name__ == "__main__":
     import uvicorn
 
     # 发布（打包）模式：运行日志静默，仅保留 error；开发模式：正常 info 便于排查
-    print(f"GameSaveCloudDisk 服务已启动：http://{config.HOST}:{config.PORT}/  （关闭本窗口即停止服务与定时备份）")
-    uvicorn.run("app.main:app", host=config.HOST, port=config.PORT, log_level="error" if config.PACKAGED else "info")
+    _print_access_banner()
+    print(f"正在启动服务（监听 {config.BIND_HOST}:{config.PORT}）...")
+    uvicorn.run(
+        "app.main:app",
+        host=config.BIND_HOST,
+        port=config.PORT,
+        log_level="error" if config.PACKAGED else "info",
+    )

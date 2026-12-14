@@ -23,7 +23,11 @@ CREDENTIALS_PATH = DATA_DIR / "credentials.bin"
 # 工程版本管理目录：每个版本一个 JSON（文件名=版本号），随 Git 提交记录每次更新内容
 VERSIONS_DIR = ROOT_DIR / ".versions"
 
+# HOST 是本机浏览器 / 启动器使用的回环地址；BIND_HOST 才是 uvicorn 的监听地址。
+# 默认监听 0.0.0.0，允许同一局域网内的手机 / 平板访问；
+# 如需恢复仅本机可用，启动前设置环境变量 GSCD_BIND_HOST=127.0.0.1。
 HOST = "127.0.0.1"
+BIND_HOST = os.environ.get("GSCD_BIND_HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = 8765
 
 # 应用唯一标识：服务识别必须精确到"是不是本应用"，绝不能只测端口连通

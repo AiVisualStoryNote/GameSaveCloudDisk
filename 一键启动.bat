@@ -24,10 +24,8 @@ if "%PROBE%"=="2" goto PORT_BUSY
 
 echo ==============================================
 echo   DLVPlayer
-echo   地址：http://127.0.0.1:8765/
-echo   关闭本窗口即停止服务与定时备份
+echo   正在启动服务...
 echo ==============================================
-echo 正在启动服务...
 "%PY%" "%APP%"
 echo.
 echo [提示] 服务已退出。
@@ -35,8 +33,9 @@ pause
 exit /b 0
 
 :ALREADY
-echo [提示] 服务已在运行中：http://127.0.0.1:8765/
-echo 正在聚焦已有页面，没有则新开...
+echo [提示] 服务已在运行中，正在聚焦已有页面。
+"%PY%" "%~dp0passion\netinfo.py" --port 8765
+echo 若局域网地址无法打开，请关闭旧服务窗口后重新运行本启动器。
 "%PY%" "%~dp0passion\open_page.py"
 exit /b 0
 
