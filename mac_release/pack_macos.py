@@ -10,6 +10,7 @@
     mac_release/out/DLVPlayer_macOS_v<版本>_<架构>.zip        ← 工具本体包
         解压后得到单一顶层目录 ``DLVPlayer_macOS_v<版本>_<架构>/``，内含：
           - 一键启动_mac.command   双击即用（ZIP 内保留 Unix 可执行位）
+          - 安装到应用程序.command  可选：生成 /Applications/DLVPlayer.app 启动图标
           - python/               python-build-standalone 运行时 + 已装好的全部依赖
                                   **不含任何 FFmpeg 二进制 / 离线 wheel**
           - macos_assets/ffmpeg/  THIRD_PARTY_NOTICES.md（GPL 许可与源码义务说明）
@@ -135,6 +136,7 @@ MAC_UNSUPPORTED_PLUGINS |= _extend_windows_only()
 # 包内顶层复制清单（显式白名单，天然排除所有 .bat / .exe / plugins/ / launcher/）
 COPY_TOP = [
     "一键启动_mac.command",
+    "安装到应用程序.command",
     "passion",
     "macos_assets",
     "help",
@@ -748,6 +750,7 @@ def _verify_zip(zip_path: Path, top: str, arch: str, version: str) -> dict:
     """结构校验 + 解压到临时目录做真实可用性验证（不启动服务、不占端口）。"""
     required = [
         top + "/一键启动_mac.command",
+        top + "/安装到应用程序.command",
         top + "/.packaged",
         top + "/python/bin/python3",
         top + "/passion/run.py",
@@ -982,6 +985,9 @@ def main() -> int:
             "DLVPlayer / 游戏存档云盘管理器（macOS 版 v%s，%s）\n\n"
             "【怎么用】双击本文件夹里的「一键启动_mac.command」，等终端出现\n"
             "「地址：http://127.0.0.1:8765/」后会自动打开浏览器；关闭终端窗口即停止服务。\n\n"
+            "【可选：放入应用程序】双击本文件夹里的「安装到应用程序.command」，\n"
+            "即可在 /Applications 中生成 DLVPlayer 图标；以后从「应用程序」双击即可启动。\n"
+            "启动器只指向本文件夹，不复制运行时；移动本文件夹后重新运行一次安装脚本即可。\n\n"
             "【首次双击没反应 / 提示来自身份不明的开发者】\n"
             "在本文件夹打开终端，执行一次：\n"
             "    xattr -r -d com.apple.quarantine .\n"

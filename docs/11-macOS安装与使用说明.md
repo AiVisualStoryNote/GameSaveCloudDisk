@@ -68,6 +68,13 @@ DLVPlayer_macOS_v1.64.0_arm64/
 **第 3 步：用完关闭**
 直接**关闭那个终端窗口**即停止服务与定时备份。下次要用，再双击一次 `一键启动_mac.command`。
 
+**可选：放到「应用程序」**
+双击本文件夹里的 **`安装到应用程序.command`**，程序会在 `/Applications/DLVPlayer.app`
+生成一个带品牌图标的轻量启动器。以后从「应用程序」双击 **DLVPlayer** 即可，效果与双击
+`一键启动_mac.command` 完全一致：仍由 Terminal 运行现有启动脚本，关闭 Terminal 即停止服务。
+启动器只记录本文件夹路径，不复制 Python 运行时；以后移动了工具包文件夹，重新运行一次
+`安装到应用程序.command` 即可。
+
 > ✅ **不需要**：安装 Python、安装 Homebrew、安装 FFmpeg、执行 `pip install`、联网、配置环境变量、
 > 敲任何命令行。本体包自带 Python 运行时与全部依赖，FFmpeg 由旁边的独立插件包在首次启动时
 > 自动校验并装配好，属于解压即用的自包含包。
@@ -103,7 +110,8 @@ chmod +x 一键启动_mac.command
 
 ```
 DLVPlayer_macOS_v1.64.0_arm64/
-├─ 一键启动_mac.command     ← ★ 双击这个（唯一入口，已带可执行权限）
+├─ 一键启动_mac.command     ← ★ 双击这个（直接启动，已带可执行权限）
+├─ 安装到应用程序.command   ← 可选：生成 /Applications/DLVPlayer.app 图标
 ├─ 使用说明_Mac.txt        ← 快速提示（隔离属性处理、双击哪个文件）
 ├─ python/                 ← 自带 Python 3.13 运行时 + 已装好的全部依赖，不用管
 ├─ macos_assets/ffmpeg/    ← 仅 THIRD_PARTY_NOTICES.md（FFmpeg 的 GPL 许可与源码义务说明）

@@ -9,31 +9,76 @@ cd "$(dirname "$0")" || exit 1
 ROOT="$PWD"
 PY=""
 
-# 运行时探测顺序：工程内便携运行时 → 已有 .venv → 系统 python3 + 自动 bootstrap
-for candidate in "$ROOT/python/bin/python3" "$ROOT/.venv/bin/python" "$ROOT/.venv/bin/python3"; do
-  if [ -x "$candidate" ]; then PY="$candidate"; break; fi
+# --- Python 运行时发现 -------------------------------------------------------
+# Finder 里双击 .app / .command 打开的是「干净登录 shell」，PATH 通常只有
+# /usr/bin/python3（macOS 自带的 3.9），看不到 Homebrew / uv / python.org /
+# pyenv / 托管运行时里装的 3.10+。因此不能只信 `command -v python3`，必须主动
+# 搜索版本化命令与常见安装位置，并优先挑「已装好核心依赖」的解释器（免联网）。
+_py_ge310() {
+  "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' >/dev/null 2>&1
+}
+_py_ready() {
+  "$1" -c 'import fastapi, uvicorn, requests, cryptography, pydantic' >/dev/null 2>&1
+}
+CANDIDATES=()
+_add_py() {
+  local p="$1" c
+  [ -n "$p" ] && [ -x "$p" ] || return 0
+  for c in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do [ "$c" = "$p" ] && return 0; done
+  CANDIDATES+=("$p")
+}
+
+# 1) 随包便携运行时（发布包自带，离线可用，最高优先级）
+_add_py "$ROOT/python/bin/python3"
+# 2) 已引导过的工程内虚拟环境
+_add_py "$ROOT/.venv/bin/python"
+_add_py "$ROOT/.venv/bin/python3"
+# 3) PATH 中的版本化命令（用户手动开终端时常见）
+for _n in python3.13 python3.12 python3.11 python3.10 python3 python; do
+  _p="$(command -v "$_n" 2>/dev/null || true)"
+  [ -n "$_p" ] && _add_py "$_p"
+done
+# 4) 常见安装位置（Finder 干净 PATH 看不到，需显式展开 glob）
+for _p in \
+  "$HOME/.local/bin"/python3.1[0-9] \
+  /opt/homebrew/bin/python3.1[0-9] /opt/homebrew/bin/python3 \
+  /usr/local/bin/python3.1[0-9] /usr/local/bin/python3 \
+  /Library/Frameworks/Python.framework/Versions/3.*/bin/python3 \
+  "$HOME/.pyenv/versions"/3.*/bin/python3 \
+  "$HOME/.workbuddy/binaries/python/versions"/*/bin/python3 \
+  "$HOME/.workbuddy/binaries/python/envs"/*/bin/python \
+  ; do
+  _add_py "$_p"
 done
 
-if [ -z "$PY" ]; then
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "[错误] 未找到 python3，请先安装 Python 3.10+（推荐 3.13，或使用 python-build-standalone 放到 python/ 目录）。"
-    read -r -p "按回车键关闭..." _ || true
-    exit 1
-  fi
-  # 依赖清单中的 curl_cffi / fastapi 等要求 Python 3.10+；系统自带 3.9 会 pip 解析失败。
-  if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
-    echo "[错误] 系统 python3 版本低于 3.10，无法安装本项目依赖。"
-    echo "        请安装 Python 3.10+（推荐 3.13），或在 python/ 目录放入 python-build-standalone 运行时。"
-    read -r -p "按回车键关闭..." _ || true
-    exit 1
-  fi
-  echo "首次运行：正在创建 .venv 并依 passion/requirements.txt 安装依赖（仅首次，需要联网）..."
-  python3 "$ROOT/passion/bootstrap_macos.py" || {
+READY_PY=""
+BOOT_PY=""
+for _p in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do
+  _py_ge310 "$_p" || continue
+  if _py_ready "$_p"; then READY_PY="$_p"; break; fi
+  [ -n "$BOOT_PY" ] || BOOT_PY="$_p"
+done
+
+if [ -n "$READY_PY" ]; then
+  PY="$READY_PY"
+elif [ -n "$BOOT_PY" ]; then
+  echo "首次运行：正在用 $BOOT_PY 创建 .venv 并安装依赖（仅首次，需要联网）..."
+  if ! "$BOOT_PY" "$ROOT/passion/bootstrap_macos.py"; then
     echo "[错误] 依赖安装失败，请检查网络后重试。"
     read -r -p "按回车键关闭..." _ || true
     exit 1
-  }
+  fi
   PY="$ROOT/.venv/bin/python"
+else
+  _sysver="未安装"
+  if command -v python3 >/dev/null 2>&1; then _sysver="$(python3 -V 2>&1)"; fi
+  echo "[错误] 未找到 Python 3.10+ 运行时，无法启动服务（系统 python3：$_sysver）。"
+  echo "        请任选一种方式："
+  echo "          1) 安装 Python 3.13：https://www.python.org/downloads/macos/"
+  echo "          2) 重新下载完整 Mac 工具包（自带 python/ 便携运行时，开箱即用）"
+  echo "          3) 把 python-build-standalone 解压到本目录的 python/ 文件夹"
+  read -r -p "按回车键关闭..." _ || true
+  exit 1
 fi
 
 echo "=============================================="

@@ -239,6 +239,12 @@ def _asset_entry(a: dict, latest: str, source: str) -> dict:
 # 两个前缀都认，确保老 Release / 老网盘分享里的工具包仍可被升级客户端识别。
 _WIN_TOOL_PREFIXES = ("dlvplayer_windows_v", "gamesaveclouddisk_v")
 _MAC_TOOL_MARK = "macos"
+_MAC_TOOL_RE = re.compile(
+    r"^dlvplayer_macos_v[0-9][0-9a-z.\-]*_(arm64|x86_64|universal)\.zip$", re.I
+)
+_MAC_TOOL_TOP_RE = re.compile(
+    r"^DLVPlayer_macOS_v[0-9][0-9A-Za-z.\-]*_(arm64|x86_64|universal)$", re.I
+)
 
 
 def _is_mac_package(name: str) -> bool:
@@ -274,15 +280,14 @@ def _is_own_package(name: str) -> bool:
     low = name.lower()
     if not low.endswith(".zip"):
         return False
-    is_mac_pkg = _is_mac_package(low)
     if platform_compat.IS_MAC:
-        if not is_mac_pkg:
+        # 必须同时满足「Mac 工具包命名 + 本机架构」；不能只凭文件名里出现 macos
+        # 就接受，避免未来误传的 Mac 插件包 / 校验文件被当成本体升级包。
+        match = _MAC_TOOL_RE.match(low)
+        if not match:
             return False
-        # 同一 Release 未来可能同时挂 arm64 / x86_64 两个 Mac 包，按本机架构再筛一层；
-        # 名字里不带架构标记（如 universal / 单一架构发布）时视为可用。
-        arch = platform_compat.machine_arch()
-        other = "x86_64" if arch == "arm64" else "arm64"
-        return other not in low
+        arch = match.group(1).lower()
+        return arch == "universal" or arch == platform_compat.machine_arch()
     # Windows：新名 DLVPlayer_Windows_v<版本>.zip 或旧名 GameSaveCloudDisk_v<版本>.zip，
     # 且不带 macos 标记。
     return _is_win_package(low)
@@ -915,20 +920,46 @@ def _download_package(assets: list, version_label: str) -> Path:
 
 
 def _tool_top_dir(names) -> str:
-    """从 ZIP 条目探测工具包顶层目录名。
+    """从 ZIP 条目探测**当前平台**的工具包顶层目录名。
 
-    Windows 工具包顶层恒为 ``GameSaveCloudDisk``（v1.68.0 改名只动 ZIP 文件名，
-    包内结构不变）；Mac 工具包顶层为 ``DLVPlayer_macOS_v<版本>_<架构>``。
-    探测真实条目而非依赖平台拼接，部署脚本据此覆盖安装目录。
+    Windows 工具包顶层恒为 ``GameSaveCloudDisk``；Mac 工具包顶层为
+    ``DLVPlayer_macOS_v<版本>_<架构>``。Mac 只接受与本机架构匹配的目录，
+    避免用户误选 Windows 包或另一架构的 Mac 包后进入部署流程。
     """
     tops = {n.split("/")[0] for n in names if n}
-    if "GameSaveCloudDisk" in tops:
-        return "GameSaveCloudDisk"
     if platform_compat.IS_MAC:
-        for t in tops:
-            if t.lower().startswith("dlvplayer_macos_v"):
-                return t
-    return ""
+        arch = platform_compat.machine_arch()
+        for top in tops:
+            match = _MAC_TOOL_TOP_RE.match(top)
+            if match and match.group(1).lower() in ("universal", arch):
+                return top
+        return ""
+    return "GameSaveCloudDisk" if "GameSaveCloudDisk" in tops else ""
+
+
+def _restore_zip_permissions(zf: zipfile.ZipFile, extract_dir: Path) -> None:
+    """恢复 macOS ZIP 内的 Unix 权限位。
+
+    Python 的 ``zipfile.extractall`` 只写文件内容，不恢复 ``external_attr``，
+    会把包内可执行的 ``python/bin/python3`` / ``一键启动_mac.command`` 变成
+    0644。Mac 更新部署会逐项覆盖安装目录，一旦权限丢失，升级后服务无法重启。
+    Windows 分支保持原行为不变。
+    """
+    if not platform_compat.IS_MAC:
+        return
+    for info in zf.infolist():
+        mode = (info.external_attr >> 16) & 0o777
+        if not mode:
+            continue
+        path = extract_dir / info.filename
+        try:
+            if info.is_dir():
+                path.mkdir(parents=True, exist_ok=True)
+            elif path.is_file() and not path.is_symlink():
+                path.chmod(mode)
+        except OSError:
+            # 单个条目权限恢复失败不掩盖真正的解压结果；后续启动守卫会给出诊断。
+            pass
 
 
 def _install_package(zip_path: Path, version_label: str) -> None:
@@ -946,6 +977,7 @@ def _install_package(zip_path: Path, version_label: str) -> None:
                       else "GameSaveCloudDisk")
             raise UpdateError(f"更新包结构异常（缺少 {expect} 顶层目录），请改用手动更新")
         zf.extractall(extract_dir)
+        _restore_zip_permissions(zf, extract_dir)
     script = _write_updater_script(extract_dir, os.getpid(), top)
     _state.update(state="ready", message="更新包已就绪，正在自动安装…", bat_path=str(script))
     _log("解压校验完成，正在安装并重启服务…")
@@ -1257,7 +1289,9 @@ def manual_analyze_saved(token: str, path: Path, filename: str, size: int) -> di
                                       "GameSaveCloudDisk/" + _LAUNCHER_EXE) + tuple(
                             "GameSaveCloudDisk/" + name for name in _LEGACY_LAUNCHER_EXES)
                     if not any(n.startswith(core_marks) for n in names):
-                        error = "这不是完整工具包（更像插件包）：未找到 passion / python / 启动器，请到官网下载 DLVPlayer_Windows_vX.Y.Z.zip"
+                        expect_name = ("DLVPlayer_macOS_vX.Y.Z_<架构>.zip" if platform_compat.IS_MAC
+                                       else "DLVPlayer_Windows_vX.Y.Z.zip")
+                        error = f"这不是完整工具包（更像插件包）：未找到 passion / python / 启动器，请到官网下载 {expect_name}"
                     else:
                         for n in names:
                             if n.startswith("/") or "\\" in n or ".." in n.split("/"):
