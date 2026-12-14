@@ -841,6 +841,69 @@ Mac 用户从那条统一 Release 直接升到包含本次修复的版本，本 
 3. 本体包仍随附 `docs/07-DLSS5…md`（工程设计方案，非插件代码）；如需在 Mac 包里彻底隐藏该文档，
    可在 `pack_macos.py` 的 `COPY_TOP` 阶段按平台排除，本轮未做。
 
+### 12.11 v1.67.0：双平台版本线对齐，Mac 包挂同一条 Release（2026-12-14）
+
+#### 12.11.1 这次是「共享版本」，不是 Mac 专属补丁
+
+v1.67.0 由 Windows 侧先发（tag `v1.67.0` → `9c246a7`，正式 Release id `481135286`，
+资产 `GameSaveCloudDisk_v1.67.0.zip` + `SHA256SUMS_v1.67.0.txt`）。macOS 侧**不新建 Release**，
+只把 Mac 包挂到同一条 Release 上——这正是 12.3 / 12.4 的常规路径，与 1.66.1 的
+「Mac 专属补丁 + prerelease」是两回事。
+
+`1.66.1 → 1.67.0` 的版本跳跃把两条版本线重新对齐：1.66.1 只有 Mac 产物、Windows 无对应版本，
+若不合并，Windows 用户永远看不到「1.66.1」这个号却会在 Mac 截图/日志里见到它。
+**Mac 侧代码在 1.67.0 里没有新增改动**（1.66.1 的插件平台过滤已在主干），因此 Mac 包与
+Windows 包来自同一个 commit。
+
+#### 12.11.2 操作
+
+| 项 | 做法 |
+|---|---|
+| 同步 | `git fetch --tags && git pull --ff-only`（本地曾落后 1 个 commit） |
+| 版本 | 直接用主干已有的 `1.67.0`，**不改版本号、不改 README** |
+| 打包 | `python3 mac_release/pack_macos.py` |
+| Tag | `v1.67.0-macos`（annotated）→ `9c246a7`，与 `v1.67.0` 同一 commit，**只是代码标记，不建 Release** |
+| 上传 | 只往 `releases/481135286/assets` 追加 Mac 资产，不动 Windows 资产、不改正文 |
+
+#### 12.11.3 产物
+
+| 文件 | 大小 | sha256 |
+|---|---|---|
+| `DLVPlayer_macOS_v1.67.0_arm64.zip` | 55,194,979 B（52.6 MiB） | `532a4435a32e3361d27a984b5ba34777eaf2bf80c02841764f68eb886def4a27` |
+| `SHA256SUMS_v1.67.0_macos_arm64.txt` | 100 B | — |
+
+云端 `digest` 与本地 `shasum -a 256` 完全一致。**插件包一个都没传 GitHub**（4 个只留在
+`mac_release/out/plugins/`，由发布者自行放网盘）。
+
+#### 12.11.4 实测（解压后的包内跑，服务 8796，未触碰用户 8765 实例）
+
+| 项 | 结果 |
+|---|---|
+| 出包脚本自带断言 | 7 步全过：依赖 OK、解压校验、runtime_guard、FFmpeg 离线落盘（ffmpeg 9.0）、插件清单 |
+| 包内清单 | `app_version=1.67.0`、`platform=macos`、`arch=arm64`、4 个插件（cast_tv / iqiyi / kpkuang / ffmpeg_macos_arm64），无 `dlss5` |
+| 包内 `.versions/1.67.0.json` | 版本号 `1.67.0`，与 Windows 一致 |
+| 本体包结构 | 无 `plugins/` 目录、无任何 FFmpeg 二进制（只有 wheel 与 `imageio_ffmpeg` 纯 Python 包） |
+| `/api/version` | `1.67.0`，标题/摘要/变更条目与 Windows 版一致 |
+| `/api/app/platform` | `os=macos, arch=arm64, is_mac=true` |
+| `/api/plugins/install/sources` | `platform=macos`，4 项，`含 dlss5 = False` |
+| `POST /api/plugins/install {"plugins":["dlss5"]}` | HTTP 400「当前系统（macOS）不支持插件 dlss5…」 |
+| 界面（无头 Chrome 1440×900） | 左栏「当前版本 v1.67.0」；插件管理 4 行、无 DLSS 5；FFmpeg（macOS arm64）显示「已更新」；说明文案为「FFmpeg 转码组件已随 macOS 版内置…DLSS 5 神经渲染增强为 Windows 专属，macOS 版不提供」 |
+| `test_plugin_platform_filter.py` | 17 项断言全过（含「Windows 列表与改造前一致」「Windows dlss5 仍可见」） |
+
+#### 12.11.5 顺带解决了 1.66.1 的遗留
+
+1.66.1 标了 prerelease，`releases/latest` 当时仍停在 `v1.66.0`，Mac 用户收不到自动更新。
+这次 v1.67.0 是**正式** Release，`latest` 前移到它，Mac 侧 `check_latest()` 取到同一
+Release 后按平台挑 `DLVPlayer_macOS_v1.67.0_arm64.zip`（`_is_own_package()` 按平台判定），
+**Mac 自动更新恢复**，1.66.0 / 1.66.1 用户都能直接升到含插件过滤修复的版本。
+
+#### 12.11.6 遗留
+
+1. 插件包 `GameSaveCloudDisk_Plugin_ffmpeg_macos_arm64_v1.67.0.zip`（21.6 MiB）需发布者上传网盘
+   分享目录；cast_tv / iqiyi / kpkuang 三个包未变，继续复用。
+2. `docs/07-DLSS5…md`（Windows 侧设计方案）仍随 `docs/` 进入 Mac 包；插件代码与清单里零 `dlss5`。
+   若要在 Mac 包里彻底隐藏该文档，可在 `pack_macos.py` 的 `COPY_TOP` 阶段按平台排除，本轮未做。
+
 ---
 
 ## 附录 A · 权威依据

@@ -229,8 +229,11 @@ UI Automation 与 Win32 窗口操作，是纯 Windows 的逐帧滤镜。macOS �
 ```bash
 python mac_release/test_plugin_platform_filter.py    # 列表 / 请求 / 本地 ZIP / 平台标记 共 17 项断言
 python3 mac_release/pack_macos.py                    # 出包并跑脚本自带断言
-unzip -l mac_release/out/DLVPlayer_macOS_v*_arm64.zip | grep -i dlss   # 必须无输出
+unzip -l mac_release/out/DLVPlayer_macOS_v*_arm64.zip | grep -iE "plugins/dlss5"   # 必须无输出
 ```
+
+> 注意：`docs/07-DLSS5…md`（Windows 侧工程设计方案）会随 `docs/` 进入 Mac 包，`grep -i dlss` 会命中它，
+> 属**预期**。验收只针对插件代码与清单（`plugins/dlss5`、`manifest` 里的 `dlss5` 条目）。
 
 ### 9.7 Mac 专属补丁版本的发布方式（不碰 Windows）
 
