@@ -27,6 +27,7 @@ from pathlib import Path
 
 from .. import config
 from ..providers.base import ProviderError
+from . import platform_compat
 from . import version as version_core
 from .credential_store import credential_store
 from .registry import get_provider
@@ -37,8 +38,19 @@ UPDATE_CLOUDS = ("baidu", "quark")
 ROOT_HANDLE = {"baidu": "/", "quark": "0"}
 SHARES_PATH = config.PASSION_DIR / "app" / "update_shares.json"
 
-# 升级包命名：GameSaveCloudDisk_v1.49.0.zip / GameSaveCloudDisk_1.49.0.zip
-_ZIP_RE = re.compile(r"^GameSaveCloudDisk_v?([0-9][0-9A-Za-z.\-]*)\.zip$", re.I)
+# v1.68.0 双平台工具包命名（GitHub / 网盘共用同一套平台判别）：
+#   Windows 新名：DLVPlayer_Windows_v1.68.0.zip
+#   Windows 旧名：GameSaveCloudDisk_v1.68.0.zip / GameSaveCloudDisk_1.68.0.zip（历史分享兼容）
+#   Mac 名：      DLVPlayer_macOS_v1.68.0_arm64.zip（与 mac_release/pack_macos.py 一致）
+# 三个正则都认，但按「当前运行平台」过滤：Windows 客户端永不选 Mac 包，反之亦然。
+_WIN_ZIP_RE = re.compile(r"^DLVPlayer_Windows_v([0-9][0-9A-Za-z.\-]*)\.zip$", re.I)
+_LEGACY_WIN_ZIP_RE = re.compile(r"^GameSaveCloudDisk_v?([0-9][0-9A-Za-z.\-]*)\.zip$", re.I)
+_MAC_ZIP_RE = re.compile(r"^DLVPlayer_macOS_v([0-9][0-9A-Za-z.\-]*)_(arm64|x86_64)\.zip$", re.I)
+# 保留旧名字段供外部引用 / 测试兼容；平台化的判别走 _zip_info。
+_ZIP_RE = _LEGACY_WIN_ZIP_RE
+# 网盘里 Mac 工具包所在的子目录（用户确认名）。Mac 包与 Windows 包同在发布目录下，
+# 只是多一层此子目录。匹配时优先进入该子目录；同时也做通用一层子目录扫描兜底。
+_MAC_SUBDIR_HINT = "macos安装包相关"
 
 
 class SourceError(Exception):
@@ -86,47 +98,86 @@ def source_status() -> dict:
     return out
 
 
+def _zip_info(name: str) -> tuple:
+    """解析升级包文件名，返回 (version, platform, arch)。
+
+    platform ∈ {'windows','macos',''}；arch 仅 Mac 包有意义（arm64/x86_64）。
+    非本程序工具包返回 ('', '', '')。三种命名（Windows 新/旧、Mac）统一在此判别，
+    用包名而非网盘目录决定平台，确保 Windows 与 Mac 包不串。
+    """
+    n = str(name or "")
+    m = _WIN_ZIP_RE.match(n)
+    if m:
+        return m.group(1).strip("vV."), "windows", ""
+    m = _LEGACY_WIN_ZIP_RE.match(n)
+    if m:
+        return m.group(1).strip("vV."), "windows", ""
+    m = _MAC_ZIP_RE.match(n)
+    if m:
+        return m.group(1).strip("vV."), "macos", m.group(2).lower()
+    return "", "", ""
+
+
 def _zip_version(name: str) -> str:
-    """从升级包文件名解析版本号；不是升级包返回空串。"""
-    m = _ZIP_RE.match(name or "")
-    return (m.group(1) if m else "").strip("vV.")
+    """兼容旧调用：只取版本号（不区分平台）。"""
+    return _zip_info(name)[0]
+
+
+def _platform_of_current() -> str:
+    """当前运行平台：'macos' / 'windows'（unsupported 按 Windows 处理，行为与改造前一致）。"""
+    return "macos" if platform_compat.IS_MAC else "windows"
+
+
+def _match_arch(arch: str) -> bool:
+    """Mac 包架构是否适配本机；Windows 包无架构标记恒为 True。"""
+    if not arch:
+        return True
+    return platform_compat.machine_arch() == arch
 
 
 def _pick_zip(children, want_version: str, expand=None):
-    """在分享文件夹内容里挑出目标升级包，返回 (ShareItem, 版本号) 或 None。
+    """在分享文件夹内容里挑出**本平台**的目标升级包，返回 (ShareItem, 版本号, platform, arch) 或 None。
 
-    先看文件夹直接子文件，再展开一层子目录（兼容「版本号目录」布局）。
+    先看文件夹直接子文件，再展开一层子目录（兼容「版本号目录」布局，以及 Mac 包所在的
+    ``MacOS安装包相关`` 子目录）。按当前运行平台过滤：Windows 客户端只认 Windows 包，
+    Mac 客户端只认与本机架构匹配的 Mac 包，两者绝不互相取用。
     优先精确匹配 want_version；没有则退回分享内最高版本（由调用方提示用户）。
     """
-    cands = []
-    for it in children:
-        if not it.is_dir:
-            ver = _zip_version(it.name)
-            if ver:
-                cands.append((it, ver))
-    if expand is not None:
-        for it in children:
-            if not it.is_dir:
+    cur_plat = _platform_of_current()
+    cands: list = []
+
+    def _collect(items, from_subdir: bool = False):
+        for it in items:
+            if it.is_dir:
                 continue
+            ver, plat, arch = _zip_info(it.name)
+            if not ver or plat != cur_plat or not _match_arch(arch):
+                continue
+            # Windows 包通常在发布目录根部；Mac 包在其子目录。都收进候选，
+            # 平台过滤已保证不会串包，子目录来源不影响后续转存。
+            cands.append((it, ver, plat, arch))
+
+    _collect(children)
+    if expand is not None:
+        # 优先进入「MacOS安装包相关」这类已知子目录，再兜底扫描其它一层子目录。
+        subdirs = [it for it in children if it.is_dir]
+        subdirs.sort(key=lambda it: 0 if _MAC_SUBDIR_HINT in str(it.name or "").lower() else 1)
+        for it in subdirs:
             try:
                 sub_items = expand(it)
             except Exception:  # noqa: BLE001 - 某个子目录不可读不影响其它候选
                 continue
-            for sub in sub_items:
-                if sub.is_dir:
-                    continue
-                ver = _zip_version(sub.name)
-                if ver:
-                    cands.append((sub, ver))
+            _collect(sub_items, from_subdir=True)
     if not cands:
         return None
     if want_version:
         key = version_core._semver_key(want_version)
-        for it, ver in cands:
+        for it, ver, plat, arch in cands:
             if version_core._semver_key(ver) == key:
-                return it, ver
+                return it, ver, plat, arch
     cands.sort(key=lambda x: version_core._semver_key(x[1]), reverse=True)
-    return cands[0]
+    it, ver, plat, arch = cands[0]
+    return it, ver, plat, arch
 
 
 def _ensure_folder(provider, cloud: str, name: str, stage) -> tuple:
@@ -223,10 +274,13 @@ def fetch(
     picked = _pick_zip(children, want_version,
                        expand=lambda it: provider.share_children(snap, it))
     if not picked:
+        # 提示按当前平台给出正确的包名形态，避免误导用户去找另一个平台的包
+        expect_name = ("DLVPlayer_macOS_v<版本>_<架构>.zip" if _platform_of_current() == "macos"
+                       else "DLVPlayer_Windows_v<版本>.zip（或历史 GameSaveCloudDisk_v<版本>.zip）")
         raise SourceError(
-            f"{name}分享中未找到升级包（GameSaveCloudDisk_v*.zip），请确认分享内容是否完整"
+            f"{name}分享中未找到本平台的升级包（{expect_name}），请确认分享内容是否完整"
         )
-    target, ver = picked
+    target, ver, plat, arch = picked
     if want_version and version_core._semver_key(ver) != version_core._semver_key(want_version):
         # 分享里还没有目标版本：只有「分享内更新」才继续，绝不能拿旧包当升级包安装
         if version_core._semver_key(ver) < version_core._semver_key(want_version):

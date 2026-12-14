@@ -20,7 +20,7 @@
 | **版本号** | **回退到 1.64.0，与 Windows 完全一致**；`.versions/` 是唯一事实来源，README 徽章/「当前版本」行同步回退 |
 | **Tag** | ~~Mac 不单独打 tag~~ → **最终：新增 `v1.64.0-macos`（annotated），且不为它创建 Release**（见第 12 章） |
 | **Release** | **一个 tag → 一个 Release → 多个资产**；Mac 工具包作为**新增资产**挂到已有 `v1.64.0` Release，与 Windows 资产靠文件名完全区分 |
-| **资产命名** | 现有规范已合格：Windows `GameSaveCloudDisk_v<版本>.zip`；Mac `DLVPlayer_macOS_v<版本>_<架构>.zip`（含 `macOS` + `arm64`/`x86_64` 双标记） |
+| **资产命名** | v1.68.0 起 Windows 改名为 `DLVPlayer_Windows_v<版本>.zip`，与 Mac `DLVPlayer_macOS_v<版本>_<架构>.zip` 对称（均含平台标记，机器可判别）；v1.67.0 及更早 Windows 旧名 `GameSaveCloudDisk_v<版本>.zip` 在升级链路中继续兼容。ZIP 内顶层目录两平台各自不变（Windows `GameSaveCloudDisk/`、Mac `DLVPlayer_macOS_v<版本>_<架构>/`） |
 | **插件包** | 现有规范已合格：跨平台包同名共用；平台专属用 `..._<id>_macos_<arch>_v<版本>.zip`（如 `ffmpeg_macos_arm64`）；`dlss5` 仅 Windows |
 | **版本包更新** | 必须按 `PLATFORM_KEY + machine_arch()` 选资产；当前 `_collect_assets()` 会误取「Release 第一个 zip」，是**必须修的头号风险** |
 | **插件更新** | 必须改为「按清单 `platform`/`arch` 字段过滤」，替换现在 `if IS_MAC and pid == "ffmpeg"` 的硬编码 |
@@ -916,6 +916,35 @@ Release 后按平台挑 `DLVPlayer_macOS_v1.67.0_arm64.zip`（`_is_own_package()
 | GitHub Flow / Git Flow | 分支名简短描述性（`increase-test-timeout`）；`feature/` `release/` `hotfix/` 前缀分层；分支用于「安全地试验新想法」 |
 | `AGENTS.md` 第 3/4/7/8 章 | `.versions/` 版本规则与 README 同步；Conventional Commits；单远程 `origin`、tag 统一 `v<版本>`；工具包/插件包/清单三类产物、8.1.1 禁止 AI 上传插件包到网盘、8.2 插件独立版本 |
 | 本工程代码 | 见第 1 章逐行引用 |
+
+## 12.12 v1.68.0：工具包改名与三渠道严格平台分流（Windows 侧实施）
+
+> v1.68.0 由 Windows 侧实施，**未打 tag、未提交、未发 Release**，待用户实测后再定。Mac 包命名不变。
+
+**命名对齐**：Windows 工具包 ZIP 从 `GameSaveCloudDisk_v<版本>.zip` 改名为
+`DLVPlayer_Windows_v<版本>.zip`，与 Mac 的 `DLVPlayer_macOS_v<版本>_<架构>.zip` 对称；
+两者都带 `windows` / `macos` 平台标记，字符串完全可机器判别。**ZIP 内顶层目录不变**
+（Windows 仍 `GameSaveCloudDisk/`、Mac 仍 `DLVPlayer_macOS_v<版本>_<架构>/`），
+因此安装校验与部署脚本除"按探测到的顶层目录覆盖"外零改动，包内容与结构逐字节兼容旧版。
+旧名 `GameSaveCloudDisk_v*` 在升级链路中继续识别（历史 Release / 网盘分享仍可升级）。
+
+**三渠道分流实现**（Windows 分支逐字不变，仅 Mac 新增路径）：
+
+| 文件 | 改动 | 平台隔离手段 |
+|------|------|------|
+| `pack_release.py` | `APP_ZIP_TPL` 改新名 | ZIP 顶层仍 `GameSaveCloudDisk/` |
+| `release_publish.py` | 产物路径 / 说明 / SHA256SUMS 改新名 | 同一 Release 挂 Windows + Mac 资产 |
+| `update.py::_is_own_package` | 认 Windows 新/旧名 + Mac 名 | `_is_foreign_package` 先过滤另一平台包；Mac 再按 `machine_arch()` 筛架构 |
+| `update.py::_collect_assets` | 收集前跳过外部平台包 | Windows 绝不取 Mac 包，消除"升序取第一个 zip"串包风险 |
+| `update_netdisk.py` | 三正则解析新/旧 Windows 名与 Mac 名 | `_pick_zip` 按当前平台+架构过滤；Mac 包从「MacOS安装包相关」子目录递归定位 |
+| `plugin_install.py` | 子目录查找一层→递归多层；owner 直取补一层扫描 | 插件 id 自带平台标记，按 id 精确匹配天然隔离 |
+| `update.py::_tool_top_dir` | 平台化探测工具包顶层目录 | Windows 恒 `GameSaveCloudDisk`；Mac `DLVPlayer_macOS_v…` |
+| `update.py::manual_analyze_saved` / `_UPDATE_VER_RE` | 兼容三种文件名解析版本 | Windows core_marks 逐字保留 |
+
+**验证**：Windows 视角 17 项断言 + 模拟 macOS/arm64 视角 11 项断言全部通过——
+覆盖混合资产只选本平台包、Mac 架构筛选、Mac 包子目录定位、新旧包名版本解析、
+顶层目录探测。网盘目录名「MacOS安装包相关」为用户在百度/夸克网盘中确认的真实文件夹名，
+识别同时保留"任意一层子目录"兜底，不硬性依赖该名字。
 
 ## 附录 B · 命令速查（供实测后执行，本轮不执行）
 

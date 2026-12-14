@@ -78,7 +78,7 @@
 - **Gitee 已移除**：本地 `gitee` 远程已删除，不再向 Gitee 推送分支、tag 或 Release；文档、脚本、对话中一律不再提双仓库同步
 - 普通提交：`git push origin main`
 - 版本发布：tag 名统一为 `v<版本号>`，`git push origin v<版本号>`
-- **打包产物（v1.51.0 起）**：`pack_release.py` 产出 **工具包**（`GameSaveCloudDisk_v<版本>.zip`，不含 `plugins/` 与 `ffmpeg/`，约 45–50 MiB）+ **每个插件一个独立包**（`out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip`）+ **插件清单**（`plugins_manifest.json`，打进工具包）。三者的版本规则见 **第 8 章**，必须遵守
+- **打包产物（v1.51.0 起）**：`pack_release.py` 产出 **工具包**（v1.68.0 起 `DLVPlayer_Windows_v<版本>.zip`，与 Mac 的 `DLVPlayer_macOS_v<版本>_<架构>.zip` 命名对称；v1.67.0 及更早为 `GameSaveCloudDisk_v<版本>.zip`，升级链路仍兼容旧名；不含 `plugins/` 与 `ffmpeg/`，约 45–50 MiB）+ **每个插件一个独立包**（`out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip`）+ **插件清单**（`plugins_manifest.json`，打进工具包）。三者的版本规则见 **第 8 章**，必须遵守。ZIP 内顶层目录恒为 `GameSaveCloudDisk/`（改名只动文件名，安装校验与部署脚本不变）
 - Release 资产：**只上传工具包**（`release_publish.py --split 0`，单包直传，不再分卷）
 - 插件包**绝不**上传 GitHub，由发布者放到百度 / 夸克官方分享目录，用户通过界面「插件安装 / 更新插件」转存下载；**未改动插件的旧版本包必须保留在 `out_exe/plugins/` 与网盘分享里**，不能删
 - 自动更新客户端同时兼容「单个完整 ZIP」与「`.zip.NNN` 分卷」两种资产形态（分卷能力保留，工具包再次变大时可回退 `--split 95`）
@@ -92,7 +92,7 @@
 
 | 产物 | 路径 | 内容 | 谁负责上传、传到哪 |
 |------|------|------|----------|
-| 工具包 | `out_exe/GameSaveCloudDisk_v<工具包版本>.zip` | Python 运行时 + 业务代码 + 文档，**不含 `plugins/`、不含 `ffmpeg/`** | **AI 上传** → GitHub Release |
+| 工具包 | `out_exe/DLVPlayer_Windows_v<工具包版本>.zip`（v1.68.0 起；旧名 `GameSaveCloudDisk_v<版本>.zip` 仍兼容升级） | Python 运行时 + 业务代码 + 文档，**不含 `plugins/`、不含 `ffmpeg/`**；ZIP 内顶层 `GameSaveCloudDisk/` 不变 | **AI 上传** → GitHub Release |
 | 插件包 | `out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip` | 单个插件的全部文件（包内 `GameSaveCloudDisk/plugins/<id>/…`） | **发布者本人手动上传** → 百度 / 夸克网盘分享目录 |
 | 插件清单 | `out_exe/plugins/plugins_manifest.json`（同时打进工具包 `passion/app/plugins_manifest.json`） | 每个插件的 id / 名称 / 目标版本 / 包名 / 大小 / SHA256 | 随工具包（无需单独上传） |
 
@@ -247,3 +247,73 @@ macOS 单独修复、Windows 没有对应版本时（如 `1.66.0 → 1.66.1`）�
 4. 发布后必须实测更新代理与 `releases/latest` 仍指向旧的 Windows 版本；
 5. 等下一次 Windows 同版本发布，`latest` 自然前移，该 prerelease 转为历史记录，
    Mac 用户从那条统一 Release 拿到包含本次修复的新版本。
+
+## 10. 双平台工具包命名与升级分流（强制规范，v1.68.0 起）
+
+> Windows 与 macOS 共用同一份 `passion/` 业务代码、同一个版本号、同一个 Release（`v<版本>`），
+> 只在**产物文件名**与**升级选包路径**上按平台分流。任何一次改名 / 动升级链路都必须遵守本章，
+> 否则会出现「Windows 客户端升级拿到 Mac 包」「改名后老包无法升级」等线上事故。
+
+### 10.1 命名规范（唯一事实来源）
+
+| 平台 | 工具包 ZIP（产物名） | ZIP 内顶层目录 |
+|------|---------------------|---------------|
+| Windows | `DLVPlayer_Windows_v<版本>.zip`（v1.68.0 起） | `GameSaveCloudDisk/`（**恒不变**） |
+| Windows 旧名 | `GameSaveCloudDisk_v<版本>.zip`（v1.67.0 及更早，仅升级兼容，不再新产出） | `GameSaveCloudDisk/` |
+| macOS | `DLVPlayer_macOS_v<版本>_<架构>.zip`（`arm64` / `x86_64`，由 `mac_release/pack_macos.py` 独立产出，AI 不改其命名） | `DLVPlayer_macOS_v<版本>_<架构>/` |
+
+- **两个平台标记必须同时保留**：Windows 名含 `Windows`、Mac 名含 `macOS`，字符串可机器判别；
+  绝不能让 Windows 包不带平台标记（否则与 Mac 名无法区分，选包会串）。
+- **改名只动 ZIP 文件名，绝不动 ZIP 内顶层目录**。Windows 顶层恒为 `GameSaveCloudDisk/`：
+  安装校验 `_tool_top_dir()`、部署脚本 `_write_updater_bat()` 的 robocopy 路径、bat 清理规则
+  `del /q "%~dp0GameSaveCloudDisk_*.zip"` 全部依赖它，改动即破坏升级。
+- 插件包命名 `GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip` **不随工具包改名**，保持不变。
+
+### 10.2 改名时必须同步的清点清单（缺一即算未完成）
+
+改工具包名时，以下位置逐一核对（v1.68.0 已全部改到位，作为范例）：
+
+1. `pack_release.py` 的 `APP_ZIP_TPL` —— 产物名；
+2. `release_publish.py` 的产物路径、`_release_notes()` 安装说明、`sums` 文案；
+3. `passion/app/core/update.py::_is_own_package` / `_WIN_TOOL_PREFIXES` —— 新旧名都要认；
+4. `passion/app/core/update.py::_UPDATE_VER_RE` —— 手动更新版本解析兼容新/旧/Mac 名；
+5. `passion/app/core/update_netdisk.py` 的 `_WIN_ZIP_RE` / `_LEGACY_WIN_ZIP_RE` / `_MAC_ZIP_RE`；
+6. `README.md`、`AGENTS.md`、`docs/12-…规范.md`、`.versions/<版本>.json`；
+7. **本地暂存文件名**（`_download_package` 的 `GameSaveCloudDisk_v{ver}.zip`）保持不变——
+   它与 bat 清理规则配套，是内部文件名，不受产物改名影响。
+
+### 10.3 升级链路平台隔离（三渠道全覆盖）
+
+- **GitHub**：`_is_own_package()` 按 `windows`/`macos` 标记挑本平台包，`_is_foreign_package()`
+  在 `_collect_assets()` 收集前先过滤另一平台包；Mac 端再按 `machine_arch()` 筛架构。
+  **禁止**回到「取 assets 第一个 zip」的写法（Mac 包常按文件名升序排在 Windows 包前，必串包）。
+- **网盘（百度/夸克）**：`update_netdisk._pick_zip()` 按当前平台+架构过滤候选；
+  Mac 包位于发布目录的 `MacOS安装包相关` 子目录时优先进入该目录并递归扫描一层子目录兜底；
+  未找到本平台包时按当前平台给出正确包名提示。
+- **插件**：`plugin_install._find_package()` 按插件 id 精确匹配天然隔离（id 自带平台标记：
+  `dlss5` 仅 Windows、`ffmpeg_macos_<arch>` 仅 Mac）；子目录查找为递归多层（限深 4 层），
+  owner 同账号直取补一层子目录扫描；`platform_compat.plugin_supported()` 四层过滤在 Windows 恒真。
+- **解压/部署**：`_tool_top_dir()` 从 ZIP 探测顶层目录（Windows 恒 `GameSaveCloudDisk/`），
+  `_install_package()` 与 bat/sh 部署脚本按探测到的顶层目录覆盖安装；
+  `manual_analyze_saved()` 的 `core_marks` 在 Windows 分支逐字保留。
+
+### 10.4 Windows 零影响验证（每次动升级链路都要跑）
+
+改动后必须用便携 Python 跑双视角断言，全部通过才算完成：
+
+```bat
+python\python.exe -c "import sys; sys.path.insert(0,'passion'); from app.core import update as U, update_netdisk as N; \
+  assert U._is_own_package('DLVPlayer_Windows_v1.68.0.zip'); \
+  assert not U._is_own_package('DLVPlayer_macOS_v1.68.0_arm64.zip'); \
+  assert N._zip_info('DLVPlayer_macOS_v1.68.0_arm64.zip')==('1.68.0','macos','arm64')"
+```
+
+覆盖：混合资产只选本平台包、Mac 架构筛选、Mac 包子目录定位、新/旧包名版本解析、
+顶层目录探测（Windows 恒为 `GameSaveCloudDisk`）。再 `python\python.exe pack_release.py`
+确认产物名、ZIP 顶层目录、`out_exe/` 无 plugins 误入。
+
+### 10.5 发版顺序（含 macOS 同步）
+
+Windows 用 `v<版本>` tag 发正式 Release（挂 Windows + Mac 两个资产，`releases/latest` 指向它）；
+Mac 专属补丁按 9.7 用 `v<版本>-macos` + Pre-release。改名当次的网盘分享：发布者本人把新名
+工具包与 Mac 包放到官方分享目录（AI 不碰网盘上传，见 8.1.1），旧名包可保留供历史版本回退。

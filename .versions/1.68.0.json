@@ -1,0 +1,43 @@
+{
+  "version": "1.68.0",
+  "date": "2026-12-15",
+  "title": "Windows 工具包改名与双平台升级严格分流（DLVPlayer_Windows_v）",
+  "summary": "本版把 Windows 工具包 ZIP 从 GameSaveCloudDisk_v<版本>.zip 改名为 DLVPlayer_Windows_v<版本>.zip，与 Mac 的 DLVPlayer_macOS_v<版本>_<架构>.zip 平台命名对齐（ZIP 内顶层目录仍为 GameSaveCloudDisk/，安装校验与部署脚本逐字不变）。升级链路做严格平台分流：GitHub 渠道 _is_own_package/_collect_assets 用 windows/macos 标记挑包并互相排除，Windows 选自己包、Mac 按本机架构选 Mac 包；网盘渠道（百度/夸克）update_netdisk 用统一正则解析新旧 Windows 名与 Mac 名，按当前平台+架构过滤，Mac 包能从『MacOS安装包相关』子目录被递归定位；插件渠道 plugin_install 按 id 精确匹配天然隔离两平台插件包，并把子目录查找由一层改为递归多层，覆盖 Mac 插件包放在深层的布局；owner 同账号直取也补了一层子目录扫描。手动更新 _UPDATE_VER_RE 兼容新名/旧名/Mac 名，_tool_top_dir 平台化探测工具包顶层目录（Windows 恒为 GameSaveCloudDisk，Mac 为 DLVPlayer_macOS_v<版本>_<架构>），Mac 包解压解析与部署脚本同步支持。所有 Windows 分支返回值、文案、包内结构与改造前逐字一致，17 项双平台分流断言全通过。plugins/ 内容未改动，插件版本与插件包全部复用，不产生新插件包。",
+  "changes": [
+    {
+      "type": "refactor",
+      "desc": "Windows 工具包改名：pack_release.APP_ZIP_TPL 与 release_publish 的产物/发布说明/SHA256SUMS 统一改为 DLVPlayer_Windows_v<版本>.zip，与 Mac 命名对称；ZIP 内顶层目录仍为 GameSaveCloudDisk/，安装校验、部署脚本、包内容零改动"
+    },
+    {
+      "type": "feat",
+      "desc": "GitHub 升级严格平台分流：update._is_own_package 同时认 Windows 新名/旧名与 Mac 名，_is_foreign_package 将另一平台包判为外部并在 _collect_assets 里先行过滤，Windows 绝不再误取 Mac 包（Mac 按本机 arm64/x86_64 架构筛选），彻底消除『assets 升序取第一个 zip』的跨平台串包风险"
+    },
+    {
+      "type": "feat",
+      "desc": "网盘升级平台化：update_netdisk 用三个正则统一解析 Windows 新名/旧名与 Mac 名（含架构），_pick_zip 按当前平台+架构过滤候选，Windows 客户端只取 Windows 包；Mac 包可位于发布目录的『MacOS安装包相关』子目录，优先进入该目录并递归扫描一层子目录兜底，未找到本平台包时提示对应平台的正确包名"
+    },
+    {
+      "type": "feat",
+      "desc": "插件升级目录隔离与递归查找：plugin_install._find_package 的子目录展开由一层改为递归多层（限深 4 层），覆盖 Mac 插件包放在『MacOS安装包相关/plugins』等深层目录的布局；owner 同账号直取补一层子目录扫描；插件 id 自带平台标记（dlss5 仅 Windows、ffmpeg_macos_<arch> 仅 Mac）按 id 精确匹配天然隔离，Windows 行为不变"
+    },
+    {
+      "type": "feat",
+      "desc": "Mac 包解压解析支持：update._tool_top_dir 平台化探测工具包顶层目录（Windows 恒为 GameSaveCloudDisk 逐字不变，Mac 为 DLVPlayer_macOS_v<版本>_<架构>），_install_package 与部署脚本（bat/sh）按探测到的顶层目录覆盖安装；manual_analyze_saved 的 core_marks 在 Mac 分支认 python/passion/一键启动_mac.command，Windows 分支保留含 3 个启动器 exe 的兼容逻辑"
+    },
+    {
+      "type": "fix",
+      "desc": "手动更新版本解析兼容改名：_UPDATE_VER_RE 扩展为可解析 GameSaveCloudDisk_v / DLVPlayer_Windows_v / DLVPlayer_macOS_v_<arch> 三种文件名的版本号，避免改名后手动更新版本标签回退为 manual"
+    }
+  ],
+  "files": [
+    "pack_release.py",
+    "release_publish.py",
+    "passion/app/core/update.py",
+    "passion/app/core/update_netdisk.py",
+    "passion/app/core/plugin_install.py",
+    "README.md",
+    "AGENTS.md",
+    "docs/12-macOS与Windows双平台版本_tag与发版规范.md",
+    ".versions/1.68.0.json"
+  ]
+}

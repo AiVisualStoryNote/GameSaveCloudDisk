@@ -234,18 +234,47 @@ def _asset_entry(a: dict, latest: str, source: str) -> dict:
     }
 
 
+# v1.68.0：Windows 工具包改名为 DLVPlayer_Windows_v<版本>.zip，与 Mac 的
+# DLVPlayer_macOS_v<版本>_<架构>.zip 对称；历史版本仍是 GameSaveCloudDisk_v<版本>.zip。
+# 两个前缀都认，确保老 Release / 老网盘分享里的工具包仍可被升级客户端识别。
+_WIN_TOOL_PREFIXES = ("dlvplayer_windows_v", "gamesaveclouddisk_v")
+_MAC_TOOL_MARK = "macos"
+
+
+def _is_mac_package(name: str) -> bool:
+    return _MAC_TOOL_MARK in str(name or "").lower()
+
+
+def _is_win_package(name: str) -> bool:
+    low = str(name or "").lower()
+    return (not _is_mac_package(low)) and low.endswith(".zip") and low.startswith(_WIN_TOOL_PREFIXES)
+
+
+def _is_foreign_package(name: str) -> bool:
+    """资产是否明确属于**另一个平台**（选包时严格隔离，Windows 绝不取 Mac 包，反之亦然）。"""
+    low = str(name or "").lower()
+    if not low.endswith(".zip"):
+        return False
+    if platform_compat.IS_MAC:
+        # Mac 端：Windows 包（新名 / 旧名）一律视为外部包
+        return (not _is_mac_package(low)) and low.startswith(_WIN_TOOL_PREFIXES)
+    # Windows 端：带 macos 标记的一律视为外部包
+    return _is_mac_package(low)
+
+
 def _is_own_package(name: str) -> bool:
     """判断该资产是否是**本平台**的工具包。
 
     同一个 Release 会同时挂 Windows 与 macOS 两个工具包，而 GitHub 返回的
-    ``assets`` 是**按文件名升序**排列的：``DLVPlayer_macOS_*``（D）排在
-    ``GameSaveCloudDisk_*``（G）之前。若仍按「取第一个 .zip」，Windows 客户端
-    会拿到 Mac 包（解压后顶层目录不符，安装校验失败）。因此先按平台特征精确挑包。
+    ``assets`` 是**按文件名升序**排列的：``DLVPlayer_*`` 同前缀下若按「取第一个 .zip」，
+    Windows 客户端可能拿到 Mac 包（解压后顶层目录不符，安装校验失败）。因此先按平台
+    特征精确挑包；v1.68.0 起 Windows 包与 Mac 包统一以 ``DLVPlayer_<平台>_`` 开头，
+    靠 ``windows`` / ``macos`` 标记区分，字符串完全可机器判别。
     """
     low = name.lower()
     if not low.endswith(".zip"):
         return False
-    is_mac_pkg = "macos" in low
+    is_mac_pkg = _is_mac_package(low)
     if platform_compat.IS_MAC:
         if not is_mac_pkg:
             return False
@@ -254,8 +283,9 @@ def _is_own_package(name: str) -> bool:
         arch = platform_compat.machine_arch()
         other = "x86_64" if arch == "arm64" else "arm64"
         return other not in low
-    # Windows：包名形如 GameSaveCloudDisk_v<版本>.zip，且不带 macos 标记
-    return (not is_mac_pkg) and low.startswith("gamesaveclouddisk_v")
+    # Windows：新名 DLVPlayer_Windows_v<版本>.zip 或旧名 GameSaveCloudDisk_v<版本>.zip，
+    # 且不带 macos 标记。
+    return _is_win_package(low)
 
 
 def _collect_assets(payload: dict, latest: str, source: str) -> list:
@@ -275,6 +305,9 @@ def _collect_assets(payload: dict, latest: str, source: str) -> list:
     for a in payload.get("assets") or []:
         name = str(a.get("name") or "")
         low = name.lower()
+        # v1.68.0：严格平台隔离——Windows 绝不把 Mac 包当兜底，Mac 也绝不回退到 Windows 包。
+        if _is_foreign_package(name):
+            continue
         if low.endswith(".zip"):
             if fallback is None:
                 fallback = _asset_entry(a, latest, source)
@@ -881,8 +914,25 @@ def _download_package(assets: list, version_label: str) -> Path:
     return zip_path
 
 
+def _tool_top_dir(names) -> str:
+    """从 ZIP 条目探测工具包顶层目录名。
+
+    Windows 工具包顶层恒为 ``GameSaveCloudDisk``（v1.68.0 改名只动 ZIP 文件名，
+    包内结构不变）；Mac 工具包顶层为 ``DLVPlayer_macOS_v<版本>_<架构>``。
+    探测真实条目而非依赖平台拼接，部署脚本据此覆盖安装目录。
+    """
+    tops = {n.split("/")[0] for n in names if n}
+    if "GameSaveCloudDisk" in tops:
+        return "GameSaveCloudDisk"
+    if platform_compat.IS_MAC:
+        for t in tops:
+            if t.lower().startswith("dlvplayer_macos_v"):
+                return t
+    return ""
+
+
 def _install_package(zip_path: Path, version_label: str) -> None:
-    """解压校验升级包并生成部署脚本（GitHub / 网盘两条链路共用）。"""
+    """解压校验升级包并生成部署脚本（GitHub / 网盘两条链路共用，Windows / Mac 双平台）。"""
     extract_dir = WORK_DIR / f"v{version_label}"
     if extract_dir.exists():
         shutil.rmtree(extract_dir, ignore_errors=True)
@@ -890,10 +940,13 @@ def _install_package(zip_path: Path, version_label: str) -> None:
     _log("正在解压更新包并校验目录结构…")
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()
-        if not any(n.startswith("GameSaveCloudDisk/") for n in names):
-            raise UpdateError("更新包结构异常（缺少 GameSaveCloudDisk 顶层目录），请改用手动更新")
+        top = _tool_top_dir(names)
+        if not top:
+            expect = ("DLVPlayer_macOS_v<版本>_<架构>" if platform_compat.IS_MAC
+                      else "GameSaveCloudDisk")
+            raise UpdateError(f"更新包结构异常（缺少 {expect} 顶层目录），请改用手动更新")
         zf.extractall(extract_dir)
-    script = _write_updater_script(extract_dir, os.getpid())
+    script = _write_updater_script(extract_dir, os.getpid(), top)
     _state.update(state="ready", message="更新包已就绪，正在自动安装…", bat_path=str(script))
     _log("解压校验完成，正在安装并重启服务…")
 
@@ -961,24 +1014,28 @@ def _worker(source: str, assets: list, latest_version: str) -> None:
 
 
 # ---------------------------------------------------------------- 部署
-def _write_updater_script(new_pkg_dir: Path, wait_pid: int) -> Path:
-    """平台分发：Windows 仍生成 .bat；macOS 生成 POSIX shell 脚本。"""
+def _write_updater_script(new_pkg_dir: Path, wait_pid: int, top: str = "GameSaveCloudDisk") -> Path:
+    """平台分发：Windows 仍生成 .bat；macOS 生成 POSIX shell 脚本。
+
+    ``top`` 为工具包解压后的顶层目录名，由 _tool_top_dir 从 ZIP 探测得到：
+    Windows 恒为 GameSaveCloudDisk（行为不变），Mac 为 DLVPlayer_macOS_v<版本>_<架构>。
+    """
     if platform_compat.IS_MAC:
-        return _write_updater_sh(new_pkg_dir, wait_pid)
-    return _write_updater_bat(new_pkg_dir, wait_pid)
+        return _write_updater_sh(new_pkg_dir, wait_pid, top)
+    return _write_updater_bat(new_pkg_dir, wait_pid, top)
 
 
-def _write_updater_sh(new_pkg_dir: Path, wait_pid: int) -> Path:
+def _write_updater_sh(new_pkg_dir: Path, wait_pid: int, top: str = "GameSaveCloudDisk") -> Path:
     """macOS 部署脚本（UTF-8 / LF）：等待退出 → 逐项覆盖 → 重启 → 清理。
 
     绝不镜像删除目标目录：save_proj/ 用户数据必须原样保留。
     实验阶段 Mac 源码运行 PACKAGED=False 不会触发本脚本；此实现是为后续
     .app 分发预留的安全分支，避免直接沿用 Windows 的 cmd/robocopy 而崩溃。
     """
-    pkg_root = new_pkg_dir / "GameSaveCloudDisk"
+    pkg_root = new_pkg_dir / top
     install_root = config.ROOT_DIR
     if not pkg_root.is_dir():
-        raise UpdateError("更新包解压后缺少 GameSaveCloudDisk 目录")
+        raise UpdateError(f"更新包解压后缺少 {top} 目录")
     entries = sorted(pkg_root.iterdir(), key=lambda p: (not p.is_dir(), p.name))
     lines = [
         "#!/bin/sh",
@@ -1021,18 +1078,20 @@ def shlex_quote(value: str) -> str:
     return "'" + str(value).replace("'", "'\\''") + "'"
 
 
-def _write_updater_bat(new_pkg_dir: Path, wait_pid: int) -> Path:
+def _write_updater_bat(new_pkg_dir: Path, wait_pid: int, top: str = "GameSaveCloudDisk") -> Path:
     """生成部署脚本（GBK 编码：cmd 默认代码页 CP936 可正确解析中文路径）。
 
     脚本职责：等待服务进程退出 → 逐项覆盖安装目录 → 直接以新控制台拉起一键启动.bat →
     清理 TEMP 下载缓存与解压目录 → 自删。
     覆盖范围为更新包内存在的顶层项（目录用 robocopy /E，文件用 copy /Y），
     绝不整目录镜像（/MIR），避免误删安装目录内的 save_proj 用户数据。
+    ``top`` 恒为 GameSaveCloudDisk（v1.68.0 改名只动 ZIP 文件名，包内结构不变），
+    保留参数只为与 Mac 部署脚本统一签名，生成的脚本内容与改造前逐字一致。
     """
-    pkg_root = new_pkg_dir / "GameSaveCloudDisk"
+    pkg_root = new_pkg_dir / top
     install_root = config.ROOT_DIR
     if not pkg_root.is_dir():
-        raise UpdateError("更新包解压后缺少 GameSaveCloudDisk 目录")
+        raise UpdateError(f"更新包解压后缺少 {top} 目录")
 
     # 目录项在前（robocopy 耗时，趁早执行）；exe 排在文件最后（确保旧启动器进程已退出解锁）
     dirs = [p for p in pkg_root.iterdir() if p.is_dir()]
@@ -1138,7 +1197,11 @@ def trigger_restart() -> None:
 # 用户自行从官网下载完整工具包 ZIP 后拖入；上传阶段只做结构校验并展示，
 # 确定更新后复用 _install_package() 生成部署脚本，再走既有 ready → apply → 重启链路。
 MANUAL_UPLOAD_DIR = platform_compat.temp_root(config.ROOT_DIR) / "gscd_manual_update"
-_UPDATE_VER_RE = re.compile(r"GameSaveCloudDisk[_-]?v?(\d+(?:\.\d+){1,3})", re.I)
+# v1.68.0：工具包改名，手动更新也要能从新名解析版本；兼容旧名与 Mac 名。
+# 覆盖：GameSaveCloudDisk_v1.68.0 / DLVPlayer_Windows_v1.68.0 / DLVPlayer_macOS_v1.68.0_arm64
+_UPDATE_VER_RE = re.compile(
+    r"(?:DLVPlayer[_-](?:Windows|macOS)|GameSaveCloudDisk)[_-]?v?(\d+(?:\.\d+){1,3})", re.I
+)
 _manual_uploads: dict = {}
 _manual_upload_lock = threading.Lock()
 
@@ -1176,14 +1239,25 @@ def manual_analyze_saved(token: str, path: Path, filename: str, size: int) -> di
         try:
             with zipfile.ZipFile(path) as zf:
                 names = zf.namelist()
-                if not any(n.startswith("GameSaveCloudDisk/") for n in names):
-                    error = "不是本程序的更新包（缺少 GameSaveCloudDisk 顶层目录）"
+                # v1.68.0：平台化顶层目录探测——Windows 恒为 GameSaveCloudDisk（行为不变），
+                # Mac 为 DLVPlayer_macOS_v<版本>_<架构>，两者都能手动更新。
+                top = _tool_top_dir(names)
+                if not top:
+                    expect = ("DLVPlayer_macOS_v<版本>_<架构>" if platform_compat.IS_MAC
+                              else "GameSaveCloudDisk")
+                    error = f"不是本程序的更新包（缺少 {expect} 顶层目录）"
                 else:
-                    core_marks = ("GameSaveCloudDisk/passion/", "GameSaveCloudDisk/python/",
-                                  "GameSaveCloudDisk/" + _LAUNCHER_EXE) + tuple(
-                        "GameSaveCloudDisk/" + name for name in _LEGACY_LAUNCHER_EXES)  # 兼容历史工具包
+                    if platform_compat.IS_MAC and top.lower().startswith("dlvplayer_macos_v"):
+                        # Mac 自包含包：python/bin/python3 + passion + 一键启动_mac.command
+                        core_marks = (f"{top}/passion/", f"{top}/python/",
+                                      f"{top}/一键启动_mac.command")
+                    else:
+                        # Windows 分支：core_marks 逐字保持改造前内容（含 3 个启动器 exe 兼容）
+                        core_marks = ("GameSaveCloudDisk/passion/", "GameSaveCloudDisk/python/",
+                                      "GameSaveCloudDisk/" + _LAUNCHER_EXE) + tuple(
+                            "GameSaveCloudDisk/" + name for name in _LEGACY_LAUNCHER_EXES)
                     if not any(n.startswith(core_marks) for n in names):
-                        error = "这不是完整工具包（更像插件包）：未找到 passion / python / 启动器，请到官网下载 GameSaveCloudDisk_vX.Y.Z.zip"
+                        error = "这不是完整工具包（更像插件包）：未找到 passion / python / 启动器，请到官网下载 DLVPlayer_Windows_vX.Y.Z.zip"
                     else:
                         for n in names:
                             if n.startswith("/") or "\\" in n or ".." in n.split("/"):

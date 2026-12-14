@@ -4,9 +4,9 @@
 
 **DLVPlayer（DaLi Vivid Player）** —— 把 **网盘同步 / 视频下载 / AI 画质播放** 做在一处的桌面播放器：既能把本地任意文件夹（游戏存档、文档、配置目录、工作资料）定时 / 手动备份到 **百度网盘 / 夸克网盘 / 迅雷云盘**，也能从 B 站、抖音、小红书、YouTube、爱奇艺等平台下载视频（支持单视频 / 列表 / 剧集、分片并发提速），还能用内置 **DLSS 5 神经渲染播放器** 全屏观影——AI 重建画质、影院模式、跳过片头片尾、自定义快捷键。工程原名 GameSaveCloudDisk，一切都由自己做主。
 
-![版本](https://img.shields.io/badge/当前版本-v1.67.0-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS-2A3440) [![相关教学](https://img.shields.io/badge/相关教学-Bilibili课程-FB7299)](https://www.bilibili.com/cheese/play/ss513353063)
+![版本](https://img.shields.io/badge/当前版本-v1.68.0-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS-2A3440) [![相关教学](https://img.shields.io/badge/相关教学-Bilibili课程-FB7299)](https://www.bilibili.com/cheese/play/ss513353063)
 
-> **当前版本：v1.67.0**（发布日期 2026-12-14）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
+> **当前版本：v1.68.0**（发布日期 2026-12-15）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
 
 **它不只是游戏存档同步工具，而是一套「本地 ↔ 网盘 ↔ 视频」的完整工作流**：同步侧把任何本地文件夹项目化管理、自动校验一致性防止误备份、本地快照随时还原任意旧版本、全量打包一键迁移换机；下载侧内置多平台视频下载器，列表 / 剧集解析、断点续传与高并发分片让整季资源快速落盘；播放侧配备 DLSS 5 神经渲染增强与影院模式，画面更清晰、观看更沉浸。纯本地运行，数据只落在你自己的网盘，无需命令行，界面所见即所得。
 
@@ -106,7 +106,7 @@
 
 ## 快速开始
 
-1. 从 [GitHub Release](https://github.com/AiVisualStoryNote/GameSaveCloudDisk/releases) 或上方[相关链接与下载](#相关链接与下载)中的百度网盘 / 夸克网盘 / 迅雷云盘下载 `GameSaveCloudDisk_v*.zip` 并解压——这是**工具包**，不含插件；DLSS 5 引擎、FFmpeg、站点解析等插件由界面左栏按钮按需安装（`GameSaveCloudDisk_Plugin_<id>_v*.zip` 放在百度 / 夸克网盘分享目录，程序自动转存下载）；
+1. 从 [GitHub Release](https://github.com/AiVisualStoryNote/GameSaveCloudDisk/releases) 或上方[相关链接与下载](#相关链接与下载)中的百度网盘 / 夸克网盘 / 迅雷云盘下载工具包并解压——Windows 为 `DLVPlayer_Windows_v*.zip`、macOS 为 `DLVPlayer_macOS_v*_<架构>.zip`（v1.67.0 及更早的 Windows 包名为 `GameSaveCloudDisk_v*.zip`，旧包仍可正常升级）——这是**工具包**，不含插件；DLSS 5 引擎、FFmpeg、站点解析等插件由界面左栏按钮按需安装（`GameSaveCloudDisk_Plugin_<id>_v*.zip` 放在百度 / 夸克网盘分享目录，程序自动转存下载）；
 2. 双击 **`DLVPlayer启动器.exe`**（工程内为 `一键启动.bat`）——黑色终端窗口是服务进程，关闭即停止服务与定时备份；
 3. 浏览器自动打开管理页面 `http://127.0.0.1:8765/`；
 4. 按顺序：**新建项目 → 选择同步目录 → 配置 Cookie → 浏览网盘选定备份目标 → 立即备份**。

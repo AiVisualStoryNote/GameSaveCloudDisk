@@ -2,8 +2,10 @@
 
 v1.51.0 起的发布模型（**与 AGENTS.md 第 8 章规范绑定，改动需同步文档**）：
 
-    out_exe/GameSaveCloudDisk_v<工具包版本>.zip
+    out_exe/DLVPlayer_Windows_v<工具包版本>.zip
         纯工具本体：Python 运行时 + 业务代码 + 文档，**不含 plugins/ 与 ffmpeg/**。
+        v1.68.0 起工具包改名，与 Mac 的 DLVPlayer_macOS_v<版本>_<架构>.zip 命名对齐；
+        ZIP 内顶层目录仍为 GameSaveCloudDisk/（升级安装校验与部署脚本均依赖，保持不变）。
         LZMA-9 后约 45–50 MiB，可直接整包上传 GitHub Release（不需要分卷）。
 
     out_exe/plugins/GameSaveCloudDisk_Plugin_<插件id>_v<插件版本>.zip
@@ -51,7 +53,9 @@ MANIFEST_NAME = "plugins_manifest.json"
 EXE_NAME = "DLVPlayer启动器.exe"
 
 PLUGIN_ROOT = "plugins"
-APP_ZIP_TPL = "GameSaveCloudDisk_v{v}.zip"
+# v1.68.0：工具包改名，与 Mac 的 DLVPlayer_macOS_v{v}_{arch}.zip 平台命名对齐。
+# 仅改 ZIP 文件名；ZIP 内顶层目录仍是 build/GameSaveCloudDisk，安装校验与部署脚本不变。
+APP_ZIP_TPL = "DLVPlayer_Windows_v{v}.zip"
 PLUGIN_ZIP_TPL = "GameSaveCloudDisk_Plugin_{id}_v{ver}.zip"
 
 # 工具包顶层包含项：**不含 plugins 与 ffmpeg**（两者都由插件包分发）

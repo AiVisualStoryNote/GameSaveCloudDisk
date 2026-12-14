@@ -356,31 +356,33 @@ def _find_package(children, entry: dict, expand=None):
 
     优先精确匹配清单里的包名；找不到再按 id 匹配（取最高版本），
     便于分享先行上传、清单版本稍旧的场景。
+
+    v1.68.0 双平台目录隔离：
+    - 插件 id 自带平台标记（Windows 专属 dlss5 / Mac 专属 ffmpeg_macos_<arch>），
+      按 id 精确匹配天然隔离两平台包，不会互相取用；
+    - ``expand`` 由一层改为**递归多层**子目录搜索（限深 4 层），这样 Mac 插件包
+      放在「MacOS安装包相关/plugins」等更深层目录时也能被正确定位；Windows 包
+      仍在发布目录根部，取用顺序不受影响。
     """
     pid = entry["id"]
     want_name = entry.get("package") or _NAME_TPL.format(id=pid, ver=entry["target"])
     cands = []
-    for bucket in (children,):
-        for it in bucket:
+
+    def _scan(items, depth: int):
+        for it in items:
             if it.is_dir:
+                if expand is not None and depth < 4:
+                    try:
+                        _scan(expand(it), depth + 1)
+                    except Exception:  # noqa: BLE001 - 子目录不可读不影响其它候选
+                        pass
                 continue
             ipid, ver = _parse_name(it.name)
+            # id 精确匹配即平台隔离：Mac 专属 id 不会被 Windows 条目命中，反之亦然。
             if ipid == pid:
                 cands.append((it, ver))
-    if expand is not None:
-        for it in children:
-            if not it.is_dir:
-                continue
-            try:
-                sub = expand(it)
-            except Exception:  # noqa: BLE001 - 子目录不可读不影响主流程
-                continue
-            for s in sub:
-                if s.is_dir:
-                    continue
-                ipid, ver = _parse_name(s.name)
-                if ipid == pid:
-                    cands.append((s, ver))
+
+    _scan(children, 0)
     if not cands:
         return None
     for it, _ver in cands:
@@ -597,7 +599,18 @@ def _worker(source: str, targets: list) -> None:
                 plugins_dir = owner_dir.rstrip("/") + "/plugins"
                 try:
                     handle = provider.resolve_dir_path(plugins_dir)
-                    owner_nodes = [n for n in provider.list_dir(handle) if not n["is_dir"]]
+                    root_nodes = provider.list_dir(handle)
+                    owner_nodes = [n for n in root_nodes if not n["is_dir"]]
+                    # v1.68.0：递归一层子目录，兼容 Mac 插件包放在子目录（如
+                    # 「MacOS安装包相关/plugins」）的布局；Windows 无子目录时结果与原来一致。
+                    for sub in [n for n in root_nodes if n["is_dir"]]:
+                        try:
+                            sub_handle = sub.get("id") or sub.get("path") or str(sub.get("name"))
+                            owner_nodes.extend(
+                                [n for n in provider.list_dir(str(sub_handle)) if not n["is_dir"]]
+                            )
+                        except ProviderError:
+                            continue
                     owner_mode = True
                     owner_label = plugins_dir
                     _log(f"检测到当前账号即分享者本人，直接从开发者网盘目录读取：{plugins_dir}")

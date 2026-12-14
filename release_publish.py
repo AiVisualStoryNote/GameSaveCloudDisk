@@ -11,7 +11,7 @@
 
 用法
 ----
-    python pack_release.py                      # 先产出 out_exe/GameSaveCloudDisk_v<ver>.zip
+    python pack_release.py                      # 先产出 out_exe/DLVPlayer_Windows_v<ver>.zip
     python release_publish.py --dry-run         # 只打印将上传哪些分卷
     python release_publish.py                   # 默认按 95 MiB 分卷上传
     python release_publish.py --split 0         # 不分卷，直接上传完整 ZIP
@@ -78,7 +78,8 @@ def _release_notes(ver: str) -> str:
     for c in data.get("changes") or []:
         lines.append(f"- `{c.get('type', 'chore')}` {c.get('desc', '')}")
     lines += ["", "## 安装说明", "",
-              "1. 下载本页的 `GameSaveCloudDisk_v%s.zip`（**工具包**，不含插件）并用 7-Zip / WinRAR 解压；" % ver,
+              "1. 下载本页的 `DLVPlayer_Windows_v%s.zip`（Windows 工具包，不含插件；Mac 用户请下载 "
+              "`DLVPlayer_macOS_v%s_<架构>.zip`）并用 7-Zip / WinRAR 解压；" % (ver, ver),
               "2. 双击 `DLVPlayer启动器.exe` 启动，浏览器自动打开管理页面；",
               "3. 插件（DLSS 5 神经渲染增强 / FFmpeg 转码组件 / 站点解析等）**不在 GitHub 分发**——"
               "在界面左栏点「插件安装 / 更新插件」，选择百度或夸克网盘即可从官方分享自动转存下载并安装；",
@@ -212,7 +213,7 @@ def main() -> int:
 
     ver = args.version.strip() or version_core.current()["version"]
     tag = f"v{ver}"
-    zip_path = OUT_DIR / f"GameSaveCloudDisk_v{ver}.zip"
+    zip_path = OUT_DIR / f"DLVPlayer_Windows_v{ver}.zip"
     if not zip_path.is_file():
         print(f"错误：找不到发布包 {zip_path}，请先运行 python pack_release.py")
         return 1
@@ -238,7 +239,7 @@ def main() -> int:
     rel = _ensure_release(s, tag, _release_notes(ver))
     print(f"Release #{rel['id']} 就绪：{rel['html_url']}")
 
-    sums = [f"{full_sha}  GameSaveCloudDisk_v{ver}.zip" + ("（合并后完整包）" if len(parts) > 1 else "")]
+    sums = [f"{full_sha}  DLVPlayer_Windows_v{ver}.zip" + ("（合并后完整包）" if len(parts) > 1 else "")]
     remote = _remote_assets(s, rel["id"])
     pending = []
     for p in parts:
