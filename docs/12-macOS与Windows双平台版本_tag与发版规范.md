@@ -541,17 +541,21 @@ tag 命名沿用第 4 章资产命名规范里的平台标记：`macOS` 在资�
 - 该 tag 的用途仅有三项：① 标记代码历史中的 macOS 支持点；② 两机 `git fetch --tags` 后可直接 `git checkout v1.64.0-macos` 复核该状态；
   ③ Release 说明里可引用它作为「本次 Mac 资产对应的代码点」。
 
-### 12.4 关键护栏：Release 资产顺序（Windows 第一位）
+### 12.4 关键护栏：Release 资产顺序（**结论已在 12.8.1 被证伪并改由代码解决**）
 
-`passion/app/core/update.py::_collect_assets()`（:225）对 `payload["assets"]` 遍历，遇到第一个 `.zip` 就 `whole = whole or entry`，
-**不做任何平台过滤**。因此当同一 Release 同时存在 Windows 与 Mac 两个 `.zip` 时：
+> ⚠️ 本节写于实际发布前，其中「GitHub 按 id（创建顺序）返回、Windows 资产天然在前」的推断**是错误的**。
+> 实测（见 12.8.1）：资产按**文件名 ASCII 升序**返回，`DLVPlayer_macOS_*`（D）恒排在 `GameSaveCloudDisk_*`（G）之前，
+> **与上传顺序无关**。因此「靠顺序保护」不可行，已改为在 `_collect_assets()` 里按平台精确选包（12.8.2）。
+> 本节保留原文，作为「为什么必须核验、不能假设」的反面记录。
 
-- Windows 资产（`GameSaveCloudDisk_v1.64.0.zip`）**必须排在数组第一位**，否则旧版本（≤1.63.x）Windows 用户检查更新时会下到 Mac 包，
-  解压后顶层目录是 `DLVPlayer_macOS_v1.64.0_arm64/`，`_install_package` 校验失败 → 更新报错。
-- GitHub API 按资产 **id（创建顺序）** 返回，Windows 资产先创建，**天然在前**；但这是**必须每次发布后核验**的硬约束，
-  不可依赖「大概不会变」。核验命令见 12.6。
-- 长期解法（阶段 2，见第 7 章）：把 `_collect_assets()` 改为按平台/架构精确匹配文件名，并保留「无匹配时回退取第一个 zip」的兼容分支，
-  保证 Windows 现网行为逐字不变。**本次发布不改该函数**（用户明确要求不影响 Windows 现网行为）。
+`passion/app/core/update.py::_collect_assets()`（改造前）对 `payload["assets"]` 遍历，遇到第一个 `.zip` 就
+`whole = whole or entry`，**不做任何平台过滤**。因此当同一 Release 同时存在 Windows 与 Mac 两个 `.zip` 时：
+
+- 第一位的包会被所有平台无差别取用：Windows 客户端拿到 Mac 包后，顶层目录是 `DLVPlayer_macOS_v1.64.0_arm64/`，
+  `_install_package` 校验失败 → 更新报错。
+- ~~GitHub API 按资产 id（创建顺序）返回，Windows 资产先创建，天然在前~~ → **错，见 12.8.1**。
+- 最终解法：`_collect_assets()` 按平台/架构精确匹配文件名，并保留「无匹配时回退第一个 zip」的兼容分支（12.8.2），
+  保证 Windows 单包场景行为逐字不变。
 
 ### 12.5 本次对 `AGENTS.md` 第 3 章的处理（同一版本号如何留痕）
 
@@ -579,16 +583,83 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 curl -sL https://github.com/AiVisualStoryNote/GameSaveCloudDisk/releases/download/v1.64.0/SHA256SUMS_v1.64.0_macos_arm64.txt
 ```
 
-### 12.7 本次执行结果
+### 12.7 本次执行结果（2026-12-14 已全部执行完毕）
 
 | 步骤 | 结果 |
 |---|---|
-| 分支 | 由 `experiment/macos-support` 合回 → 直接在 `main` 提交（实验分支内容与 `main` 同源，未产生额外合并提交） |
-| 提交 | 一个 `feat(macos)` 提交，含 30 个文件（19 改 + 11 增） |
-| 版本号 | `1.64.0`（未升），`.versions/1.64.0.json` 追加 macOS 条目 |
-| tag | `v1.64.0-macos`（annotated，指向本次提交），**不建 Release** |
-| Release | Mac 资产追加入既有 `v1.64.0` Release，Windows 资产顺序保持第一 |
-| 产物 | `DLVPlayer_macOS_v1.64.0_arm64.zip`（本体）+ 4 个插件包（插件包**不上传 GitHub**，由发布者放网盘分享） |
+| 分支 | 由 `experiment/macos-support` 直接切回 `main` 提交（该分支与 `main` 同源，未产生额外提交） |
+| 提交① | `ba577ea` `feat(macos): 新增 macOS 全平台支持与自带运行时打包`，**34 个文件**（21 改 + 13 增），`一键启动_mac.command` 以 `100755` 入库 |
+| 提交② | `d8113d3` `fix(update): 按平台挑选升级包，避免取到另一平台资产`（12.8 发现的缺陷修复） |
+| 版本号 | `1.64.0`（未升），`.versions/1.64.0.json` 追加 macOS 条目，`/api/version` 归一为 1.64.0 |
+| tag | `v1.64.0-macos`（annotated，tag 对象 `a2348327` → commit `ba577ea`）；`v1.64.0` **仍指向 `cb6bede` 未移动** |
+| Release | 既有 `v1.64.0`（id `480163291`）**追加**两个资产，`body` 未被修改；`v1.64.0-macos` 无 Release（`GET → 404`） |
+| 新增资产 | `DLVPlayer_macOS_v1.64.0_arm64.zip`（55,145,654 B ≈ 52.59 MiB，asset id `877165037`）+ `SHA256SUMS_v1.64.0_macos_arm64.txt`（100 B） |
+| latest | 仍为 `v1.64.0`，未被 Mac tag 抢走 |
+| 插件包 | 4 个插件包**全部留在本地** `mac_release/out/plugins/`，**未上传 GitHub**（遵守 `AGENTS.md` 8.1.1） |
+| 实测 | 解压后包内 FFmpeg 检查器（随包插件包→离线装配；无插件包→自动下载 21.6 MB 成功）、`runtime_guard` OK、服务端到端接口（`macos/arm64`、`1.64.0`、4 项插件、首页 200）全部通过；`shasum -a 256 -c` 5 项全 OK |
+
+### 12.8 执行中发现的两个真问题（含修复）
+
+#### 12.8.1 资产顺序并非「Windows 必然第一」（12.4 的假设被证伪）
+
+上传 Mac 资产后实测 `GET /releases/tags/v1.64.0` 的 `assets` 顺序：
+
+```
+[0] DLVPlayer_macOS_v1.64.0_arm64.zip        2026-12-14T01:02:02Z   id 877165037
+[1] GameSaveCloudDisk_v1.64.0.zip            2026-12-13T06:50:10Z   id 873445419
+[2] SHA256SUMS_v1.64.0.txt                   2026-12-13T06:52:54Z   id 873452886
+[3] SHA256SUMS_v1.64.0_macos_arm64.txt       2026-12-14T01:05:05Z   id 877174035
+```
+
+- 该顺序 **完全等于「文件名 ASCII 升序」**（`DLVPlayer…` < `GameSaveCloudDisk…` < `SHA256SUMS…`，而 `.txt` 的 `.`(0x2E) < `_macos` 的 `_`(0x5F)）。
+- **不是** `created_at` 升/降序（Mac 校验和最后上传却排最后，Mac 本体最新上传却排第一，两种单键排序都解释不了），**也不是** id 升序。
+- 结论：12.4 里「Windows 资产先创建 → 天然在前」的推断**错误**。只要 Mac 包名以 `D` 开头，它就**恒排在 Windows 包之前**，与上传顺序无关。→ 已按 12.8.2 修代码。
+
+#### 12.8.2 `_collect_assets()` 已平台化（提交 `d8113d3`）
+
+```python
+# passion/app/core/update.py
+def _is_own_package(name) -> bool:      # 本平台工具包判定
+    low = name.lower()
+    if not low.endswith(".zip"): return False
+    mac = "macos" in low
+    return mac if platform_compat.IS_MAC else (not mac and low.startswith("gamesaveclouddisk_v"))
+
+def _collect_assets(...):
+    ...  # 优先取 _is_own_package 命中的 zip；否则回退「第一个 .zip」（历史行为）
+```
+
+| 场景（用**线上真实 payload** 验证） | 结果 |
+|---|---|
+| Windows 客户端 + 双平台资产 | `GameSaveCloudDisk_v1.64.0.zip` ✅ |
+| macOS 客户端 + 双平台资产 | `DLVPlayer_macOS_v1.64.0_arm64.zip` ✅ |
+| 旧版本 Release（只有 Windows 包） | 两平台均取该包，**与历史行为逐字一致** ✅ |
+| 无任何平台特征的名字 | 回退第一个 `.zip` ✅ |
+| 分卷 `.zip.001/.002` | 排序合并逻辑未受影响 ✅ |
+
+#### 12.8.3 更新代理只暴露 Windows 资产（对 Windows 是保护，对 Mac 是缺口）
+
+`GET https://www.winvpet.top/api/gscd-release/latest` 实测（上传 Mac 资产之后多次请求）：
+
+```json
+"assets": [ { "name": "GameSaveCloudDisk_v1.64.0.zip", "size": 54659050 } ]
+```
+
+- **对 Windows 是好事**：无论客户端新旧、无论 GitHub 上的资产顺序如何，经代理只会拿到 Windows 包 → **旧版本（≤1.63.x）Windows 用户不会被 Mac 包误伤**。
+- **对 Mac 是缺口**：代理若始终只回 Windows 资产，Mac 客户端「检查更新」会取不到 Mac 包（旧逻辑回退成 Windows 包 → 安装校验失败）。**Mac 客户端的自动更新必须等代理侧支持 `macos` 资产**，或让 Mac 分支强制走 GitHub 直连（`GSCD_UPDATE_DISABLE_PROXY`/按平台切源）。列为后续项。
+
+#### 12.8.4 遗留与建议（按优先级）
+
+1. **Mac 自动更新通道**：代理侧需透出 `DLVPlayer_macOS_<arch>` 资产，或 Mac 客户端按平台切换到 GitHub 直连；否则 1.64.x → 1.65.x 时 Mac 用户只能手动下载新包。
+2. **已发布的 1.64.0 Windows 包不含 12.8.2 的修复**：走代理安全；一旦代理不可用回退 GitHub 直连，旧逻辑仍会取第一个 zip。建议下个版本（1.64.1+）随包带上该修复。
+3. **Intel（x86_64）包**：仍需在 x86_64 环境用 `--arch x86_64` 产出，资产名 `DLVPlayer_macOS_v1.64.0_x86_64.zip`，挂同一 Release、同一 `v1.64.0-macos` tag。
+4. **`.app` bundle / 代码签名 / 公证**未做：若要与 Gatekeeper 彻底免提示，需 Apple Developer 账号。
+5. **提交作者信息**：Mac 机 `git config user.name/user.email` 带中文引号（`“microl-macbookair” <“414464322@qq.com”>`），与 Windows 机的 `asus_mc` 不一致，GitHub 可能不关联账号。建议统一：
+   ```bash
+   git config user.name "microlKL"
+   git config user.email "414464322@qq.com"
+   ```
+   （已推送的提交不改写历史。）
 
 ---
 
