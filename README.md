@@ -129,7 +129,7 @@
 
 ```
 ├─ passion/            # 源码（app/ 后端 FastAPI，web/ 前端页面）
-├─ plugins/            # 插件目录：cast_tv / dlss5 / ffmpeg / iqiyi / kpkuang，每个子目录独立打包分发
+├─ plugins/            # 插件目录：cast_tv / dlss5 / ffmpeg / iqiyi / kpkuang / universal_hls，每个子目录独立打包分发
 ├─ save_proj/          # 用户数据（不入库，随程序整体迁移）
 ├─ python/             # 便携运行时（不入库）
 ├─ docs/               # 使用说明、Cookie 教程、API 文档、docs/plugins/ 插件开发文档
@@ -155,8 +155,9 @@
 | `ffmpeg` | FFmpeg 转码组件 | 纯资源组件（ffmpeg.exe 本体），HLS 合并 / 封装转码与编码不兼容兜底 | 否 |
 | `iqiyi` | 爱奇艺公开流解析 | 爱奇艺剧集分季分集解析 + 公开正片 M3U8 | 否 |
 | `kpkuang` | 看片狂人线路 / 剧集解析 | 看片狂人线路优先、分季分集选集解析 | 否 |
+| `universal_hls` | 通用 TS 分片解析合并 | 给任意公开视频详情页地址，自动沿页面脚本 / JSON / iframe / 公开接口链发现 HLS 播放列表并校验；不绑定具体站点，分片下载、合并与转 MP4 复用主程序已有下载链路，保存目录由主程序当前选择决定 | 否 |
 
-> 各插件版本独立维护、见其 `plugin.json`；未改动的插件不升版本、复用旧包。投屏 TV 为资源 / 交互类插件，解析类插件的开发示例见下文。
+> 各插件版本独立维护、见其 `plugin.json`；未改动的插件不升版本、复用旧包。投屏 TV 为资源 / 交互类插件，解析类插件的开发示例见下文。通用 HLS 插件的扩展位在插件目录内的 `README.md` 里说明，后续新增站点结构无需改动主程序。
 
 一个插件就是一个子目录，最少只需要一份 `plugin.json`：
 

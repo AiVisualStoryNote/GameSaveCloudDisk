@@ -1,0 +1,29 @@
+{
+  "id": "universal_hls",
+  "name": "通用 TS 分片解析合并",
+  "version": "1.0.0",
+  "description": "从任意公开视频详情页自动发现 HLS/m3u8 播放流：页面内联脚本、JSON 配置、iframe、外链脚本与公开接口链均可探测；校验为有效播放列表后把真实媒体地址交给工具本体，由本体完成 TS 分片下载、合并与转 MP4，保存目录完全由主程序当前选择决定。不绑定任何站点，后续可按同一套解析骨架扩展新的站点特征。",
+  "enabled": true,
+  "requires_cookie": false,
+  "cookie_hint": "本插件只读取站点公开返回的页面与流信息，通常无需录入 Cookie。若目标站点要求登录，请自行在下载器凭证中配置自己的账号凭据；插件不会伪造会员身份或绕过访问控制。",
+  "capabilities": {
+    "scheme": true,
+    "platform": false,
+    "list": false,
+    "series": false,
+    "single": true,
+    "media": true,
+    "provider": false
+  },
+  "schemes": [
+    {
+      "id": "universal_hls_media",
+      "group": "plugin",
+      "name": "通用 TS 分片解析合并",
+      "desc": "给任意公开视频详情页一个地址，自动沿页面内联脚本 / JSON 配置 / iframe / 外链脚本 / 公开接口链寻找 m3u8 播放列表，确认是完整 HLS 后返回真实媒体地址。分片下载、合并与 MP4 转换全部复用工具本体已有的下载链路，文件落在主程序当前选中的网盘目录。不绑定特定站点，后续扩展新站点只需在插件内补充探测规则。",
+      "match": "任意公开视频详情页（含 iframe 跳转、JS 变量给出的播放地址、m3u8 直链）；不绑定具体域名",
+      "scopes": ["单视频", "普通列表"],
+      "is_new": true
+    }
+  ]
+}
