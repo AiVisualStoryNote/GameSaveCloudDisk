@@ -799,7 +799,7 @@ History 条目（实测结构）：
 | 用途 | 地址 | 说明 |
 | --- | --- | --- |
 | 版本检查 | `GET https://www.winvpet.top/api/gscd-release/latest[?tag=vX.Y.Z]` | 返回结构与 GitHub `releases/latest` 兼容；`assets[].browser_download_url` 已重写为本站代理下载地址 |
-| 包下载 | `GET https://www.winvpet.top/api/gscd-release/download?tag=vX.Y.Z&file=GameSaveCloudDisk_vX.Y.Z.zip` | 流式转发 ZIP，透传 `Range` → 返回 `206` + `Content-Range` |
+| 包下载 | `GET https://www.winvpet.top/api/gscd-release/download?tag=vX.Y.Z&file=DLVPlayer_Windows_vX.Y.Z.zip`（老客户端可用 `GameSaveCloudDisk_vX.Y.Z.zip`） | 流式转发 ZIP，透传 `Range` → 返回 `206` + `Content-Range`；v1.70.1 起 Release 同时挂新名与旧名两份内容一致的包，客户端按新名优先、旧名兜底选取 |
 
 **链路变化（对既有前端零改动）**：
 

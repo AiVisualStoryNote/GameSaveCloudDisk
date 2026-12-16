@@ -78,8 +78,10 @@ def _release_notes(ver: str) -> str:
     for c in data.get("changes") or []:
         lines.append(f"- `{c.get('type', 'chore')}` {c.get('desc', '')}")
     lines += ["", "## 安装说明", "",
-              "1. 下载本页的 `DLVPlayer_Windows_v%s.zip`（Windows 工具包，不含插件；Mac 用户请下载 "
-              "`DLVPlayer_macOS_v%s_<架构>.zip`）并用 7-Zip / WinRAR 解压；" % (ver, ver),
+              "1. Windows 下载本页的 `DLVPlayer_Windows_v%s.zip`；若你的程序版本较旧、只识别旧命名，"
+              "请改用同内容等价的 `GameSaveCloudDisk_v%s.zip`（两个包 SHA256 相同，二选一即可）。"
+              "两个包均不含插件；Mac 用户请下载 `DLVPlayer_macOS_v%s_<架构>.zip`。"
+              "下载后用 7-Zip / WinRAR 解压；" % (ver, ver, ver),
               "2. 双击 `DLVPlayer启动器.exe` 启动，浏览器自动打开管理页面；",
               "3. 插件（DLSS 5 神经渲染增强 / FFmpeg 转码组件 / 站点解析等）**不在 GitHub 分发**——"
               "在界面左栏点「插件安装 / 更新插件」，选择百度或夸克网盘即可从官方分享自动转存下载并安装；",
@@ -213,16 +215,23 @@ def main() -> int:
 
     ver = args.version.strip() or version_core.current()["version"]
     tag = f"v{ver}"
-    zip_path = OUT_DIR / f"DLVPlayer_Windows_v{ver}.zip"
-    if not zip_path.is_file():
-        print(f"错误：找不到发布包 {zip_path}，请先运行 python pack_release.py")
+    # v1.70.1：新旧两个命名各一个包（内容字节完全一致），两个都上传 Release。
+    # 新客户端优先取 DLVPlayer_Windows_v，老客户端只认 GameSaveCloudDisk_v，
+    # 两边都能在 Release 里找到自己认得的包并正常升级。
+    zip_names = [f"DLVPlayer_Windows_v{ver}.zip", f"GameSaveCloudDisk_v{ver}.zip"]
+    packages = [OUT_DIR / name for name in zip_names]
+    missing = [str(p) for p in packages if not p.is_file()]
+    if missing:
+        print("错误：找不到发布包 " + "、".join(missing) + "，请先运行 python pack_release.py")
         return 1
 
     print(f"版本：{tag}")
-    print(f"发布包：{zip_path}（{zip_path.stat().st_size / 1024 / 1024:.1f} MiB）")
-    parts = _split_zip(zip_path, args.split)
-    full_sha = _sha256(zip_path)
-    print(f"完整 ZIP SHA256：{full_sha}")
+    plan: list[tuple[Path, list, str]] = []  # (完整包, 分卷列表, 完整包 SHA)
+    for zp in packages:
+        parts = _split_zip(zp, args.split)
+        full_sha = _sha256(zp)
+        plan.append((zp, parts, full_sha))
+        print(f"发布包：{zp}（{zp.stat().st_size / 1024 / 1024:.1f} MiB）  SHA256：{full_sha}")
 
     token = _token()
     if not token and not args.dry_run:
@@ -230,8 +239,9 @@ def main() -> int:
         return 1
 
     if args.dry_run:
-        for p in parts:
-            print(f"  计划上传：{p.name}（{p.stat().st_size / 1024 / 1024:.1f} MiB）")
+        for zp, parts, full_sha in plan:
+            for p in parts:
+                print(f"  计划上传：{p.name}（{p.stat().st_size / 1024 / 1024:.1f} MiB）")
         return 0
 
     s = requests.Session()
@@ -239,21 +249,27 @@ def main() -> int:
     rel = _ensure_release(s, tag, _release_notes(ver))
     print(f"Release #{rel['id']} 就绪：{rel['html_url']}")
 
-    sums = [f"{full_sha}  DLVPlayer_Windows_v{ver}.zip" + ("（合并后完整包）" if len(parts) > 1 else "")]
+    sums = []
     remote = _remote_assets(s, rel["id"])
     pending = []
-    for p in parts:
-        digest = _sha256(p)
-        sums.append(f"{digest}  {p.name}")
-        old = remote.get(p.name)
-        if old:
-            if old.get("size") == p.stat().st_size:
-                print(f"  = {p.name} 已存在且大小一致，跳过", flush=True)
-                continue
-            _delete_asset(s, old["id"])
-        pending.append(p)
+    for zp, parts, full_sha in plan:
+        # 单个完整包：一行即可（分卷时另记「合并后完整包」+ 各分卷 digest）
+        if len(parts) == 1:
+            sums.append(f"{full_sha}  {zp.name}")
+        else:
+            sums.append(f"{full_sha}  {zp.name}（合并后完整包）")
+        for p in parts:
+            digest = _sha256(p)
+            sums.append(f"{digest}  {p.name}")
+            old = remote.get(p.name)
+            if old:
+                if old.get("size") == p.stat().st_size:
+                    print(f"  = {p.name} 已存在且大小一致，跳过", flush=True)
+                    continue
+                _delete_asset(s, old["id"])
+            pending.append(p)
     if pending:
-        print(f"开始上传 {len(pending)} 个分卷（并行 {args.parallel}）…", flush=True)
+        print(f"开始上传 {len(pending)} 个资产（并行 {args.parallel}）…", flush=True)
         with ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
             list(pool.map(lambda p: _upload_one(token, rel["id"], p), pending))
 

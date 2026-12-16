@@ -293,18 +293,44 @@ def _is_own_package(name: str) -> bool:
     return _is_win_package(low)
 
 
+def _name_version(name: str) -> str:
+    """从资产文件名里提取版本号（1.70.1），提取不到返回空串。"""
+    m = re.search(r"(?:^|[^0-9])v?(\d+(?:\.\d+){1,3})", str(name or ""), re.I)
+    return m.group(1) if m else ""
+
+
+def _name_rank(name: str) -> int:
+    """同名同版本时的命名优先级（数字越小越优先），v1.70.1 起显式区分。
+
+    Windows 新名 ``DLVPlayer_Windows_v*`` = 0（首选），旧名
+    ``GameSaveCloudDisk_v*`` = 1（兼容老 Release / 老网盘分享兜底）。
+    Mac 包只有一种命名，非上述两种前缀时统一返回 0，不影响 Mac 选包。
+    这样同一版本同时挂了新旧两个包时，新客户端必定选新命名包，
+    不再依赖 GitHub assets 恰好按文件名升序返回这一实现细节。
+    """
+    low = str(name or "").lower()
+    if low.startswith("gamesaveclouddisk_v"):
+        return 1
+    return 0
+
+
 def _collect_assets(payload: dict, latest: str, source: str) -> list:
     """收集升级包资产：优先单个完整 ZIP，否则按序号收集 .zip.NNN 分卷。
 
     v1.49.0：发布包约 475 MiB，单文件上传 / 下载易中断，因此 Release 支持分卷
     （GameSaveCloudDisk_vX.Y.Z.zip.001…）。客户端两种形态通吃，自动合并后解压。
 
+    v1.70.1：Release / 网盘里可能同时存在新名（DLVPlayer_Windows_v）与旧名
+    （GameSaveCloudDisk_v）两个同版本工具包。本函数把**所有**本平台完整 ZIP 收进
+    候选，按「版本与 latest 一致 → 新名优先 → 文件名」排序取第一：既能让新包优先，
+    旧包又能在只有它的老 Release 里正常兜底，不需要客户端区分新旧版本。
+
     多平台：优先取「本平台」的完整 ZIP（见 ``_is_own_package``）。Windows 在没有
     本平台特征时回退「第一个 .zip」，与 v1.64.0 之前的行为完全一致；macOS **绝不
     跨平台回退**——拿到 Windows 包只会解压出 ``GameSaveCloudDisk_*`` 顶层目录，
     安装校验必然失败，宁可返回空让上层提示「暂无 macOS 安装包」。
     """
-    whole = None
+    whole: list = []
     fallback = None
     parts = []
     for a in payload.get("assets") or []:
@@ -316,12 +342,19 @@ def _collect_assets(payload: dict, latest: str, source: str) -> list:
         if low.endswith(".zip"):
             if fallback is None:
                 fallback = _asset_entry(a, latest, source)
-            if whole is None and _is_own_package(name):
-                whole = _asset_entry(a, latest, source)
+            if _is_own_package(name):
+                whole.append(_asset_entry(a, latest, source))
         elif re.search(r"\.zip\.\d{3,4}$", low):
             parts.append(_asset_entry(a, latest, source))
     if whole:
-        return [whole]
+        # v1.70.1：同版本下新命名包优先；版本与 latest 不符的排在后面（异常 Release 兜底）。
+        want = version._semver_key(latest) if latest else None
+        def _key(e):
+            got = _name_version(e["name"])
+            ver_rank = 0 if (got and want and version._semver_key(got) == want) else (1 if want else 0)
+            return (ver_rank, _name_rank(e["name"]), e["name"])
+        whole.sort(key=_key)
+        return [whole[0]]
     if platform_compat.IS_MAC:
         # Mac 包不做分卷；这里留空即「本 Release 还没有 macOS 包」
         return []

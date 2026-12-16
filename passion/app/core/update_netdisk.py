@@ -123,6 +123,20 @@ def _zip_version(name: str) -> str:
     return _zip_info(name)[0]
 
 
+def _zip_name_rank(name: str) -> int:
+    """同版本工具包的命名优先级（数字越小越优先），v1.70.1 起显式区分。
+
+    Windows 新名 ``DLVPlayer_Windows_v*`` = 0（首选），旧名
+    ``GameSaveCloudDisk_v*`` = 1（兼容老网盘分享兜底）；Mac 包只有一种命名，
+    返回 0。与 ``core/update.py::_name_rank`` 规则保持一致，确保 GitHub / 网盘
+    两条链路在「新旧包同时在」时都选新名，不依赖网盘返回顺序。
+    """
+    low = str(name or "").lower()
+    if low.startswith("gamesaveclouddisk_v"):
+        return 1
+    return 0
+
+
 def _platform_of_current() -> str:
     """当前运行平台：'macos' / 'windows'（unsupported 按 Windows 处理，行为与改造前一致）。"""
     return "macos" if platform_compat.IS_MAC else "windows"
@@ -170,6 +184,9 @@ def _pick_zip(children, want_version: str, expand=None):
             _collect(sub_items, from_subdir=True)
     if not cands:
         return None
+    # v1.70.1：同版本若分享里有新旧两个命名包，新名优先、旧名兜底；
+    # 关键：不能依赖 children（网盘列表）的返回顺序，必须显式按命名排序。
+    cands.sort(key=lambda c: (_zip_name_rank(c[0].name), str(c[0].name)))
     if want_version:
         key = version_core._semver_key(want_version)
         for it, ver, plat, arch in cands:

@@ -78,8 +78,8 @@
 - **Gitee 已移除**：本地 `gitee` 远程已删除，不再向 Gitee 推送分支、tag 或 Release；文档、脚本、对话中一律不再提双仓库同步
 - 普通提交：`git push origin main`
 - 版本发布：tag 名统一为 `v<版本号>`，`git push origin v<版本号>`
-- **打包产物（v1.51.0 起）**：`pack_release.py` 产出 **工具包**（v1.68.0 起 `DLVPlayer_Windows_v<版本>.zip`，与 Mac 的 `DLVPlayer_macOS_v<版本>_<架构>.zip` 命名对称；v1.67.0 及更早为 `GameSaveCloudDisk_v<版本>.zip`，升级链路仍兼容旧名；不含 `plugins/` 与 `ffmpeg/`，约 45–50 MiB）+ **每个插件一个独立包**（`out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip`）+ **插件清单**（`plugins_manifest.json`，打进工具包）。三者的版本规则见 **第 8 章**，必须遵守。ZIP 内顶层目录恒为 `GameSaveCloudDisk/`（改名只动文件名，安装校验与部署脚本不变）
-- Release 资产：**只上传工具包**（`release_publish.py --split 0`，单包直传，不再分卷）
+- **打包产物（v1.51.0 起）**：`pack_release.py` 产出 **工具包**（v1.68.0 起 `DLVPlayer_Windows_v<版本>.zip`，与 Mac 的 `DLVPlayer_macOS_v<版本>_<架构>.zip` 命名对称；**v1.70.1 起每轮再复制一份字节完全一致的 `GameSaveCloudDisk_v<版本>.zip` 兼容名**，供只认旧命名的老客户端升级；不含 `plugins/` 与 `ffmpeg/`，约 45–50 MiB）+ **每个插件一个独立包**（`out_exe/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip`）+ **插件清单**（`plugins_manifest.json`，打进工具包）。三者的版本规则见 **第 8 章**，必须遵守。ZIP 内顶层目录恒为 `GameSaveCloudDisk/`（改名只动文件名，安装校验与部署脚本不变）
+- Release 资产：**只上传工具包的两个命名**（`release_publish.py --split 0`，单包直传，不再分卷）——新名 `DLVPlayer_Windows_v<版本>.zip` 与兼容名 `GameSaveCloudDisk_v<版本>.zip` 两份都传，内容字节完全一致；新客户端优先选新名，老客户端仍可找到旧名自动升级
 - 插件包**绝不**上传 GitHub，由发布者放到百度 / 夸克官方分享目录，用户通过界面「插件安装 / 更新插件」转存下载；**未改动插件的旧版本包必须保留在 `out_exe/plugins/` 与网盘分享里**，不能删
 - 自动更新客户端同时兼容「单个完整 ZIP」与「`.zip.NNN` 分卷」两种资产形态（分卷能力保留，工具包再次变大时可回退 `--split 95`）
 - 发布后核对：`origin/main` 最新提交、tag 指向、Release 资产名与大小、SHA256SUMS 一致；`out_exe/` 根目录只有本次工具包与 `pack_report.txt`，`out_exe/plugins/` 里保留全部插件包
@@ -285,8 +285,8 @@ macOS 单独修复、Windows 没有对应版本时（如 `1.66.0 → 1.66.1`）�
 
 | 平台 | 工具包 ZIP（产物名） | ZIP 内顶层目录 |
 |------|---------------------|---------------|
-| Windows | `DLVPlayer_Windows_v<版本>.zip`（v1.68.0 起） | `GameSaveCloudDisk/`（**恒不变**） |
-| Windows 旧名 | `GameSaveCloudDisk_v<版本>.zip`（v1.67.0 及更早，仅升级兼容，不再新产出） | `GameSaveCloudDisk/` |
+| Windows | `DLVPlayer_Windows_v<版本>.zip`（v1.68.0 起，新客户端首选） | `GameSaveCloudDisk/`（**恒不变**） |
+| Windows 兼容名 | `GameSaveCloudDisk_v<版本>.zip`（v1.70.1 起**每轮都与新名各打一份**、内容字节完全一致，供只认旧命名的老客户端升级；历史 v1.67.0 及更早的老 Release 仍是此名） | `GameSaveCloudDisk/` |
 | macOS | `DLVPlayer_macOS_v<版本>_<架构>.zip`（`arm64` / `x86_64`，由 `mac_release/pack_macos.py` 独立产出，AI 不改其命名） | `DLVPlayer_macOS_v<版本>_<架构>/` |
 
 - **两个平台标记必须同时保留**：Windows 名含 `Windows`、Mac 名含 `macOS`，字符串可机器判别；
@@ -308,6 +308,13 @@ macOS 单独修复、Windows 没有对应版本时（如 `1.66.0 → 1.66.1`）�
 6. `README.md`、`AGENTS.md`、`docs/12-…规范.md`、`.versions/<版本>.json`；
 7. **本地暂存文件名**（`_download_package` 的 `GameSaveCloudDisk_v{ver}.zip`）保持不变——
    它与 bat 清理规则配套，是内部文件名，不受产物改名影响。
+8. **新旧双名兼容（v1.70.1 起，每轮发版都要核对）**：
+   - `pack_release.py::_tool_zip_names()` / `LEGACY_APP_ZIP_TPL` —— 产出新名 + 字节一致的旧名两份；`_clean_out_dir` 的 keep 必须含两份，不能互相删；
+   - `release_publish.py::main()` —— `zip_names` 两份都上传，`sums` 两份都记，`_release_notes()` 写明新旧等价；
+   - `passion/app/core/update.py::_name_rank()` / `_collect_assets()` —— GitHub 选包显式「新名优先、旧名兜底」，不能依赖 assets 返回顺序；
+   - `passion/app/core/update_netdisk.py::_zip_name_rank()` / `_pick_zip()` —— 网盘选包同规则；
+   - `mac_release/test_update_platform.py` —— 双名断言（顺序颠倒仍选新名、仅旧名回退）；
+   - **平台隔离不因双名破例**：Windows 老客户端只认 `GameSaveCloudDisk_v*`，Mac 包始终 `DLVPlayer_macOS_v*_<arch>`，两平台选包各自过滤，绝不互取。
 
 ### 10.3 升级链路平台隔离（三渠道全覆盖）
 

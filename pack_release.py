@@ -56,6 +56,10 @@ PLUGIN_ROOT = "plugins"
 # v1.68.0：工具包改名，与 Mac 的 DLVPlayer_macOS_v{v}_{arch}.zip 平台命名对齐。
 # 仅改 ZIP 文件名；ZIP 内顶层目录仍是 build/GameSaveCloudDisk，安装校验与部署脚本不变。
 APP_ZIP_TPL = "DLVPlayer_Windows_v{v}.zip"
+# v1.70.1：兼容老版本客户端——老客户端只认旧命名 GameSaveCloudDisk_v<版本>.zip。
+# 每轮打包在新名包产出后再复制一份字节完全一致的旧名包，两个都推 GitHub Release，
+# 这样新客户端选新名包、老客户端选旧名包，都能正常自动升级。
+LEGACY_APP_ZIP_TPL = "GameSaveCloudDisk_v{v}.zip"
 PLUGIN_ZIP_TPL = "GameSaveCloudDisk_Plugin_{id}_v{ver}.zip"
 
 # 工具包顶层包含项：**不含 plugins 与 ffmpeg**（两者都由插件包分发）
@@ -150,6 +154,11 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _tool_zip_names(vnum: str) -> list[str]:
+    """本轮工具包的两个产物文件名：新名 + 旧名（v1.70.1，内容字节完全一致）。"""
+    return [APP_ZIP_TPL.format(v=vnum), LEGACY_APP_ZIP_TPL.format(v=vnum)]
 
 
 def _clean_out_dir(keep: list) -> None:
@@ -548,6 +557,7 @@ def _build_tool(ver: dict, args, compression: int, cname: str, manifest: dict) -
     dry = args.dry_run
     if dry:
         print("干跑：工具包将包含", "、".join(TOOL_COPY_TOP + [EXE_NAME]))
+        print("干跑：工具包产物（内容相同）→ " + "、".join(_tool_zip_names(vnum)))
         return None, ""
 
     build = Path(os.environ.get("TEMP", str(ROOT))) / f"gscd_pack_v{vnum}"
@@ -597,6 +607,10 @@ def _build_tool(ver: dict, args, compression: int, cname: str, manifest: dict) -
                               elapsed, cname, args.level, args.skip_verify)
         print(block)
         print(f"工具包完成 → {zip_path}")
+        # v1.70.1：旧名包供老版本客户端升级；字节级复制，SHA256 与新名包完全一致。
+        legacy_path = OUT_DIR / LEGACY_APP_ZIP_TPL.format(v=vnum)
+        shutil.copy2(zip_path, legacy_path)
+        print(f"兼容旧名包（内容字节完全一致）→ {legacy_path}")
         return zip_path, block
     finally:
         shutil.rmtree(build, ignore_errors=True)
@@ -648,7 +662,7 @@ def main() -> int:
     if not args.dry_run:
         OUT_DIR.mkdir(exist_ok=True)
         PLUGIN_OUT.mkdir(parents=True, exist_ok=True)
-        _clean_out_dir([OUT_DIR / APP_ZIP_TPL.format(v=vnum)])
+        _clean_out_dir([OUT_DIR / name for name in _tool_zip_names(vnum)])
 
     entries: list = []
     if args.only in ("all", "plugins"):
@@ -709,7 +723,8 @@ def main() -> int:
         f"版本: v{vnum}\n"
         f"标题: {ver.get('title', '')}\n"
         "发布策略: 工具包上传 GitHub Release；插件包走百度 / 夸克网盘分享（不进 GitHub）\n"
-        f"工具包: {tool_mb:.1f} MiB\n"
+        f"工具包: {tool_mb:.1f} MiB（新名 + 旧名两份，内容字节完全一致）\n"
+        "  - " + "\n  - ".join(_tool_zip_names(vnum)) + "\n"
         f"插件包合计: {plugin_mb:.1f} MiB（{len(entries)} 个）\n\n"
         "插件清单（包名 → 体积 / 状态）:\n"
     )

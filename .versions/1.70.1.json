@@ -1,0 +1,42 @@
+{
+  "version": "1.70.1",
+  "date": "2026-12-16",
+  "title": "工具包双命名兼容：新旧包名各打一份，三渠道优先新名回退旧名",
+  "summary": "本版修复更新链路的命名兼容问题：此前工具包只产出新命名 DLVPlayer_Windows_v<版本>.zip，仍在使用只认旧命名 GameSaveCloudDisk_v<版本>.zip 的老客户端，在 GitHub / 百度 / 夸克三种更新方式里都找不到升级包。现改为每轮打包产出两份内容字节完全一致的工具包——新名供新客户端、旧名供老客户端——两份都上传 GitHub Release，SHA256 相同。客户端选包显式化：GitHub（_collect_assets）与网盘（_pick_zip）都按「版本匹配 → 新名优先 → 旧名兜底」排序，不再依赖 Release assets 或网盘列表的返回顺序；只有旧名的老 Release / 老网盘分享仍能正常升级。本地暂存文件名保持 GameSaveCloudDisk_v{ver}.zip 不变（与部署脚本清理规则配套）。更新说明对话框的安装文案与 Release body 同步为「新名为主、旧名等价可用」，手动更新对话框提示覆盖双平台两种命名。Windows 与 macOS 共用同一套选包逻辑、平台隔离不变，双平台回归测试新增双名断言。插件内容未改，插件版本不动。",
+  "changes": [
+    {
+      "type": "fix",
+      "desc": "pack_release.py 每轮产出新名 DLVPlayer_Windows_v 与字节一致的旧名 GameSaveCloudDisk_v 两份工具包，清理逻辑同时保留两份"
+    },
+    {
+      "type": "fix",
+      "desc": "release_publish.py 新旧两份工具包都上传 GitHub Release 并各自计入 SHA256SUMS，安装说明写明新旧名等价"
+    },
+    {
+      "type": "fix",
+      "desc": "GitHub 选包 _collect_assets 与网盘选包 _pick_zip 显式按新名优先、旧名兜底排序，不再依赖资产返回顺序；仅旧名的老 Release / 网盘分享仍可升级"
+    },
+    {
+      "type": "docs",
+      "desc": "更新说明对话框安装文案、手动更新提示、AGENTS.md 10.1/10.2、README、docs/04/05/12 同步双名兼容策略"
+    },
+    {
+      "type": "test",
+      "desc": "mac_release/test_update_platform.py 新增 GitHub 与网盘在资产顺序颠倒时仍选新名、仅有旧名时回退的断言"
+    }
+  ],
+  "files": [
+    ".versions/1.70.1.json",
+    "README.md",
+    "AGENTS.md",
+    "pack_release.py",
+    "release_publish.py",
+    "passion/app/core/update.py",
+    "passion/app/core/update_netdisk.py",
+    "passion/web/index.html",
+    "mac_release/test_update_platform.py",
+    "docs/04-API接口说明文档.md",
+    "docs/05-发布打包方案.md",
+    "docs/12-macOS与Windows双平台版本_tag与发版规范.md"
+  ]
+}

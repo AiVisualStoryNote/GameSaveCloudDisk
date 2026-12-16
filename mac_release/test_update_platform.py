@@ -114,6 +114,18 @@ def test_github_assets() -> None:
     picked = update._collect_assets(legacy, "1.67.0", "github")
     check("Mac 兼容历史双平台 Release", [a["name"] for a in picked] == ["DLVPlayer_macOS_v1.67.0_arm64.zip"], picked)
 
+    # v1.70.1：新旧双名 + 资产顺序颠倒时仍须选新名（不能依赖 GitHub 返回顺序）
+    set_platform(False)
+    reversed_order = {"assets": [
+        asset("GameSaveCloudDisk_v1.70.1.zip"),
+        asset("DLVPlayer_Windows_v1.70.1.zip"),
+    ]}
+    picked = update._collect_assets(reversed_order, "1.70.1", "github")
+    check("GitHub 顺序颠倒仍选新命名包", [a["name"] for a in picked] == ["DLVPlayer_Windows_v1.70.1.zip"], picked)
+    only_old = {"assets": [asset("GameSaveCloudDisk_v1.70.1.zip")]}
+    picked = update._collect_assets(only_old, "1.70.1", "github")
+    check("GitHub 仅旧名包时回退", [a["name"] for a in picked] == ["GameSaveCloudDisk_v1.70.1.zip"], picked)
+
 
 def test_netdisk_picker() -> None:
     print("=== 2) 百度 / 夸克共用网盘工具包定位 ===")
@@ -142,6 +154,18 @@ def test_netdisk_picker() -> None:
     check("Windows 只选 Windows 新包", picked and picked[0].name == "DLVPlayer_Windows_v1.69.0.zip", picked)
     check("旧 Windows 包名仍可解析", un._zip_info("GameSaveCloudDisk_v1.67.0.zip") == ("1.67.0", "windows", ""))
     check("Mac 包名版本 / 架构解析正确", un._zip_info("DLVPlayer_macOS_v1.69.0_arm64.zip") == ("1.69.0", "macos", "arm64"))
+
+    # v1.70.1：网盘列表把旧名排在前面时仍须选新名（不能依赖 children 顺序）
+    reversed_children = [
+        ShareItem(id="win_old", name="GameSaveCloudDisk_v1.70.1.zip"),
+        ShareItem(id="win_new", name="DLVPlayer_Windows_v1.70.1.zip"),
+    ]
+    set_platform(False)
+    picked = un._pick_zip(reversed_children, "1.70.1", expand)
+    check("网盘顺序颠倒仍选新命名包", picked and picked[0].name == "DLVPlayer_Windows_v1.70.1.zip", picked)
+    only_old_children = [ShareItem(id="win_old", name="GameSaveCloudDisk_v1.70.1.zip")]
+    picked = un._pick_zip(only_old_children, "1.70.1", expand)
+    check("网盘仅旧名包时回退", picked and picked[0].name == "GameSaveCloudDisk_v1.70.1.zip", picked)
 
 
 class FakeProvider:
