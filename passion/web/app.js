@@ -624,11 +624,17 @@ const AppRoot = {
       return this.projects.filter((p) => !p.starred)
         .sort((a, b) => (a.sort_no || 0) - (b.sort_no || 0) || a.name.localeCompare(b.name));
     },
+    /* 下载器凭证页签：优先用插件声明的平台（v1.70.0 起平台能力由插件提供），
+       插件未安装时回退内置列表，保证空插件目录仍能管理存量凭证。 */
+    dlActivePlatforms() {
+      const ps = this.pluginPlatforms || [];
+      return ps.length ? ps : this.dlPlatforms;
+    },
     /* 下载器凭证编辑器：整段 Cookie 解析出的字段列表（掩码 + 必需/可选标签） */
     dlEditorFields() {
       const d = this.dlgDlCookieEditor;
       const fields = this.parseDlCookieText(d.cookie_text);
-      const spec = this.dlPlatforms.find((p) => p.id === d.platform) || { required: [], optional: [] };
+      const spec = this.dlPlatformSpec(d.platform);
       const names = Object.keys(fields);
       const order = [
         ...spec.required.filter((n) => names.includes(n)),
@@ -643,7 +649,7 @@ const AppRoot = {
     },
     dlEditorMissing() {
       const d = this.dlgDlCookieEditor;
-      const spec = this.dlPlatforms.find((p) => p.id === d.platform) || { required: [] };
+      const spec = this.dlPlatformSpec(d.platform);
       const fields = this.parseDlCookieText(d.cookie_text);
       return spec.required.filter((k) => !(k in fields));
     },
@@ -651,6 +657,13 @@ const AppRoot = {
   methods: {
     /* 迅雷用「凭据」而非「Cookie」，统一文案 */
     credTerm(cloud) { return cloud === 'xunlei' ? '凭据' : 'Cookie'; },
+    /* 平台凭证字段规范：优先取插件声明（v1.70.0 起平台能力由插件提供），
+       再回退内置默认；插件未安装时仍能用内置 spec 渲染凭证表单。 */
+    dlPlatformSpec(id) {
+      return (this.pluginPlatforms || []).find((p) => p.id === id)
+        || this.dlPlatforms.find((p) => p.id === id)
+        || { required: [], optional: [] };
+    },
 
     /* ---------- v1.56.0 设置：UI 窗口显示器 ---------- */
     async openSettings() {
@@ -1222,7 +1235,7 @@ const AppRoot = {
       const url = (this.dl.urlDraft[cloud] || '').trim();
       try {
         const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/parse_list`, {
-          url, platform: this.dl.platformSel[cloud],
+          url, platform: 'auto',
         });
         const r = j.result || {};
         d.kind = r.kind || ''; d.title = r.title || ''; d.context = r.context || null;
@@ -1279,7 +1292,7 @@ const AppRoot = {
       const url = (this.dl.urlDraft[cloud] || '').trim();
       try {
         const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${cloud}/video_info`, {
-          url, platform: this.dl.platformSel[cloud],
+          url, platform: 'auto',
         });
         d.info = j.info || null;
         d.loading = false;
@@ -1373,7 +1386,7 @@ const AppRoot = {
         const body = {
           // 历史记录始终保留用户粘贴的页面地址；剧集站单视频由下方 items 指定真实直链
           url,
-          platform: this.dl.platformSel[cloud],
+          platform: 'auto',
           skip_existing: !!settings.skip_existing,
           cloud_upload: !!settings.cloud_upload,
         };
@@ -3566,7 +3579,13 @@ const AppRoot = {
     applyPluginMeta(m) {
       const ps = (m && m.platforms) || [];
       const cs = (m && m.clouds) || [];
-      this.pluginPlatforms = ps.map((p) => ({ id: p.id, label: p.label, requires_cookie: !!p.requires_cookie }));
+      this.pluginPlatforms = ps.map((p) => ({
+        id: p.id,
+        label: p.label,
+        requires_cookie: !!p.requires_cookie,
+        required: p.required || [],
+        optional: p.optional || [],
+      }));
       const hosts = {};
       ps.forEach((p) => (p.hosts || []).forEach((h) => { hosts[h] = p.id; }));
       this.pluginHosts = hosts;

@@ -15,6 +15,7 @@ from ..core.downloader.engine import ffmpeg_path
 from ..core.downloader.list_sources import ListSourceError
 from ..core.downloader.media import MediaError, media_status, resolve_media_file, stream_file_response, _resolve_stream_path
 from ..core.downloader.platforms import FIELD_DEFINITIONS, PLATFORMS, PLATFORM_LABELS, detect_platform, validate_cookies, write_netscape_cookiefile
+from ..core import plugins as plugin_hub
 from ..core.downloader.store import DownloaderError
 from ..core.project_store import ProjectError
 from ..providers.base import ProviderError
@@ -156,7 +157,12 @@ def check_cookie(name: str, cloud: str, cookie_id: str):
     full = dl_store.get_cookie_full(cookie_id)
     if full is None:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "凭证不存在"})
-    result = validate_cookies(full["platform"], full.get("fields") or {})
+    platform = full["platform"]
+    fields = full.get("fields") or {}
+    # v1.70.0：平台校验逻辑已抽离到插件；插件未接管时用宿主中性兜底。
+    result = plugin_hub.validate_cookie_for(platform, fields)
+    if result is None:
+        result = validate_cookies(platform, fields)
     ok = result.get("ok")
     dl_store.set_cookie_validate_result(cookie_id, ok is True, str(result.get("uname") or ""))
     return {"ok": ok, "uname": result.get("uname", ""), "message": result.get("message", "")}

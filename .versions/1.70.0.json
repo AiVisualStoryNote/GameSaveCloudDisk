@@ -1,0 +1,59 @@
+{
+  "version": "1.70.0",
+  "date": "2026-12-16",
+  "title": "解析能力插件化整合：特定解析 / 剧集解析，下载器改自动识别提示",
+  "summary": "本版把原本散落在工具本体的解析能力整合为规范插件，并在命名上统一规避版权风险。新增「特定解析」(specific_parser) 插件，把此前独立的爱奇艺公开流解析与本体内的多个平台列表解析、双签名客户端、凭证登录态校验整体迁入，一个插件通过新增的 platforms 多平台声明槽位同时贡献多个平台；「看片狂人线路 / 剧集解析」改名为「剧集解析」(series_parser)，插件名、方案名与用户可见文案全部去除站点名；工具本体 platforms.py / list_sources.py / schemes.py 不再硬编码任何具体平台，只保留通用框架与 yt-dlp 兜底，Cookie 校验改由插件 validate_cookie 钩子提供。下载器地址输入框旁原「自动识别」平台下拉框移除，改为固定文字提示「智能识别 自动匹配解析方案」，平台一律由 URL 自动识别。Universal HLS 纳入正常发版链路，版本随工具包更新以便用户端识别更新。Windows 与 macOS 代码 / 清单双平台同步，本次仅打包 Windows 工具包。所有插件名 / 方案名 / 方案描述均不出现具体站点名（凭证归属标识与实现层技术域名按兼容需要保留）。",
+  "changes": [
+    {
+      "type": "refactor",
+      "desc": "新增 specific_parser「特定解析」插件：整合爱奇艺公开流解析 + 多个平台的列表 / 选集 / 双签名解析 + 凭证登录态校验；plugin.json 用 platforms 数组一次声明多个平台，名称与描述均不绑定具体站点"
+    },
+    {
+      "type": "refactor",
+      "desc": "原 iqiyi 插件并入 specific_parser 后移除；原 kpkuang 插件改名为 series_parser「剧集解析」，插件 id、目录名、方案名、文案全部去站点名"
+    },
+    {
+      "type": "refactor",
+      "desc": "插件中枢新增 platforms 多平台声明槽位、validate_cookie 按平台路由钩子；工具本体 platforms.py / list_sources.py / schemes.py 移除全部具体平台硬编码，只保留通用工具、插件路由与 yt-dlp flat 兜底"
+    },
+    {
+      "type": "feat",
+      "desc": "下载器地址输入框旁移除「自动识别」平台下拉框，改为「智能识别 自动匹配解析方案」文字提示；下载请求平台一律由 URL 自动识别"
+    },
+    {
+      "type": "fix",
+      "desc": "Universal HLS 版本随工具包统一到 v1.70.0，清单与本地版本一致，用户端可正常识别更新"
+    },
+    {
+      "type": "docs",
+      "desc": "AGENTS.md 新增 8.8 命名红线：插件名 / 方案名 / 用户可见标题禁止出现具体站点名；README、docs/plugins 与 macOS 打包脚本同步改名与下拉框说明"
+    }
+  ],
+  "files": [
+    "AGENTS.md",
+    "README.md",
+    ".versions/1.70.0.json",
+    "passion/app/core/plugins/__init__.py",
+    "passion/app/core/downloader/platforms.py",
+    "passion/app/core/downloader/list_sources.py",
+    "passion/app/core/downloader/schemes.py",
+    "passion/app/api/downloader.py",
+    "passion/web/app.js",
+    "passion/web/index.html",
+    "passion/web/style.css",
+    "plugins/specific_parser/plugin.json",
+    "plugins/specific_parser/plugin.py",
+    "plugins/specific_parser/douyin_sign/__init__.py",
+    "plugins/specific_parser/douyin_sign/abogus.py",
+    "plugins/specific_parser/douyin_sign/api.py",
+    "plugins/specific_parser/douyin_sign/sm3.py",
+    "plugins/series_parser/plugin.json",
+    "plugins/series_parser/plugin.py",
+    "plugins/universal_hls/plugin.json",
+    "mac_release/pack_macos.py",
+    "mac_release/test_update_platform.py",
+    "docs/plugins/01-插件体系总览.md",
+    "docs/plugins/02-解析方案插件开发规范.md",
+    "docs/plugins/04-合规与免责说明.md"
+  ]
+}

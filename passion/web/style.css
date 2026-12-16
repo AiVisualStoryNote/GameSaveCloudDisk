@@ -1077,7 +1077,15 @@ tr.el-table__row:hover > td.el-table__cell { background: var(--card-hover); }
 .card-dl .card-title .el-icon { color: var(--primary); }
 .dl-row { flex-wrap: wrap; row-gap: 8px; }
 .dl-row .dl-url { flex: 1; min-width: 320px; }
-.dl-row .dl-detect-hint { min-width: 120px; }
+.dl-row .dl-detect-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--muted, #8a94a6);
+  font-size: 12px;
+}
+.dl-row .dl-detect-hint .el-icon { color: var(--primary); font-size: 15px; }
 .dl-row .dl-subdir { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .dl-switch-box { display: flex; align-items: center; gap: 8px; margin-left: 22px; }
 .dl-switch-box .dl-switch-label { font-weight: 600; color: var(--text); }

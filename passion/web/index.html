@@ -178,17 +178,8 @@
                 <!-- 链接：校验失败时整块红框标记 -->
                 <div class="dl-field" :class="{ 'has-error': dlFieldError(c, 'url') }">
                   <div class="row dl-row">
-                    <el-input v-model="dl.urlDraft[c]" class="dl-url" placeholder="粘贴视频链接（哔哩哔哩 / 抖音 / 小红书 / YouTube 或通用直链）" clearable @input="onDlInput(c)" />
-                    <el-select v-model="dl.platformSel[c]" style="width:150px" @change="onPlatformChange(c)">
-                      <el-option label="自动识别" value="auto" />
-                      <el-option label="哔哩哔哩" value="bilibili" />
-                      <el-option label="抖音" value="douyin" />
-                      <el-option label="小红书" value="xiaohongshu" />
-                      <el-option label="YouTube" value="youtube" />
-                      <el-option label="通用（无需凭证）" value="general" />
-                      <el-option v-for="p in pluginPlatforms" :key="p.id" :label="p.label" :value="p.id" />
-                    </el-select>
-                    <span class="dlg-footer-hint dl-detect-hint">{{ dlDetectHint(c) }}</span>
+                    <el-input v-model="dl.urlDraft[c]" class="dl-url" placeholder="粘贴视频链接，自动识别并解析" clearable @input="onDlInput(c)" />
+                    <span class="dl-detect-hint"><el-icon><MagicStick /></el-icon>智能识别 自动匹配解析方案</span>
                   </div>
                   <div v-if="dlFieldError(c, 'url')" class="dl-field-error"><el-icon><WarningFilled /></el-icon>{{ dlFieldError(c, 'url') }}</div>
                 </div>
@@ -1592,7 +1583,7 @@
     <!-- ============ 下载器凭证对话框（四平台页签，各平台独立列表） ============ -->
     <el-dialog v-model="dlgDlCookieMgr.visible" :title="'下载器凭证 · ' + (dlgDlCookieMgr.cloud ? cloudNames[dlgDlCookieMgr.cloud] : '')" width="780px">
       <el-tabs v-model="dlgDlCookieMgr.activeTab">
-        <el-tab-pane v-for="p in dlPlatforms" :key="p.id" :name="p.id">
+        <el-tab-pane v-for="p in dlActivePlatforms" :key="p.id" :name="p.id">
           <template #label>{{ p.label }}</template>
           <div class="dlg-toolbar">
             <el-button type="primary" size="small" @click="dlCmAdd"><el-icon><Plus /></el-icon>&nbsp;新增凭证</el-button>

@@ -1,0 +1,101 @@
+{
+  "id": "specific_parser",
+  "name": "特定解析",
+  "version": "1.70.0",
+  "description": "面向若干特定公开来源的解析扩展：统一提供列表 / 选集识别、单条正片流发现与凭证登录态校验能力。只读取来源公开返回的数据，不伪造会员身份、不破解加密内容、不绕过验证机制；拿不到公开流时如实交回通用下载链路。具体适配的来源随版本迭代扩充，插件名称与方案描述不绑定任何特定站点。",
+  "enabled": true,
+  "requires_cookie": true,
+  "cookie_hint": "部分来源的列表 / 完整数据需要登录凭证，请按凭证对话框中的平台归属录入；本插件只访问来源公开返回的数据，不伪造身份、不绕过访问控制。",
+  "capabilities": {
+    "scheme": true,
+    "platform": true,
+    "list": true,
+    "series": true,
+    "single": true,
+    "media": true,
+    "provider": false
+  },
+  "hosts": [
+    "iqiyi.com", "iqiyi.cn",
+    "douyin.com", "iesdouyin.com",
+    "xiaohongshu.com", "xhslink.com",
+    "space.bilibili.com",
+    "youtube.com", "youtu.be"
+  ],
+  "platforms": [
+    {
+      "id": "bilibili",
+      "label": "视频投稿平台",
+      "hosts": ["bilibili.com", "b23.tv"],
+      "required": ["SESSDATA", "bili_jct", "DedeUserID"],
+      "optional": ["DedeUserID__ckMd5", "buvid3", "buvid4", "sid"],
+      "requires_cookie": true,
+      "cookie_domain": ".bilibili.com"
+    },
+    {
+      "id": "douyin",
+      "label": "短视频平台",
+      "hosts": ["douyin.com", "iesdouyin.com"],
+      "required": ["sessionid"],
+      "optional": ["sessionid_ss", "sid_guard", "ttwid", "msToken", "odin_tt", "sid_tt", "uid_tt"],
+      "requires_cookie": true,
+      "cookie_domain": ".douyin.com"
+    },
+    {
+      "id": "xiaohongshu",
+      "label": "图文笔记平台",
+      "hosts": ["xiaohongshu.com", "xhslink.com"],
+      "required": ["web_session"],
+      "optional": ["a1", "webId", "websectiga"],
+      "requires_cookie": true,
+      "cookie_domain": ".xiaohongshu.com"
+    },
+    {
+      "id": "youtube",
+      "label": "海外视频平台",
+      "hosts": ["youtube.com", "youtu.be"],
+      "required": [],
+      "optional": [],
+      "requires_cookie": false,
+      "cookie_domain": ".youtube.com"
+    }
+  ],
+  "schemes": [
+    {
+      "id": "specific_user_list",
+      "group": "list",
+      "name": "特定来源 · 用户主页列表解析",
+      "desc": "按用户主页地址拉取其公开作品 / 投稿清单，适配分页加载；部分来源使用客户端签名或页面公开初始状态，均只读取公开返回的数据。",
+      "match": "特定来源的用户 / 博主主页地址",
+      "scopes": ["普通列表"],
+      "is_new": true
+    },
+    {
+      "id": "specific_search_list",
+      "group": "list",
+      "name": "特定来源 · 关键词搜索列表解析",
+      "desc": "按关键词拉取公开搜索结果的视频清单，支持分页；仅取公开返回条目，命中风控时如实提示并可配置凭证后重试。",
+      "match": "特定来源的搜索结果页地址",
+      "scopes": ["普通列表"],
+      "is_new": true
+    },
+    {
+      "id": "specific_playlist",
+      "group": "list",
+      "name": "特定来源 · 合集 / 频道列表解析",
+      "desc": "按合集、频道或搜索入口拉取视频清单，扁平提取 + 分页；需要时可用已保存凭证解析受限内容。",
+      "match": "特定来源的合集 / 频道 / 搜索页地址",
+      "scopes": ["普通列表"],
+      "is_new": true
+    },
+    {
+      "id": "specific_series",
+      "group": "series",
+      "name": "特定来源 · 正片选集与媒体流解析",
+      "desc": "读取播放页公开返回的状态数据，解析剧名、季 / 集与选集清单，并通过来源公开播放接口取得正片流地址；不伪造身份、不破解加密。",
+      "match": "特定来源的播放页地址",
+      "scopes": ["单视频", "普通列表", "剧集列表"],
+      "is_new": true
+    }
+  ]
+}

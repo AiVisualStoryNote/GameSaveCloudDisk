@@ -23,11 +23,13 @@
         保持「本体 / 插件」隔离，本体体积因此可控。
 
     mac_release/out/plugins/GameSaveCloudDisk_Plugin_<id>_v<插件版本>.zip
-        每个插件一个独立包（共 4 个），包内结构 ``GameSaveCloudDisk/plugins/<id>/…``，
+        每个插件一个独立包（共 5 个），包内结构 ``GameSaveCloudDisk/plugins/<id>/…``，
         与 Windows ``pack_release.py`` 产出的插件包格式完全一致，因此可被程序里
         已有的「手动更新」通道（plugin_install.manual_analyze_saved）直接识别安装：
-          - cast_tv / iqiyi / kpkuang：纯 Python / JS / CSS 跨平台插件，与 Windows 同包；
-          - ffmpeg_macos_<架构>：**Mac 专用 FFmpeg 资源插件**（第 4 个包），由本脚本
+          - cast_tv / series_parser / specific_parser / universal_hls：纯 Python / JS / CSS
+            跨平台插件，与 Windows 同包（v1.70.0：原 iqiyi 并入 specific_parser，
+            原 kpkuang 改名为 series_parser，新增 universal_hls）；
+          - ffmpeg_macos_<架构>：**Mac 专用 FFmpeg 资源插件**（第 5 个包），由本脚本
             从对应架构的 imageio-ffmpeg wheel 抽出 ad-hoc 签名的 Mach-O 二进制，
             配上 Mac 专用 plugin.json 合成；id 带平台后缀，与 Windows 的 ``ffmpeg``
             （ffmpeg.exe 资源组件）在分享目录里不会撞名。
@@ -35,7 +37,7 @@
 
     mac_release/out/plugins/plugins_manifest.json
         插件清单（同一份内容也打进本体包 ``passion/app/plugins_manifest.json``），
-        客户端据此判断「插件安装 / 更新插件」状态。清单只列 4 个 Mac 适用插件。
+        客户端据此判断「插件安装 / 更新插件」状态。清单只列 5 个 Mac 适用插件。
 
     mac_release/out/pack_report.txt
     mac_release/out/SHA256SUMS      覆盖本体包与全部插件包
@@ -648,7 +650,7 @@ def _manifest_payload(entries: list, version: str, arch: str) -> dict:
         "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
         "platform": "macos",
         "arch": arch,
-        "note": "macOS 专用清单：共 4 个插件；dlss5 为 Windows 专属唯一排除项，"
+        "note": "macOS 专用清单：共 5 个插件；dlss5 为 Windows 专属唯一排除项，"
                 "FFmpeg 以 Mac 专用插件包 ffmpeg_macos_<arch> 分发（本体包不含二进制，"
                 "首次启动自动装配，无需用户手动安装）。",
         "plugins": [
@@ -690,10 +692,10 @@ def _build_plugins(version: str, arch: str, dry: bool) -> tuple:
             "files": n,
         })
         log("      ✓ %s（%d 个文件，%.1f KiB）" % (zip_name, n, size / 1024))
-    # 第 4 个插件包：Mac 专用 FFmpeg 资源插件（从对应架构 wheel 合成）
+    # 第 5 个插件包：Mac 专用 FFmpeg 资源插件（从对应架构 wheel 合成）
     entries.append(_build_ffmpeg_plugin(version, arch))
-    if len(entries) != 4:
-        raise RuntimeError("Mac 插件包数量应为 4（3 个跨平台插件 + 1 个 FFmpeg 插件），实际 %d"
+    if len(entries) != 5:
+        raise RuntimeError("Mac 插件包数量应为 5（4 个跨平台插件 + 1 个 FFmpeg 插件），实际 %d"
                            % len(entries))
     manifest = _manifest_payload(entries, version, arch)
     (PLUGIN_OUT / MANIFEST_NAME).write_text(
@@ -802,9 +804,9 @@ def _verify_zip(zip_path: Path, top: str, arch: str, version: str) -> dict:
             raise RuntimeError("插件清单混入 Windows 专属插件 id")
         manifest_ids = sorted(p["id"] for p in mf.get("plugins", []))
         expected_ids = sorted([FFMPEG_PLUGIN_ID_TPL.format(arch=arch),
-                               "cast_tv", "iqiyi", "kpkuang"])
+                               "cast_tv", "series_parser", "specific_parser", "universal_hls"])
         if manifest_ids != expected_ids:
-            raise RuntimeError("插件清单应为 4 个 Mac 插件，实际：%s，期望：%s"
+            raise RuntimeError("插件清单应为 5 个 Mac 插件，实际：%s，期望：%s"
                                % (manifest_ids, expected_ids))
 
     tmp = Path(tempfile.mkdtemp(prefix="gscd_mac_pack_verify_"))

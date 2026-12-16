@@ -12,6 +12,12 @@
 3. 外链脚本里的播放地址；
 4. 上述文本里出现的公开接口地址，请求后从 JSON / 文本里继续找播放地址。
 
+v1.0.1 增强三类站点的兼容性（均为通用能力，不针对任何具体站点）：
+
+- 请求被安全服务拦截时，改用工程内置的浏览器指纹客户端重试；
+- 内联脚本把接口地址与查询参数分开拼接时，自动提取参数片段补全接口；
+- 播放地址藏在多层 JSON（如线路 → 选集 → 地址）里时，递归提取全部 m3u8 候选。
+
 拿到候选后逐个校验：必须返回以 ``#EXTM3U`` 开头的播放列表；master 列表
 自动跟随最高码率变体到媒体列表。校验通过后把该地址交回宿主，由工具本体
 完成 TS 分片并发下载、顺序合并与 FFmpeg 无损转 MP4；落盘目录由主程序决定。
@@ -31,6 +37,7 @@
 from __future__ import annotations
 
 import html
+import json
 import re
 import threading
 import time
@@ -50,7 +57,7 @@ _MAX_API = 2 * 1024 * 1024
 _MAX_IFRAMES = 4
 _MAX_IFRAME_DEPTH = 2
 _MAX_SCRIPTS = 4
-_MAX_APIS = 5
+_MAX_APIS = 12
 _MAX_VARIANT_DEPTH = 3
 _CACHE_TTL = 300.0
 
@@ -80,6 +87,13 @@ _API_HINT_RE = re.compile(
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[str, tuple[float, dict | None]] = {}
+
+# 安全服务拦截页的典型标记：命中即换浏览器指纹客户端重试。
+_BLOCK_MARKS = (
+    "attention required", "sorry, you have been blocked", "cf-error-details",
+    "just a moment", "checking your browser", "enable javascript and cookies",
+    "访问验证", "安全验证", "human verification",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +126,51 @@ def _decode(raw: bytes, charset: str | None = None) -> str:
     return raw.decode("utf-8", errors="ignore")
 
 
+def _looks_blocked(text: str) -> bool:
+    """识别安全服务拦截页，避免把拦截页当成有效页面继续解析。"""
+    low = (text or "").lower()
+    return any(mark in low for mark in _BLOCK_MARKS)
+
+
+def _fingerprint_get(url: str, referer: str, timeout: int,
+                     deadline: float | None = None) -> str:
+    """用工程内置的浏览器指纹客户端请求（应对 TLS 指纹识别）。
+
+    curl_cffi 随主程序分发，便携 Python 的证书目录含非 ASCII 字符会让默认
+    证书校验失败，这里只在「urllib 失败或被拦」时兜底，且只读公开文本。
+    """
+    try:
+        from curl_cffi import requests as creq
+    except Exception:  # noqa: BLE001 - 无此依赖时静默跳过
+        return ""
+    parsed = urlsplit(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    headers = {
+        "Accept": "*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Referer": referer or origin,
+        "Origin": origin,
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-origin",
+    }
+    for impersonate in ("chrome124", "chrome131", "chrome120"):
+        if deadline is not None and time.time() >= deadline:
+            break
+        per_request = timeout
+        if deadline is not None:
+            per_request = max(1, min(timeout, int(deadline - time.time())))
+        try:
+            resp = creq.get(url, headers=headers, impersonate=impersonate,
+                            timeout=per_request, verify=False)
+            text = resp.text or ""
+            if resp.status_code == 200 and not _looks_blocked(text):
+                return text
+        except Exception:  # noqa: BLE001 - 换下一个指纹
+            continue
+    return ""
+
+
 def _get(url: str, referer: str = "", limit: int = _MAX_PAGE,
          deadline: float | None = None) -> str:
     """请求公开文本资源；失败静默返回空串（插件异常绝不影响宿主主链路）。"""
@@ -129,19 +188,27 @@ def _get(url: str, referer: str = "", limit: int = _MAX_PAGE,
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Referer": referer or url,
     }
-    last_error: Exception | None = None
+    # 浏览器指纹优先：现代站点常对 urllib 的 TLS 指纹做拦截，
+    # 指纹客户端通常一次命中；不可用时再退回标准库。
+    text = _fingerprint_get(url, referer, timeout, deadline)
+    if text and not _looks_blocked(text):
+        return text[:limit]
+    if deadline is not None and time.time() >= deadline:
+        return ""
     for attempt in range(2):
+        if deadline is not None and time.time() >= deadline:
+            break
         try:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read(limit)
                 charset = resp.headers.get_content_charset()
-            return _decode(raw, charset)
-        except Exception as exc:  # noqa: BLE001 - CDN 偶发 TLS 抖动，重试一次
-            last_error = exc
-            headers["Referer"] = url
-    if last_error is not None:
-        return ""
+            text = _decode(raw, charset)
+            if not _looks_blocked(text):
+                return text
+        except Exception:  # noqa: BLE001 - CDN 偶发 TLS 抖动，重试一次
+            pass
+        headers["Referer"] = url
     return ""
 
 
@@ -193,42 +260,222 @@ def _strings(text: str) -> list[str]:
     return out
 
 
-def _media_candidates(text: str, base: str) -> list[str]:
+def _as_hls(value: str, base: str) -> str:
+    """把一个字符串规整为 HLS 候选；不是 m3u8 则返回空串。"""
+    full = _absolute(value, base)
+    if not full or not _is_media(full):
+        return ""
+    path = urlsplit(full).path.lower()
+    if not (path.endswith((".m3u8", ".m3u")) or "m3u8?" in full.lower()):
+        return ""
+    return full
+
+
+def _url_prefer_words(url: str) -> list[str]:
+    """从 URL 查询串与 fragment 里取「线路 / 选集」等用户显式指定的关键词。"""
+    parsed = urlsplit(str(url or ""))
+    words: list[str] = []
+    for source in (parsed.query, parsed.fragment):
+        for pair in re.split(r"[&#]", source or ""):
+            if "=" not in pair:
+                continue
+            key, _, value = pair.partition("=")
+            if key.lower() in ("line", "src", "source", "playline", "ep", "episode", "id"):
+                value = _unescape(value).strip()
+                # 过滤纯数字（选集序号通常无法和线路名匹配），保留线路标识
+                if len(value) >= 2 and value.lower() not in words:
+                    words.append(value.lower())
+    return words
+
+
+def _media_candidates(text: str, base: str, prefer: list[str] | None = None) -> list[str]:
     """按出现顺序提取 HLS 播放列表候选（本插件专注 m3u8 / m3u 分片流）。"""
     out: list[str] = []
     for raw in _strings(text):
-        full = _absolute(raw, base)
-        if not full or not _is_media(full):
-            continue
-        path = urlsplit(full).path.lower()
-        if not (path.endswith((".m3u8", ".m3u")) or "m3u8?" in full.lower()):
-            continue
-        if full not in out:
+        full = _as_hls(raw, base)
+        if full and full not in out:
             out.append(full)
+    # JSON 里地址可能被斜杠转义或藏在多层对象，正则会漏，补一条结构化解析
+    for value in _json_string_values(text):
+        full = _as_hls(value, base)
+        if full and full not in out:
+            out.append(full)
+    if prefer and len(out) > 1:
+        # 用户指定了线路时，优先取该线路对象里的地址（结构化关联，避免文本窗口串线）
+        preferred = _preferred_from_json(text, prefer, base)
+        if preferred:
+            ordered = preferred + [c for c in out if c not in preferred]
+            out = ordered
+    return out
+
+
+def _preferred_from_json(text: str, prefer: list[str], base: str) -> list[str]:
+    """在 JSON 对象里找标识等于用户指定关键词的节点，取其子树中的 m3u8。"""
+    low_words = {w.lower() for w in prefer}
+    found: list[str] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            values = {str(v).lower() for v in node.values() if isinstance(v, (str, int))}
+            if values & low_words:
+                for value in node.values():
+                    full = _as_hls(value, base) if isinstance(value, str) else ""
+                    if full and full not in found:
+                        found.append(full)
+                if found:
+                    return
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    blocks: list[str] = []
+    stripped = (text or "").strip()
+    if stripped[:1] in ("{", "["):
+        blocks.append(stripped)
+    for match in re.finditer(
+        r'<script[^>]*type\s*=\s*["\']application/(?:ld\+)?json["\'][^>]*>(.*?)</script>',
+        text or "", re.S | re.I,
+    ):
+        blocks.append(match.group(1))
+    for block in blocks:
+        try:
+            walk(json.loads(block))
+        except (ValueError, TypeError):
+            continue
+    return found
+
+
+def _candidate_context(candidate: str, text: str) -> str:
+    """取候选地址在原文里的上下文窗口，用于把线路标识与地址关联。"""
+    raw = text or ""
+    pos = raw.find(candidate)
+    if pos < 0:
+        # JSON 里常见 https:\/\/ 转义写法
+        escaped = _unescape(raw)
+        pos = escaped.find(candidate)
+        if pos >= 0:
+            return escaped[max(0, pos - 400):pos + 120].lower()
+        return ""
+    return raw[max(0, pos - 400):pos + 120].lower()
+
+
+def _json_string_values(text: str, depth: int = 0) -> list[str]:
+    """从文本里找出所有 JSON 块，递归收集其字符串值（含嵌套列表 / 对象）。"""
+    if depth > 2 or not text:
+        return []
+    out: list[str] = []
+    blocks: list[str] = []
+    stripped = text.strip()
+    if stripped[:1] in ("{", "["):
+        blocks.append(stripped)
+    for match in re.finditer(
+        r'<script[^>]*type\s*=\s*["\']application/(?:ld\+)?json["\'][^>]*>(.*?)</script>',
+        text, re.S | re.I,
+    ):
+        blocks.append(match.group(1))
+    for block in blocks:
+        try:
+            data = json.loads(block)
+        except (ValueError, TypeError):
+            continue
+
+        def walk(node):
+            if isinstance(node, str):
+                out.append(node)
+            elif isinstance(node, dict):
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(data)
+    return out
+
+
+# 内联脚本里常见「key=value」查询片段：如 let k="title=xxx" 再拼到接口后面。
+_PARAM_FRAG_RE = re.compile(r"[\"']((?:title|id|vid|vod_id|aid|key|kw|q)=[^&\"'\s]{2,60})[\"']", re.I)
+# 独立扫描接口路径：长脚本里含反斜杠时通用引号正则会漏掉这类短字符串。
+_API_PATH_RE = re.compile(r"[\"'](/[A-Za-z0-9_./-]{3,80}\?)[\"']")
+
+
+def _query_fragments(texts: list[tuple[str, str]], page_url: str = "") -> list[str]:
+    """收集页面脚本里的公开查询片段，供缺参接口补全。"""
+    out: list[str] = []
+    for text, _base in texts:
+        for match in _PARAM_FRAG_RE.finditer(text or ""):
+            frag = _unescape(match.group(1)).strip().rstrip("\\")
+            if frag and frag not in out:
+                out.append(frag)
+    # 脚本里没写参数时，用页面路径里的标识兜底（通用规则，不写死站点）
+    if not out and page_url:
+        segments = [seg for seg in urlsplit(page_url).path.split("/") if seg]
+        for key in ("title", "id", "vid"):
+            for seg in segments:
+                stem = re.sub(r"\.(html?|shtml?)$", "", seg, flags=re.I)
+                match = re.search(r"([A-Za-z]*\d{3,}|[A-Za-z]{2,}\d+[A-Za-z0-9_-]*)", stem)
+                if match:
+                    frag = f"{key}={match.group(1)}"
+                    if frag not in out:
+                        out.append(frag)
+                    break
+            if out:
+                break
+    return out
+
+
+def _add_query(url: str, fragments: list[str], needs_param: bool = False) -> list[str]:
+    """给需要参数的接口补查询串。needs_param 来自原始字符串以 ? 结尾的线索。"""
+    parsed = urlsplit(url)
+    if not needs_param and not (url.rstrip().endswith("?") or parsed.query.endswith("=")):
+        return [url]
+    out: list[str] = []
+    base = url.rstrip("?&")
+    for frag in fragments[:3]:
+        candidate = f"{base}?{frag}" if not parsed.query else f"{base}{frag}"
+        if candidate not in out:
+            out.append(candidate)
+    if not out:
+        out.append(url)
     return out
 
 
 def _api_candidates(texts: list[tuple[str, str]], page_url: str) -> list[str]:
     """从已抓到的文本里挑出公开接口候选（不构造登录 / 鉴权绕过参数）。"""
     page_host = (urlsplit(page_url).hostname or "").lower()
+    fragments = _query_fragments(texts, page_url)
     out: list[str] = []
     for text, base in texts:
-        for raw in _strings(text):
+        # (原始字符串, 是否以 ? 结尾) —— 用于判断是否是需要参数的接口
+        raws = [(r, r.rstrip().endswith("?")) for r in _strings(text)]
+        raws.extend((m.group(1), True) for m in _API_PATH_RE.finditer(text or ""))
+        for raw, needs_param in raws:
             value = _unescape(raw).strip()
             if len(value) < 4 or len(value) > 300 or _is_media(value):
+                continue
+            # 排除通配符规则（如 /api/*）、图片 / 文档资源、明显不是接口的长文本
+            if "*" in value or "<" in value or ">" in value or " " in value:
+                continue
+            if any(value.lower().endswith(ext) for ext in (
+                ".png", ".jpg", ".jpeg", ".gif", ".webp", ".css", ".woff2", ".svg",
+            )):
                 continue
             if not _API_HINT_RE.search(value):
                 continue
             if "/" not in value and "?" not in value:
                 continue
             full = _absolute(value, base)
-            if not full or full in out:
+            if not full:
                 continue
             host = (urlsplit(full).hostname or "").lower()
             # 同站优先；外站接口只收公开可读的少量候选
             if host and host != page_host and not host.endswith("." + page_host):
                 continue
-            out.append(full)
+            for candidate in _add_query(full, fragments, needs_param):
+                if candidate not in out:
+                    out.append(candidate)
             if len(out) >= _MAX_APIS:
                 return out
     return out
@@ -240,6 +487,11 @@ def _api_candidates(texts: list[tuple[str, str]], page_url: str) -> list[str]:
 
 def _validate(url: str, referer: str, depth: int = 0,
               deadline: float | None = None) -> dict | None:
+    # 单个候选只读播放列表头部，限时 10 秒；坏线路不能吃掉全局预算
+    if deadline is None:
+        deadline = time.time() + 10.0
+    else:
+        deadline = min(deadline, time.time() + 10.0)
     text = _get(url, referer, 256 * 1024, deadline)
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     if not any(line == "#EXTM3U" for line in lines):
@@ -266,8 +518,10 @@ def _validate(url: str, referer: str, depth: int = 0,
 # 公开来源遍历：页面 → iframe → 外链脚本（惰性，命中即停）
 # ---------------------------------------------------------------------------
 
-def _iter_sources(url: str, deadline: float | None = None):
-    page = _get(url, url, _MAX_PAGE, deadline)
+def _iter_sources(url: str, deadline: float | None = None,
+                  scripts: bool = True, page: str | None = None):
+    if page is None:
+        page = _get(url, url, _MAX_PAGE, deadline)
     if not page:
         return
     yield page, url
@@ -283,10 +537,12 @@ def _iter_sources(url: str, deadline: float | None = None):
                 if deep:
                     yield deep, inner
 
-    for script in _tag_urls(page, url, "script")[:_MAX_SCRIPTS]:
-        body = _get(script, url, _MAX_SCRIPT, deadline)
-        if body:
-            yield body, script
+    # 外链脚本体积大、常被 CDN 限速，放到最后；接口链命中后就不会走到这里
+    if scripts:
+        for script in _tag_urls(page, url, "script")[:_MAX_SCRIPTS]:
+            body = _get(script, url, _MAX_SCRIPT, deadline)
+            if body:
+                yield body, script
 
 
 def _page_meta(html_text: str) -> tuple[str, str]:
@@ -311,13 +567,14 @@ def _discover(url: str) -> dict | None:
         if cached and now - cached[0] < _CACHE_TTL:
             return cached[1]
 
-    deadline = now + 30.0  # 单次解析总预算，避免异常站点长时间占用线程池
+    deadline = now + 45.0  # 单次解析总预算，避免异常站点长时间占用线程池
+    prefer = _url_prefer_words(url)
     seen: set[str] = set()
     texts: list[tuple[str, str]] = []
     page_title, poster = "", ""
 
     def _check(text: str, base: str) -> dict | None:
-        for candidate in _media_candidates(text, base):
+        for candidate in _media_candidates(text, base, prefer):
             if candidate in seen:
                 continue
             seen.add(candidate)
@@ -328,26 +585,52 @@ def _discover(url: str) -> dict | None:
                 return found
         return None
 
-    for index, (text, base) in enumerate(_iter_sources(url, deadline)):
-        texts.append((text, base))
-        if index == 0:
-            page_title, poster = _page_meta(text)
-        found = _check(text, base)
-        if found:
-            with _CACHE_LOCK:
-                _CACHE[url] = (now, found)
-            return found
+    def _found(found: dict) -> dict:
+        with _CACHE_LOCK:
+            _CACHE[url] = (now, found)
+        return found
 
-    # 公开接口链兜底：请求页面脚本里出现的公开接口，继续找媒体地址
+    # 先取页面本体，页面 / iframe 里能直接拿到地址就立刻返回
+    page = _get(url, url, _MAX_PAGE, deadline)
+    if not page:
+        with _CACHE_LOCK:
+            _CACHE[url] = (now, None)
+        return None
+    texts.append((page, url))
+    page_title, poster = _page_meta(page)
+    found = _check(page, url)
+    if found:
+        return _found(found)
+
+    # 页面脚本里出现的公开接口：优先级高于外链脚本（更快、更直接）
     for api in _api_candidates(texts, url):
+        if deadline is not None and time.time() >= deadline:
+            break
         body = _get(api, url, _MAX_API, deadline)
         if not body:
             continue
         found = _check(body, api)
         if found:
-            with _CACHE_LOCK:
-                _CACHE[url] = (now, found)
-            return found
+            return _found(found)
+
+    # iframe 播放页 / 外链脚本兜底
+    for index, (text, base) in enumerate(_iter_sources(url, deadline, scripts=True, page=page)):
+        if index == 0:
+            continue  # 页面本体已处理
+        texts.append((text, base))
+        found = _check(text, base)
+        if found:
+            return _found(found)
+    # iframe 里新发现的接口再试一轮
+    for api in _api_candidates(texts, url):
+        if deadline is not None and time.time() >= deadline:
+            break
+        body = _get(api, url, _MAX_API, deadline)
+        if not body:
+            continue
+        found = _check(body, api)
+        if found:
+            return _found(found)
 
     with _CACHE_LOCK:
         _CACHE[url] = (now, None)

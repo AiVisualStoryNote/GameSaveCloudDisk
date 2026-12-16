@@ -53,6 +53,9 @@ HOOKS = (
     "more",
     "resolve_vod",
     "resolve_media",
+    # v1.70.0：平台凭证登录态校验钩子。一个插件可声明多个平台并统一校验，
+    # 由 validate_cookie_for() 按平台 id 精确路由，未接管时返回 None 交回宿主。
+    "validate_cookie",
 )
 
 
@@ -255,24 +258,48 @@ def scheme_items() -> list[dict]:
 
 
 def platform_items() -> list[dict]:
-    """所有插件贡献的「下载平台下拉」项；空插件返回空列表。"""
+    """所有插件贡献的「下载平台下拉」项；空插件返回空列表。
+
+    v1.70.0：一个插件可能服务多个平台（如「特定解析」同时贡献多个站点凭证），
+    因此除原有单个 ``platform`` 声明外，还支持顶层 ``platforms`` 数组。
+    两种写法可共存，最终按 id 去重（先声明者优先，避免别名重复出现在下拉里）。
+    """
     out: list[dict] = []
-    for rec in healthy():
-        p = rec["meta"].get("platform")
+    seen: set[str] = set()
+
+    def _add(p, rec) -> None:
         if not isinstance(p, dict) or not str(p.get("id") or "").strip():
-            continue
+            return
+        pid = str(p["id"]).strip()
+        if pid in seen:
+            return
+        seen.add(pid)
+        # 每个平台可用自己的 hosts；未声明时回退插件级 hosts（兼容旧单平台写法）。
+        own_hosts = p.get("hosts")
+        hosts = ([str(h).strip().lower().rstrip(".") for h in own_hosts if str(h).strip()]
+                 if isinstance(own_hosts, list) and own_hosts else _hosts(rec["meta"]))
+        single = rec["meta"].get("platform")
+        fallback_domain = str(single.get("cookie_domain") or "") if isinstance(single, dict) else ""
         item = {
-            "id": str(p["id"]).strip(),
-            "label": str(p.get("label") or rec["meta"].get("name") or p["id"]),
-            "hosts": _hosts(rec["meta"]),
+            "id": pid,
+            "label": str(p.get("label") or rec["meta"].get("name") or pid),
+            "hosts": hosts,
             "required": list(p.get("required") or []),
             "optional": list(p.get("optional") or []),
-            "cookie_domain": str(p.get("cookie_domain") or ""),
-            "requires_cookie": bool(rec["meta"].get("requires_cookie")),
-            "cookie_hint": str(rec["meta"].get("cookie_hint") or ""),
+            "cookie_domain": str(p.get("cookie_domain") or fallback_domain),
+            "requires_cookie": bool(p.get("requires_cookie", rec["meta"].get("requires_cookie"))),
+            "cookie_hint": str(p.get("cookie_hint") or rec["meta"].get("cookie_hint") or ""),
             "_plugin": rec["id"],
         }
         out.append(item)
+
+    for rec in healthy():
+        meta = rec["meta"]
+        multi = meta.get("platforms")
+        if isinstance(multi, list):
+            for p in multi:
+                _add(p, rec)
+        _add(meta.get("platform"), rec)
     return out
 
 
@@ -340,6 +367,34 @@ def host_map() -> dict[str, str]:
         for host in item["hosts"]:
             out.setdefault(host, item["id"])
     return out
+
+
+def validate_cookie_for(platform: str, cookies: dict, timeout: float = 10.0):
+    """把平台凭证登录态校验路由到声明该平台的插件钩子。
+
+    v1.70.0：宿主 platforms.py 不再硬编码任何具体平台的校验逻辑，改由插件
+    ``validate_cookie(platform, cookies, timeout=...)`` 提供。返回 None 表示
+    没有插件接管（宿主回退中性提示）；返回 dict 含 ok/uname/message。
+    """
+    pid = str(platform or "").strip()
+    if not pid:
+        return None
+    owner = next((p["_plugin"] for p in platform_items() if p["id"] == pid), None)
+    if not owner:
+        return None
+    for rec in healthy():
+        if rec["id"] != owner:
+            continue
+        fn = getattr(rec.get("module"), "validate_cookie", None)
+        if not callable(fn):
+            return None
+        try:
+            result = fn(pid, cookies, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - 插件校验异常不得外溢
+            rec["error"] = f"validate_cookie 执行异常：{exc}"
+            return None
+        return result if isinstance(result, dict) else None
+    return None
 
 
 def plugin_dir(pid: str) -> Path | None:
@@ -671,6 +726,8 @@ def install() -> dict:
             continue
         pf.PLATFORMS.append(pid)                       # PLATFORMS 在 v1.36.0 起为 list
         pf.PLATFORM_LABELS[pid] = item["label"]
+        # v1.70.0：每个平台用自己的 hosts（platform_items 已按声明解析），
+        # detect_platform 与前端 pluginHosts 由此保持同一份识别表。
         for host in item["hosts"]:
             pf.PLATFORM_HOSTS.setdefault(host, pid)
         fields = [{"key": k, "required": True, "desc": "插件声明的必需凭证字段"}

@@ -4,9 +4,9 @@
 
 **DLVPlayer（DaLi Vivid Player）** —— 把 **网盘同步 / 视频下载 / AI 画质播放** 做在一处的桌面播放器：既能把本地任意文件夹（游戏存档、文档、配置目录、工作资料）定时 / 手动备份到 **百度网盘 / 夸克网盘 / 迅雷云盘**，也能从 B 站、抖音、小红书、YouTube、爱奇艺等平台下载视频（支持单视频 / 列表 / 剧集、分片并发提速），还能用内置 **DLSS 5 神经渲染播放器** 全屏观影——AI 重建画质、影院模式、跳过片头片尾、自定义快捷键。工程原名 GameSaveCloudDisk，一切都由自己做主。
 
-![版本](https://img.shields.io/badge/当前版本-v1.69.0-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS-2A3440) [![相关教学](https://img.shields.io/badge/相关教学-Bilibili课程-FB7299)](https://www.bilibili.com/cheese/play/ss513353063)
+![版本](https://img.shields.io/badge/当前版本-v1.70.0-35E0FF) ![协议](https://img.shields.io/badge/协议-MIT-A56BF7) ![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS-2A3440) [![相关教学](https://img.shields.io/badge/相关教学-Bilibili课程-FB7299)](https://www.bilibili.com/cheese/play/ss513353063)
 
-> **当前版本：v1.69.0**（发布日期 2026-12-15）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
+> **当前版本：v1.70.0**（发布日期 2026-12-16）—— 本行与顶部徽章随每次发版同步更新，版本明细见 [.versions/](.versions/) 目录。
 
 **它不只是游戏存档同步工具，而是一套「本地 ↔ 网盘 ↔ 视频」的完整工作流**：同步侧把任何本地文件夹项目化管理、自动校验一致性防止误备份、本地快照随时还原任意旧版本、全量打包一键迁移换机；下载侧内置多平台视频下载器，列表 / 剧集解析、断点续传与高并发分片让整季资源快速落盘；播放侧配备 DLSS 5 神经渲染增强与影院模式，画面更清晰、观看更沉浸。纯本地运行，数据只落在你自己的网盘，无需命令行，界面所见即所得。
 
@@ -129,7 +129,7 @@
 
 ```
 ├─ passion/            # 源码（app/ 后端 FastAPI，web/ 前端页面）
-├─ plugins/            # 插件目录：cast_tv / dlss5 / ffmpeg / iqiyi / kpkuang / universal_hls，每个子目录独立打包分发
+├─ plugins/            # 插件目录：cast_tv / dlss5 / ffmpeg / specific_parser / series_parser / universal_hls，每个子目录独立打包分发
 ├─ save_proj/          # 用户数据（不入库，随程序整体迁移）
 ├─ python/             # 便携运行时（不入库）
 ├─ docs/               # 使用说明、Cookie 教程、API 文档、docs/plugins/ 插件开发文档
@@ -153,8 +153,8 @@
 | `cast_tv` | 投屏 TV（DLNA 视频投屏） | 把当前视频通过 DLNA 投到局域网电视 / 盒子，按播放模式自动切集，切集时本地列表选中态同步跟随（v1.63.0 新增） | 否 |
 | `dlss5` | DLSS 5 神经渲染增强 | 全屏播放时用 Magpie + NGX 做 AI 画质重建（GPL-3.0，随包附协议与署名）；**Windows 专属**，macOS 版插件列表与安装链路均排除 | 否 |
 | `ffmpeg` | FFmpeg 转码组件 | 纯资源组件（ffmpeg.exe 本体），HLS 合并 / 封装转码与编码不兼容兜底 | 否 |
-| `iqiyi` | 爱奇艺公开流解析 | 爱奇艺剧集分季分集解析 + 公开正片 M3U8 | 否 |
-| `kpkuang` | 看片狂人线路 / 剧集解析 | 看片狂人线路优先、分季分集选集解析 | 否 |
+| `specific_parser` | 特定解析 | 面向若干特定公开来源，统一提供列表 / 选集识别、单条正片流发现与凭证登录态校验；只读取公开返回数据，插件名与方案描述不绑定任何具体站点（v1.70.0 由原爱奇艺插件与本体内的平台解析逻辑整合而来） | 部分来源需要 |
+| `series_parser` | 剧集解析 | 部分影视聚合播放页的线路优先、分季分集选集解析（v1.70.0 由原看片狂人插件改名，去站点名） | 否 |
 | `universal_hls` | 通用 TS 分片解析合并 | 给任意公开视频详情页地址，自动沿页面脚本 / JSON / iframe / 公开接口链发现 HLS 播放列表并校验；不绑定具体站点，分片下载、合并与转 MP4 复用主程序已有下载链路，保存目录由主程序当前选择决定 | 否 |
 
 > 各插件版本独立维护、见其 `plugin.json`；未改动的插件不升版本、复用旧包。投屏 TV 为资源 / 交互类插件，解析类插件的开发示例见下文。通用 HLS 插件的扩展位在插件目录内的 `README.md` 里说明，后续新增站点结构无需改动主程序。
@@ -168,7 +168,7 @@ plugins/
     plugin.py        # 可选：具体解析钩子（Python 标准库即可，不写入 save_proj/）
 ```
 
-`plugin.json` 声明插件 id / 名称 / 版本、是否需要 Cookie（`requires_cookie`）、匹配的 `hosts`、贡献的 `platform`（平台下拉项）、`schemes`（「查看解析方案」抽屉条目）、`providers`（未来扩展新网盘）；`plugin.py` 可实现以下钩子（全部可选，未实现即跳过）：
+`plugin.json` 声明插件 id / 名称 / 版本、是否需要 Cookie（`requires_cookie`）、匹配的 `hosts`、贡献的平台（单个 `platform` 或 v1.70.0 起的 `platforms` 数组，用于凭证归属与平台识别）、`schemes`（「查看解析方案」抽屉条目）、`providers`（未来扩展新网盘）；`plugin.py` 可实现以下钩子（全部可选，未实现即跳过）：
 
 | 钩子 | 作用 | 典型返回 |
 | --- | --- | --- |
@@ -178,10 +178,11 @@ plugins/
 | `more(context, cookies, cookiefile)` | 列表翻页 | 同上 |
 | `resolve_vod(url, mode, line_id)` | 线路 / 季 / 选集解析 | `stage=lines` 或 `stage=content` |
 | `resolve_media(url, cookies)` | 页面地址 → 真实媒体直链 | `{"title","direct_url", ...}` |
+| `validate_cookie(platform, cookies, timeout)` | 平台凭证登录态校验（v1.70.0 起由插件提供，宿主不再硬编码） | `{"ok","uname","message"}` 或 `None` |
 
 插件加载失败、代码抛异常都会被隔离并记入 `GET /api/plugins/meta` 的 `errors`，**绝不阻断主程序启动**；改完插件可调用 `POST /api/plugins/reload` 热重载，无需重启服务。
 
-随版可直接参考的完整示例：解析类 `plugins/iqiyi/`（爱奇艺公开流）与 `plugins/kpkuang/`（看片狂人线路 / 剧集），播放器控制条动作 + 自建对话框类 `plugins/cast_tv/`（投屏 TV）。详细规范、返回结构、调试方法与合规边界见：
+随版可直接参考的完整示例：解析类 `plugins/specific_parser/`（多来源列表 / 正片流 / 凭证校验）与 `plugins/series_parser/`（剧集线路 / 选集），播放器控制条动作 + 自建对话框类 `plugins/cast_tv/`（投屏 TV）。详细规范、返回结构、调试方法与合规边界见：
 
 - [docs/plugins/01-插件体系总览.md](docs/plugins/01-插件体系总览.md)
 - [docs/plugins/02-解析方案插件开发规范.md](docs/plugins/02-解析方案插件开发规范.md)

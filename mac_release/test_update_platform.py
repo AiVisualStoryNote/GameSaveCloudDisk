@@ -211,8 +211,9 @@ def test_plugin_workers(tmp: Path) -> None:
     plugin_dir = ROOT / "mac_release" / "out" / "plugins"
     names = [
         "GameSaveCloudDisk_Plugin_cast_tv_v1.66.0.zip",
-        "GameSaveCloudDisk_Plugin_iqiyi_v1.0.0.zip",
-        "GameSaveCloudDisk_Plugin_kpkuang_v1.0.0.zip",
+        "GameSaveCloudDisk_Plugin_series_parser_v1.70.0.zip",
+        "GameSaveCloudDisk_Plugin_specific_parser_v1.70.0.zip",
+        "GameSaveCloudDisk_Plugin_universal_hls_v1.70.0.zip",
     ]
     if HOST_ARCH == "arm64":
         names.append("GameSaveCloudDisk_Plugin_ffmpeg_macos_arm64_v1.67.0.zip")

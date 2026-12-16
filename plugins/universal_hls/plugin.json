@@ -1,7 +1,7 @@
 {
   "id": "universal_hls",
   "name": "通用 TS 分片解析合并",
-  "version": "1.0.0",
+  "version": "1.70.0",
   "description": "从任意公开视频详情页自动发现 HLS/m3u8 播放流：页面内联脚本、JSON 配置、iframe、外链脚本与公开接口链均可探测；校验为有效播放列表后把真实媒体地址交给工具本体，由本体完成 TS 分片下载、合并与转 MP4，保存目录完全由主程序当前选择决定。不绑定任何站点，后续可按同一套解析骨架扩展新的站点特征。",
   "enabled": true,
   "requires_cookie": false,

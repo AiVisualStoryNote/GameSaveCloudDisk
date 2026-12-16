@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""看片狂人线路 / 剧集解析插件（GameSaveCloudDisk v1.36.0 插件示例）。
+"""剧集解析插件（GameSaveCloudDisk v1.70.0）。
 
 站点公开的播放页结构
 --------------------
@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import urljoin, urlsplit
 
-PLUGIN_ID = "kpkuang"
+PLUGIN_ID = "series_parser"
 
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -42,7 +42,7 @@ _CACHE_LOCK = threading.Lock()
 _PAGE_CACHE: dict[str, str] = {}
 
 
-class KpkuangPluginError(RuntimeError):
+class SeriesParseError(RuntimeError):
     """插件内部解析错误。"""
 
 
@@ -89,7 +89,7 @@ def _title(config: dict, html: str) -> str:
     m = re.search(r"<title>(.*?)</title>", html, re.S | re.I)
     if m:
         return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m.group(1))).strip()[:120]
-    return "看片狂人剧集"
+    return "在线剧集"
 
 
 def _poster(config: dict, base_url: str) -> str:
@@ -278,7 +278,7 @@ def match(url: str) -> bool:
 def detect_list_kind(url: str) -> dict | None:
     if not match(url):
         return None
-    return {"kind": "kpkuang_list", "plugin": PLUGIN_ID, "url": url, "page_url": url}
+    return {"kind": "series_list", "plugin": PLUGIN_ID, "url": url, "page_url": url}
 
 
 def _preview_videos(url: str) -> tuple[str, list[dict]]:
@@ -304,16 +304,16 @@ def preview(kind: dict, cookies: dict | None = None, cookiefile: str | None = No
         return None
     title, videos = _preview_videos(url)
     return {
-        "kind": "kpkuang_list",
+        "kind": "series_list",
         "title": title,
         "videos": videos,
-        "context": {"plugin": PLUGIN_ID, "kind": "kpkuang_list", "page_url": url},
+        "context": {"plugin": PLUGIN_ID, "kind": "series_list", "page_url": url},
         "has_more": False,
     }
 
 
 def more(context: dict, cookies: dict | None = None, cookiefile: str | None = None) -> dict | None:
-    return {"kind": "kpkuang_list", "title": "", "videos": [],
+    return {"kind": "series_list", "title": "", "videos": [],
             "context": context, "has_more": False}
 
 
@@ -330,7 +330,7 @@ def resolve_vod(url: str, mode: str = "series", line_id: str | None = None) -> d
     if lines and not line_id:
         return {
             "stage": "lines",
-            "scheme": "plugin:kpkuang",
+            "scheme": "plugin:series_parser",
             "title": title,
             "media_type": "",
             "lines": [{k: v for k, v in l.items() if k != "episodes"} | {"poster": poster}
@@ -351,7 +351,7 @@ def resolve_vod(url: str, mode: str = "series", line_id: str | None = None) -> d
         direct, meta, note = _resolve_source(url)
         info = {
             "title": str(cfg.get("title") or title)[:200],
-            "uploader": "看片狂人",
+            "uploader": "在线剧集站",
             "duration": int(meta.get("duration_seconds") or 0),
             "thumbnail": poster or str(meta.get("poster_url") or ""),
             "webpage_url": url,
@@ -362,7 +362,7 @@ def resolve_vod(url: str, mode: str = "series", line_id: str | None = None) -> d
         }
     return {
         "stage": "content",
-        "scheme": "plugin:kpkuang",
+        "scheme": "plugin:series_parser",
         "title": title,
         "line_id": line_id or "",
         "poster": poster,
@@ -385,7 +385,7 @@ def resolve_media(url: str, cookies: dict | None = None) -> dict | None:
     title = str(cfg.get("title") or _title(cfg, html))
     return {
         "title": title[:200],
-        "uploader": "看片狂人",
+        "uploader": "在线剧集站",
         "duration": int(meta.get("duration_seconds") or 0),
         "thumbnail": _poster(cfg, url) or str(meta.get("poster_url") or ""),
         "webpage_url": url,
