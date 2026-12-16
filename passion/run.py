@@ -60,13 +60,21 @@ if __name__ == "__main__":
     # ours    → 本应用已在运行：聚焦已有页面后退出，不重复启动
     # foreign → 端口被其他程序占用：明确报错退出（绝不打开别人的页面）
     # down    → 端口空闲：正常启动
-    from open_page import probe_port, open_page as _open_page_url
+    from open_page import probe_port, stop_stale_instance, open_page as _open_page_url
 
-    _pre = probe_port(config.PORT, config.APP_ID)
+    _pre = probe_port(config.PORT, config.APP_ID, config.instance_id())
     if _pre == "foreign":
         print(f"[错误] 端口 {config.PORT} 已被其他程序占用，无法启动本应用。")
         print("[解决] 请关闭占用该端口的程序后重试。")
         sys.exit(1)
+    if _pre == "stale":
+        # v1.70.1：旧安装残留服务仍占着端口且页面已失效 → 结束它后正常启动当前版本
+        print(f"[提示] 检测到本应用的旧版本残留服务占用端口 {config.PORT}，正在清理。")
+        if stop_stale_instance(config.PORT, config.APP_ID, config.instance_id()):
+            _pre = "down"
+        else:
+            print("[错误] 无法结束旧服务，请手动关闭占用端口的进程后重试。")
+            sys.exit(1)
     if _pre == "ours":
         print("[提示] 服务已在运行中，正在聚焦已有页面。")
         _print_access_banner()

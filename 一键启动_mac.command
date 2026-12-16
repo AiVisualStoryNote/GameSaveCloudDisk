@@ -114,11 +114,17 @@ if [ "$FFCHECK" -eq 3 ]; then
   exit 0
 fi
 
-# 精确探测端口：0=本应用已在运行，2=被其他程序占用，3=空闲
+# 精确探测端口：0=本应用已在运行，2=被其他程序占用，3=空闲，6=旧版本残留（已尝试清理）
 "$PY" "$ROOT/passion/open_page.py" --probe
 PROBE=$?
 if [ "$PROBE" -eq 2 ]; then
   echo "[错误] 端口 8765 已被其他程序占用，无法启动本应用。"
+  read -r -p "按回车键关闭..." _ || true
+  exit 1
+fi
+if [ "$PROBE" -eq 6 ]; then
+  echo "[错误] 端口 8765 上的旧版本服务无法自动结束，请手动关闭后重试。"
+  echo "        如需保留多份副本，可设 GSCD_DISABLE_STALE_CLEANUP=1 后重试。"
   read -r -p "按回车键关闭..." _ || true
   exit 1
 fi

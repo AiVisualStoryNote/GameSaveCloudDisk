@@ -18,6 +18,7 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -42,6 +43,11 @@ PROBE_OURS = 0      # 端口上是本应用 → 聚焦页签即可
 PROBE_FOREIGN = 2   # 端口被其他程序占用 → 明确报错，不能启动也不能聚焦
 PROBE_DOWN = 3      # 端口无人监听 → 正常启动服务
 PROBE_ERROR = 4     # 本地环境异常（如无法确定自身路径）
+PROBE_STALE = 6     # v1.70.1：端口上是「本应用的陈旧实例」（旧安装残留）→ 结束它并重启新版本
+
+# 陈旧实例探测开关：默认开启。设 GSCD_DISABLE_STALE_CLEANUP=1 可关闭自动清理，
+# 便于排障 / 需要同时运行多份副本的场景（端口仍只能有一份监听）。
+_STALE_CLEANUP_ENABLED = os.environ.get("GSCD_DISABLE_STALE_CLEANUP", "").strip() not in ("1", "true", "TRUE")
 
 
 def _user32():
@@ -84,8 +90,20 @@ def _request_identify(port: float, timeout: float = 1.0):
     return None
 
 
-def probe_port(port: int, app_id: str) -> str:
-    """精确判断端口状态：ours（本应用）/ foreign（被其他程序占用）/ down（无人监听）。"""
+def probe_port(port: int, app_id: str, instance_id: str = "") -> str:
+    """精确判断端口状态：ours / stale / foreign / down。
+
+    v1.70.1 修复「陈旧实例」误判：
+    - 旧版只比对 app_id（全局常量），任何安装副本都返回 ours。用户把旧包删除 /
+      移到废纸篓但进程仍在跑时，新版本启动器误以为「服务已启动」，只重开页面，
+      而旧进程的 StaticFiles 目录已随文件夹消失 → 页面显示 ``{"detail":"Not Found"}``。
+    - 现在同时比对 instance_id（安装路径哈希）：
+        * app_id 一致 + instance_id 一致 → ours（确确实实是本实例）
+        * app_id 一致 + instance_id 不同 → stale（本应用的另一份陈旧安装残留）
+        * 对方未上报 instance_id（老版本服务）→ 保守按 ours 处理，保持旧行为
+        * app_id 不同 / 无法识别 → foreign（别的程序）
+    instance_id 传空（如调用方未计算）时退化为旧逻辑，只比 app_id → ours。
+    """
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.5):
             connected = True
@@ -94,12 +112,100 @@ def probe_port(port: int, app_id: str) -> str:
     if not connected:  # pragma: no cover - 防御
         return "down"
     ident = _request_identify(port)
-    if ident and ident[0] == app_id:
-        return "ours"
     if ident is None:
         # 连上了但不是本应用的 HTTP 接口：仍可能是别的程序占用（HTTP 或非 HTTP）
         return "foreign"
-    return "foreign"
+    if ident[0] != app_id:
+        return "foreign"
+    remote_instance = ident[1]
+    # 对方上报了不同的 instance_id → 本应用的另一份（陈旧）安装占用端口。
+    if instance_id and remote_instance and remote_instance != instance_id:
+        return "stale"
+    return "ours"
+
+
+def _pids_listening_on(port: int) -> set[int]:
+    """尽力找出监听本机 port 的进程 PID；取不到返回空集合（不阻断主流程）。"""
+    pids: set[int] = set()
+    try:
+        if platform_compat.IS_WINDOWS:
+            out = subprocess.run(
+                ["netstat", "-ano", "-p", "TCP"],
+                capture_output=True, text=True, timeout=8,
+                creationflags=platform_compat.no_window_flags(),
+            ).stdout or ""
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and parts[-1].isdigit() and parts[1].endswith(f":{port}"):
+                    if "LISTENING" in line.upper():
+                        pids.add(int(parts[-1]))
+        else:
+            out = subprocess.run(
+                ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+                capture_output=True, text=True, timeout=8,
+            ).stdout or ""
+            for line in out.splitlines():
+                if line.strip().isdigit():
+                    pids.add(int(line.strip()))
+    except Exception:
+        pass
+    return pids
+
+
+def stop_stale_instance(port: int, app_id: str, expected_instance: str = "") -> bool:
+    """结束占用 port 的「本应用陈旧实例」，让新版本能够监听。
+
+    仅结束能确认为本应用（identify.app_id 命中）且 instance_id 不同的进程，
+    绝不误杀其它程序。返回是否成功清场（端口已释放）。
+
+    v1.70.1 场景：用户删除 / 移动旧包目录时旧进程仍在后台运行，其 StaticFiles
+    目录被抽走但进程存活，identify 仍能应答 → 旧逻辑判为 ours，页面 404。
+    """
+    if not _STALE_CLEANUP_ENABLED:
+        return False
+    ident = _request_identify(port)
+    if ident is None or ident[0] != app_id:
+        return False  # 不是本应用，绝不结束
+    remote_instance = ident[1]
+    if expected_instance and remote_instance == expected_instance:
+        return False  # 是本实例自己，不该杀
+    pids = _pids_listening_on(port)
+    if not pids:
+        return False
+    self_pid = os.getpid()
+    for pid in pids:
+        if pid == self_pid:
+            continue
+        print(f"[提示] 正在结束占用端口 {port} 的旧版本残留服务（PID {pid}）...", file=sys.stderr)
+        try:
+            platform_compat.terminate(pid)
+        except Exception:
+            pass
+    # 等待端口释放（SIGTERM 后 uvicorn 有短暂优雅退出）
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                pass
+        except OSError:
+            return True
+        time.sleep(0.2)
+    # 超时仍未退出：对仍存活的 PID 升级为 SIGKILL（仅本应用进程）
+    if not platform_compat.IS_WINDOWS:
+        for pid in pids:
+            if pid == self_pid:
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+        time.sleep(0.5)
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                pass
+        except OSError:
+            return True
+    return False
 
 
 def wait_app_ready(port: int, app_id: str, timeout: float = 10.0) -> str:
@@ -330,9 +436,18 @@ def _cli() -> int:
         print("[错误] 无法确定应用标识（请从工程目录运行）。", file=sys.stderr)
         return PROBE_ERROR
     if "--probe" in argv:
-        status = probe_port(port, app_id)
+        status = probe_port(port, app_id, instance)
         if status == "ours":
             return PROBE_OURS
+        if status == "stale":
+            # v1.70.1：旧安装残留服务（页面已 404）占用端口 → 结束它并让启动脚本拉起当前版本
+            print(f"[提示] 检测到本应用的旧版本残留服务占用端口 {port}。", file=sys.stderr)
+            if stop_stale_instance(port, app_id, instance):
+                print("[提示] 旧服务已结束，将启动当前版本。", file=sys.stderr)
+                return PROBE_DOWN
+            print("[警告] 无法自动结束旧服务，请手动关闭占用端口的进程后重试。", file=sys.stderr)
+            print("[提示] 如需保留多份副本，可设 GSCD_DISABLE_STALE_CLEANUP=1 关闭自动清理。", file=sys.stderr)
+            return PROBE_STALE
         if status == "foreign":
             print(f"[错误] 端口 {port} 已被其他程序占用（不是本应用）。", file=sys.stderr)
             print("[解决] 请关闭占用该端口的程序后重试，或修改应用端口配置。", file=sys.stderr)
