@@ -87,6 +87,14 @@ if __name__ == "__main__":
 
     # 发布（打包）模式：运行日志静默，仅保留 error；开发模式：正常 info 便于排查
     _print_access_banner()
+    # Windows：服务运行期间在任务栏显示品牌托盘图标（双击/右键菜单可再次打开或退出）。
+    # macOS 与非 Windows 平台由 win_tray.start() 直接返回 False，行为完全不变。
+    try:
+        from app.core import win_tray
+        if win_tray.start(f"http://{config.HOST}:{config.PORT}/", config.PORT):
+            print("任务栏托盘已启用：双击图标打开页面，右键可退出。")
+    except Exception:
+        pass
     print(f"正在启动服务（监听 {config.BIND_HOST}:{config.PORT}）...")
     uvicorn.run(
         "app.main:app",

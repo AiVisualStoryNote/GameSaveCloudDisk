@@ -60,6 +60,8 @@ PROFILE_READY_MARK = ".gscd-profile-ready"
 WARMUP_TIMEOUT_SECONDS = 25
 # v1.61.0：浏览器模式标记放在用户数据目录，自动更新不会覆盖，换安装路径自动失效重测
 BROWSER_MODE_FILE = ROOT / "save_proj" / "data" / "browser_mode.json"
+# Windows 托盘「退出」需要精确结束本次启动的 Chromium；只记 PID，不记任何用户数据。
+BROWSER_PID_FILE = ROOT / "save_proj" / "data" / "browser_pid.json"
 MODE_AUTO = "auto"
 MODE_BUNDLED = "bundled"
 MODE_SYSTEM_DEFAULT = "system_default"
@@ -1191,6 +1193,16 @@ def launch(url: str, port: int) -> dict:
         return {"ok": False, "error": "启动浏览器失败：%s" % exc,
                 "category": classify_browser_error(exc, "launch")}
     _maximize_window_async(proc.pid)
+    # Windows 任务栏托盘「退出」据此只结束本次启动的浏览器进程树
+    if os.name == "nt":
+        try:
+            BROWSER_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+            BROWSER_PID_FILE.write_text(
+                json.dumps({"pid": proc.pid, "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
 
     note = "内置独立 Chromium" if src == "bundled" else "系统 Chromium（独立配置目录，不污染用户浏览器）"
     return {"ok": True, "pid": proc.pid, "source": src, "note": note, "path": exe}

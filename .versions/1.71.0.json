@@ -1,0 +1,36 @@
+{
+  "version": "1.71.0",
+  "date": "2026-12-17",
+  "title": "Windows 任务栏托盘图标与退出控制",
+  "summary": "本版在 Windows 上新增任务栏通知区品牌托盘图标：服务启动后显示项目 ICO，双击图标或右键菜单「打开」会按用户首次选择的浏览器模式重新打开管理页面（内置 Chromium 开独立窗口，系统默认浏览器走系统默认）。右键「退出」弹出系统确认框，取消不退出，确定后精确收尾——先撤掉托盘图标，若本次真正启动过内置 Chromium（browser_pid.json 有有效 PID）则结束其进程树，系统默认浏览器模式绝不误关用户浏览器；再沿父进程链定位服务对应的 cmd.exe 并用 taskkill /T 结束其进程树（关闭对应终端窗口或 Windows Terminal 页签宿主，不误伤同一窗口其它页签）。macOS / 非 Windows 平台该模块直接返回 False，行为完全不变。附带同步目录路径链接的悬浮高亮提示，让用户明显看出可点击。插件内容未改动，插件版本不动。",
+  "changes": [
+    {
+      "type": "feature",
+      "desc": "新增 Windows 任务栏托盘图标：显示项目品牌 ICO，双击/右键「打开」按首次浏览器选择重新打开页面"
+    },
+    {
+      "type": "feature",
+      "desc": "右键「退出」弹系统确认框：取消不退出，确定按本次实际浏览器模式关闭 Chromium 进程树并结束服务终端宿主"
+    },
+    {
+      "type": "fix",
+      "desc": "托盘图标改用 ExtractIconExW 提取，修复 LoadImageW 对 PNG 压缩 ico 加载失败降级为系统默认图标的问题"
+    },
+    {
+      "type": "fix",
+      "desc": "修复右键菜单点「退出」却执行「打开」：TrackPopupMenuEx 补 TPM_RETURNCMD，返回值改为菜单项 ID"
+    },
+    {
+      "type": "fix",
+      "desc": "同步目录路径链接增加悬浮高亮与可点提示"
+    }
+  ],
+  "files": [
+    ".versions/1.71.0.json",
+    "README.md",
+    "passion/app/core/win_tray.py",
+    "passion/app/core/embedded_browser.py",
+    "passion/run.py",
+    "passion/web/style.css"
+  ]
+}
