@@ -14,7 +14,7 @@ from ..core.downloader.engine import downloader as dl_engine
 from ..core.downloader.engine import ffmpeg_path
 from ..core.downloader.list_sources import ListSourceError
 from ..core.downloader.media import MediaError, media_status, resolve_media_file, stream_file_response, _resolve_stream_path
-from ..core.downloader.platforms import FIELD_DEFINITIONS, PLATFORMS, PLATFORM_LABELS, detect_platform, validate_cookies, write_netscape_cookiefile
+from ..core.downloader.platforms import COOKIE_DOMAINS, FIELD_DEFINITIONS, PLATFORMS, PLATFORM_LABELS, detect_platform, validate_cookies, write_netscape_cookiefile
 from ..core import plugins as plugin_hub
 from ..core.downloader.store import DownloaderError
 from ..core.project_store import ProjectError
@@ -64,9 +64,11 @@ def get_settings(name: str, cloud: str):
     return {
         "settings": settings,
         "credential_summary": {
-            p: {"current": data["selected"].get(p), "count": len(data["cookies"][p]["cookies"])}
+            p: {"current": data.get("selected_global"), "count": len(data["cookies"][p]["cookies"])}
             for p in PLATFORMS
         },
+        "selected_global": data.get("selected_global"),
+        "selected_name": data.get("selected_name", ""),
         "ffmpeg_available": bool(ffmpeg_path()),
     }
 
@@ -87,7 +89,13 @@ def put_settings(name: str, cloud: str, body: dict):
 def get_cookies(name: str, cloud: str):
     _require(name, cloud)
     data = dl_store.list_cookies(name, cloud)
-    return {"cookies": data["cookies"], "selected": data["selected"]}
+    return {
+        "cookies": data["cookies"],
+        "selected": data["selected"],
+        "all_cookies": data.get("all_cookies", []),
+        "selected_global": data.get("selected_global"),
+        "selected_name": data.get("selected_name", ""),
+    }
 
 
 @router.post("/cookies")
@@ -405,6 +413,10 @@ def start_download(name: str, cloud: str, body: dict):
         if items is not None and not isinstance(items, list):
             items = None
         platform = str(body.get("platform") or "auto")
+        # 下载器已独立：开启「下载到网盘」时可一次下载、上传到多个目标网盘。
+        # 旧请求不带 upload_clouds 时由引擎回退为当前 cloud，行为完全不变。
+        raw_targets = body.get("upload_clouds")
+        upload_clouds = [str(x) for x in raw_targets if str(x) in config.CLOUD_IDS] if isinstance(raw_targets, list) else None
         # v1.36.0：插件站点在真正下载前把页面地址解析为可下载直链（去广告 / 免登录公开流）
         items = _pluginize(url, items, _plugin_fields(name, cloud, platform))
         job_id = dl_engine.start(
@@ -414,6 +426,7 @@ def start_download(name: str, cloud: str, body: dict):
             cloud_upload=bool(body.get("cloud_upload")),
             items=items,
             concurrency=body.get("concurrency", 1),
+            upload_clouds=upload_clouds,
         )
         dl_store.append_history(name, cloud, url)
         return {"job_id": job_id}
@@ -426,11 +439,16 @@ def start_download(name: str, cloud: str, body: dict):
 # ============ 列表下载（列表解析预览 / 翻页） ============
 
 
-def _yt_cookiefile_for(fields: dict | None, platform: str | None) -> str | None:
-    """按平台把选中凭证字段写成临时 Netscape cookiefile（yt-dlp 用），无需时返回 None。"""
+def _yt_cookiefile_for(fields: dict | None, platform: str | None, domain: str | None = None) -> str | None:
+    """把全局选用凭证的字段写成临时 Netscape cookiefile（yt-dlp 用）。
+
+    domain 优先取凭证自身的平台域（用户已不再分平台，URL 自动识别解析方案），
+    未声明域时退回调用方探测到的平台域；两者都无则视为无需 cookiefile。
+    """
     from ..core.downloader.platforms import COOKIE_DOMAINS
 
-    if not fields or platform not in COOKIE_DOMAINS:
+    cookie_domain = domain or COOKIE_DOMAINS.get(platform or "", "")
+    if not fields or not cookie_domain:
         return None
     import os
     import tempfile
@@ -438,21 +456,20 @@ def _yt_cookiefile_for(fields: dict | None, platform: str | None) -> str | None:
     fd, tmp_path = tempfile.mkstemp(prefix="gscd-yt-", suffix=".txt")
     os.close(fd)
     try:
-        write_netscape_cookiefile(Path(tmp_path), fields, COOKIE_DOMAINS[platform])
+        write_netscape_cookiefile(Path(tmp_path), fields, cookie_domain)
         return tmp_path
     except OSError:
         return None
 
 
-def _list_credentials(name: str, cloud: str, platform: str | None):
-    """取当前上下文某平台选中凭证的字段 dict 与（yt-dlp 用）Netscape cookiefile。"""
-    if platform not in PLATFORMS:
-        return None, None
+def _list_credentials(name: str, cloud: str, platform: str | None = None):
+    """取全局选用凭证的字段 dict 与（yt-dlp 用）Netscape cookiefile。"""
     rec = dl_store.get_active_cookie(name, cloud, platform)
     if not rec or not rec.get("fields"):
         return None, None
     fields = dict(rec.get("fields") or {})
-    return fields, _yt_cookiefile_for(fields, platform)
+    rec_platform = str(rec.get("platform") or platform or "")
+    return fields, _yt_cookiefile_for(fields, platform, COOKIE_DOMAINS.get(rec_platform) or None)
 
 
 @router.post("/parse_list")

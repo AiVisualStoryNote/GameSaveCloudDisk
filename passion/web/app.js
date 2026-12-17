@@ -332,6 +332,11 @@ const AppRoot = {
       dl: {
         urlDraft: { baidu: '', quark: '', xunlei: '' },
         platformSel: { baidu: 'auto', quark: 'auto', xunlei: 'auto' },
+        /* 全局下载器：一次下载可上传到多选网盘的备份目录；
+           ctxCloud 只用于后端任务/历史接口，默认第一个网盘。 */
+        uploadClouds: [],
+        ctxCloud: 'baidu',
+        credential: { id: '', name: '' },
         settings: {
           baidu: { skip_existing: false, cloud_upload: false, sub_dir: null },
           quark: { skip_existing: false, cloud_upload: false, sub_dir: null },
@@ -358,8 +363,9 @@ const AppRoot = {
       dlTasks: {},                  // "project::cloud" -> 下载任务概要（轮询维护）
       dlStarting: { baidu: false, quark: false, xunlei: false },
       dlgDlTask: { visible: false, cloud: null, task: null, _timer: null },
-      dlgDlCookieMgr: { visible: false, cloud: null, activeTab: 'bilibili', data: { bilibili: { current: null, cookies: [] }, douyin: { current: null, cookies: [] }, xiaohongshu: { current: null, cookies: [] }, youtube: { current: null, cookies: [] } }, checking: null },
-      dlgDlCookieEditor: { visible: false, cloud: null, platform: 'bilibili', editing: null, name: '', cookie_text: '', saving: false },
+      dlgDlCookieMgr: { visible: false, cloud: null, all: [], selectedGlobal: '', selectedName: '', checking: null, _locateTimer: null },
+      dlgDlCookieEditor: { visible: false, cloud: null, platform: '', editing: null, name: '', cookie_text: '', saving: false },
+      drawerBackupHistory: { visible: false, cloud: null },
       drawerDlHistory: {
         visible: false, cloud: null, tab: 'url',
         history: [], records: [], favorites: [], urlSelection: [], uploading: false,
@@ -478,11 +484,9 @@ const AppRoot = {
     },
     /* 稳定缓存每个网盘当前页数据，避免勾选触发重渲染时新数组导致表格清空选择 */
     histPageRows() {
-      return {
-        baidu: this.histPageBaidu,
-        quark: this.histPageQuark,
-        xunlei: this.histPageXunlei,
-      };
+      const out = {};
+      (this.cloudIds || []).forEach((c) => { out[c] = this.histPage(c); });
+      return out;
     },
     histPageBaidu() {
       return this.histPage('baidu');
@@ -630,6 +634,17 @@ const AppRoot = {
       const ps = this.pluginPlatforms || [];
       return ps.length ? ps : this.dlPlatforms;
     },
+    /* 全局下载器的后端上下文：优先取多选目标第一项，未选时取当前/默认网盘 */
+    dlCtx() {
+      const picked = (this.dl.uploadClouds || [])[0];
+      return picked || this.dl.ctxCloud || this.activeCloud || (this.cloudIds || [])[0] || 'baidu';
+    },
+    dlCookiesAll() {
+      return this.dlgDlCookieMgr.all || [];
+    },
+    dlCookieTableHeight() {
+      return Math.max(240, Math.min(460, Math.round((window.innerHeight || 900) * 0.52)));
+    },
     /* 下载器凭证编辑器：整段 Cookie 解析出的字段列表（掩码 + 必需/可选标签） */
     dlEditorFields() {
       const d = this.dlgDlCookieEditor;
@@ -764,10 +779,16 @@ const AppRoot = {
       this.$nextTick(() => this.setupSticky());
       this.consistency = { baidu: null, quark: null, xunlei: null };
       const c = this.activeCloud;
-      if (this.projectDetail.clouds[c]) this.intervalDraft[c] = this.fmtInterval(this.projectDetail.clouds[c].interval || '00:05:00');
-      this.loadCookies(this.activeCloud);
-      this.loadAccount(this.activeCloud);
-      this.loadDownloader(this.activeCloud);
+      // 网盘卡片同时展示全部网盘，凭据/账号状态必须逐盘独立加载，不能只加载当前页签
+      const allClouds = this.cloudIds || Object.keys(this.projectDetail.clouds || {});
+      for (const id of allClouds) {
+        if (this.projectDetail.clouds[id]) {
+          this.intervalDraft[id] = this.fmtInterval(this.projectDetail.clouds[id].interval || '00:05:00');
+        }
+      }
+      await Promise.all(allClouds.map((id) => this.loadCookies(id)));
+      allClouds.forEach((id) => this.loadAccount(id));
+      this.loadDownloader(c);
       this.checkSyncPath();
     },
     /* 页签切换联动：Cookie/账号 + 下载器设置（各页签独立加载） */
@@ -968,7 +989,13 @@ const AppRoot = {
         this.dl.settings = { ...this.dl.settings, [cloud]: j.settings };
         this.dl.credSummary = { ...this.dl.credSummary, [cloud]: j.credential_summary };
         this.dl.ffmpeg = { ...this.dl.ffmpeg, [cloud]: j.ffmpeg_available };
+        this.dl.credential = { id: j.selected_global || '', name: j.selected_name || '' };
       } catch (e) { /* 项目未加载完成等场景静默 */ }
+    },
+    /* 多选目标变化会改变下载器上下文（取第一项）：同步加载该网盘的下载设置 */
+    onUploadTargetsChange() {
+      this.dlClearError(this.dlCtx, 'target');
+      this.loadDownloader(this.dlCtx);
     },
     async saveDlSettings(cloud, patch) {
       try {
@@ -980,9 +1007,8 @@ const AppRoot = {
       await this.saveDlSettings(cloud, { cloud_upload: v });
       this.dlClearError(cloud, 'target');
       if (v) {
-        const cfg = this.projectDetail.clouds[cloud] || {};
-        if (!cfg.target_dir) ElMessage.warning('已开启「下载到网盘」：尚未选择网盘备份目标目录，开始下载前请在「备份目标目录」中完成选择');
-        else ElMessage.success('已开启「下载到网盘」：每个文件下载完成后将自动上传到网盘备份目标目录');
+        if (!(this.dl.uploadClouds || []).length) ElMessage.warning('已开启「下载到网盘」：请先选择要上传到的网盘');
+        else ElMessage.success('已开启「下载到网盘」：下载完成后将分别上传到所选网盘的备份目录');
       } else {
         ElMessage.info('已关闭「下载到网盘」：文件将仅下载到本地同步目录');
       }
@@ -1030,7 +1056,7 @@ const AppRoot = {
       d.visible = false;
       ElMessage.success('下载子目录已设置：' + d.selected.name);
     },
-    /* v1.35.0：显式清空子目录 = 直接下载到同步目录根 / 网盘备份目标目录根 */
+    /* v1.35.0：显式清空子目录 = 直接下载到同步目录根 / 网盘备份目录根 */
     async dlDirUseRoot() {
       const d = this.dlgDlDir;
       await this.saveDlSettings(d.cloud, { sub_dir: null });
@@ -1089,9 +1115,16 @@ const AppRoot = {
       if (!detail.sync_path) errs.sync = '项目尚未选择同步目录：请先在上方为项目选择本地同步目录（下载文件的根目录）';
       else if (this.syncCheck.exists === false) errs.sync = '同步目录不存在：请重新选择有效的本地同步目录';
       // v1.35.0：下载子目录允许为空，不再校验 sub_dir；留空即下载到同步目录根 /
-      // 网盘备份目标目录根，由后端按 sub_dir/group 统一计算目录。
-      if (settings.cloud_upload && !(clouds[cloud] || {}).target_dir) {
-        errs.target = '已开启「下载到网盘」：请先在「备份目标目录」中选择网盘文件夹，或关闭该开关';
+      // 网盘备份目录根，由后端按 sub_dir/group 统一计算目录。
+      if (settings.cloud_upload) {
+        const targets = this.dl.uploadClouds || [];
+        if (!targets.length) errs.target = '已开启「下载到网盘」：请先选择要上传到的网盘';
+        else {
+          const missing = targets.filter((cid) => !(clouds[cid] || {}).target_dir);
+          if (missing.length) {
+            errs.target = '所选网盘中有尚未设置备份目录的，请先在对应卡片点击「选择」';
+          }
+        }
       }
       this.dl.validation = { ...(this.dl.validation || {}), [cloud]: errs };
       if (Object.keys(errs).length) {
@@ -1389,6 +1422,7 @@ const AppRoot = {
           platform: 'auto',
           skip_existing: !!settings.skip_existing,
           cloud_upload: !!settings.cloud_upload,
+          upload_clouds: settings.cloud_upload ? [...(this.dl.uploadClouds || [])] : [],
         };
         if (vodSingle) {
           // 选线路后拿到的 m3u8 直链直接下载，并强制用「剧名 + 集数」命名文件，
@@ -1530,9 +1564,9 @@ const AppRoot = {
       return fmtBytes(bytesPerSec) + '/s';
     },
 
-    /* ---------- 下载器凭证（四平台页签） ---------- */
+    /* ---------- 下载器凭证（全局唯一列表，无平台分类） ---------- */
     async openDlCookieMgr(cloud) {
-      this.dlgDlCookieMgr.cloud = cloud;
+      this.dlgDlCookieMgr.cloud = cloud || this.dlCtx;
       this.dlgDlCookieMgr.visible = true;
       await this.dlCmReload();
     },
@@ -1540,19 +1574,22 @@ const AppRoot = {
       if (!this.dlgDlCookieMgr.cloud) return;
       try {
         const j = await api('GET', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlCookieMgr.cloud}/cookies`);
-        this.dlgDlCookieMgr.data = j.cookies;
+        this.dlgDlCookieMgr.all = j.all_cookies || [];
+        this.dlgDlCookieMgr.selectedGlobal = j.selected_global || '';
+        this.dlgDlCookieMgr.selectedName = j.selected_name || '';
+        this.dl.credential = { id: j.selected_global || '', name: j.selected_name || '' };
       } catch (e) { ElMessage.error(e.message); }
     },
     dlCmAdd() {
+      // 凭证不再分平台：platform 传空，由后端统一存入全局桶。
       this.dlgDlCookieEditor = {
-        visible: true, cloud: this.dlgDlCookieMgr.cloud, platform: this.dlgDlCookieMgr.activeTab,
+        visible: true, cloud: this.dlgDlCookieMgr.cloud, platform: '',
         editing: null, name: '', cookie_text: '', saving: false,
       };
     },
     dlCmEdit(row) {
-      // 列表返回含 Cookie 原文（cookie_text）：直接回填原文，编辑器实时解析字段
       this.dlgDlCookieEditor = {
-        visible: true, cloud: this.dlgDlCookieMgr.cloud, platform: row.platform,
+        visible: true, cloud: this.dlgDlCookieMgr.cloud, platform: row.platform || '',
         editing: row.id, name: row.name, cookie_text: row.cookie_text || '', saving: false,
       };
     },
@@ -1569,8 +1606,9 @@ const AppRoot = {
     async dlCmSelect(row) {
       try {
         await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlCookieMgr.cloud}/cookies/${row.id}/select`);
-        ElMessage.success(`已选用「${row.name}」，下载该平台视频时自动生效`);
-        this.dlCmReload();
+        ElMessage.success(`已选用「${row.name}」：下载需要凭证时将自动使用这条`);
+        await this.dlCmReload();
+        this.dlCmLocateCurrent();
       } catch (e) { ElMessage.error(e.message); }
     },
     async dlCmCheck(row) {
@@ -1578,9 +1616,23 @@ const AppRoot = {
         const j = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.dlgDlCookieMgr.cloud}/cookies/${row.id}/check`);
         if (j.ok === true) ElMessage.success(`登录有效（${j.uname || row.name}）`);
         else if (j.ok === false) ElMessage.error(j.message || 'Cookie 已失效，请重新获取');
-        else ElMessage.info(j.message || '该平台暂不支持自动验证');
+        else ElMessage.info(j.message || '暂不支持自动验证，保存后可直接用于下载');
         this.dlCmReload();
       } catch (e) { ElMessage.error(e.message); }
+    },
+    /* 顶部「当前选用」链接：滚动定位到列表中对应凭证并短暂高亮 */
+    dlCmLocateCurrent() {
+      const id = this.dlgDlCookieMgr.selectedGlobal;
+      if (!id) { ElMessage.info('当前尚未选用凭证'); return; }
+      this.$nextTick(() => {
+        const el = document.querySelector(`[data-dl-cookie-id="${id}"]`);
+        if (!el) return;
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        const row = el.closest('.el-table__row') || el;
+        row.classList.add('dl-cookie-current-flash');
+        clearTimeout(this.dlgDlCookieMgr._locateTimer);
+        this.dlgDlCookieMgr._locateTimer = setTimeout(() => row.classList.remove('dl-cookie-current-flash'), 1400);
+      });
     },
     async saveDlCookie() {
       const d = this.dlgDlCookieEditor;
@@ -1596,12 +1648,12 @@ const AppRoot = {
           });
         } else {
           await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${d.cloud}/cookies`, {
-            platform: d.platform, name, cookie_text: text,
+            platform: '', name, cookie_text: text,
           });
         }
         ElMessage.success(d.editing ? '凭证已更新' : '凭证已保存');
         d.visible = false;
-        this.dlCmReload();
+        await this.dlCmReload();
         this.loadDownloader(d.cloud);
       } catch (e) { ElMessage.error(e.message); }
       finally { d.saving = false; }
@@ -1633,15 +1685,17 @@ const AppRoot = {
         this.dlRecCheckAll(true);   // 已下载记录默认全选
       } catch (e) { ElMessage.error(e.message); }
     },
-    /* 「选用」把链接回填到「当前页面选中的网盘页签」的下载器输入框（v1.34.0） */
+    /* 「选用」把链接回填到当前可见的下载器 URL 输入框（全局下载器用 dlCtx，不再是旧网盘页签 activeCloud） */
     dlUseUrl(url) {
-      const cloud = this.activeCloud || this.drawerDlHistory.cloud;
-      this.dl.urlDraft = { ...this.dl.urlDraft, [cloud]: url };
-      const detected = this.detectDlPlatform(url);
+      const value = String(url || '').trim();
+      if (!value) { ElMessage.warning('该记录没有可用链接'); return; }
+      const cloud = this.dlCtx;
+      this.dl.urlDraft = { ...this.dl.urlDraft, [cloud]: value };
+      const detected = this.detectDlPlatform(value);
       if (detected) this.dl.platformSel = { ...this.dl.platformSel, [cloud]: 'auto' };
+      this.dlClearError(cloud, 'url');
       this.drawerDlHistory.visible = false;
-      const label = (this.cloudNames && this.cloudNames[cloud]) || '';
-      ElMessage.success(`已把链接回填到${label}下载器输入框`);
+      ElMessage.success('已把链接回填到下载器 URL 输入框');
     },
     dlHistUse(row) { this.dlUseUrl(row.url); },
     favUse(row) { this.dlUseUrl(row.url); },
@@ -1812,7 +1866,7 @@ const AppRoot = {
       this.drawerDlHistory.uploading = true;
       try {
         await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/downloader/${this.drawerDlHistory.cloud}/records/upload`);
-        ElMessage.success('下载记录 JSON 已上传到网盘备份目标目录 / 下载子目录');
+        ElMessage.success('下载记录 JSON 已上传到网盘备份目录 / 下载子目录');
       } catch (e) { ElMessage.error(e.message); }
       finally { this.drawerDlHistory.uploading = false; }
     },
@@ -2176,7 +2230,7 @@ const AppRoot = {
     playerEmptyText() {
       const d = this.dlgPlayer;
       if (d.source === 'local') return '当前目录下没有视频文件（支持 mp4 / mkv / webm / flv / avi / mov / ts 等常见格式）';
-      return '该云盘目录下没有视频文件，或尚未上传视频到备份目标目录';
+      return '该云盘目录下没有视频文件，或尚未上传视频到备份目录';
     },
     playerBindKeys(on) {
       if (on) {
@@ -3601,6 +3655,7 @@ const AppRoot = {
         this.histDraft[c.id] = { start: null, end: null, alias: '' };
         this.histApplied[c.id] = { start: null, end: null, alias: '' };
         this.histPageNo[c.id] = 1;
+        this.histSel[c.id] = [];
         this.consistency[c.id] = null; this.consistencyChecking[c.id] = false;
         this.dl.urlDraft[c.id] = ''; this.dl.platformSel[c.id] = 'auto';
         this.dl.settings[c.id] = { skip_existing: false, cloud_upload: false, sub_dir: null };
@@ -4467,6 +4522,11 @@ const AppRoot = {
       if (this.schedBusy[cloud]) return;  // 请求进行中防连点
       this.schedBusy[cloud] = true;
       try {
+        // 界面已移除「定时备份启用」开关：启动任务即视为启用，兼容旧数据里 enabled=false 的配置。
+        if (!this.projectDetail.clouds[cloud].enabled) {
+          await this.saveCloudCfg(cloud, { enabled: true });
+          this.projectDetail.clouds[cloud].enabled = true;
+        }
         const r = await api('POST', `/api/projects/${encodeURIComponent(this.selectedName)}/schedule/${cloud}/start`);
         if (r.already_running) ElMessage.info(r.message);  // 其他页面已启动：后端幂等，未重复创建
         else ElMessage.success(r.message || '调度任务已启动（关闭网页不影响运行）');
@@ -4508,7 +4568,7 @@ const AppRoot = {
       return this.jobs[this.selectedName + '::' + cloud] || null;
     },
     async backupNow(cloud) {
-      const tip = `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：本地同步目录下的所有文件和子文件夹会直接上传到网盘备份目标目录（不再多一层同名文件夹），目标目录内原有内容会先清空再上传。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过备份。确认开始同步？`;
+      const tip = `即将以【覆盖模式】同步到${this.cloudNames[cloud]}：本地同步目录下的所有文件和子文件夹会直接上传到网盘备份目录（不再多一层同名文件夹），目标目录内原有内容会先清空再上传。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过备份。确认开始同步？`;
       try {
         await ElMessageBox.confirm(tip, '立即备份', { confirmButtonText: '开始备份', cancelButtonText: '取消', type: 'warning' });
       } catch (_) { return; }
@@ -4571,7 +4631,7 @@ const AppRoot = {
           ElNotification({
             title: '检测到本地文件变化，一致性标记已刷新', type: 'warning', duration: 0, width: 460,
             message: h('div', {}, [
-              h('div', {}, '云端数据已落后于本地：请到备份目标目录点击「同步文件」选择 本地覆盖网盘，或直接立即备份。'),
+              h('div', {}, '云端数据已落后于本地：请到备份目录点击「同步文件」选择 本地覆盖网盘，或直接立即备份。'),
               (r.changed || []).length ? listV(r.changed, '变化 / 新增文件') : null,
               (r.removed || []).length ? listV(r.removed, '已删除文件') : null,
             ]),
@@ -4641,7 +4701,7 @@ const AppRoot = {
     async syncToCloud(cloud) {
       try {
         await ElMessageBox.confirm(
-          '即将以【覆盖模式】上传本地内容到网盘：本地同步目录下的所有内容直接上传到网盘备份目标目录（不再多一层同名文件夹），目标目录内原有内容会先清空再上传。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过上传。确认继续？',
+          '即将以【覆盖模式】上传本地内容到网盘：本地同步目录下的所有内容直接上传到网盘备份目录（不再多一层同名文件夹），目标目录内原有内容会先清空再上传。\n开始前会先刷新本地文件状态，再校验云端与本地一致性：完全一致时自动跳过上传。确认继续？',
           '本地覆盖网盘',
           { confirmButtonText: '开始上传', cancelButtonText: '取消', type: 'warning' }
         );
@@ -5346,7 +5406,7 @@ const AppRoot = {
             const j = await api('GET', `/api/cloud/${cloud}/resolve?path=${encodeURIComponent(label)}`);
             if (j.chain && j.chain.length) {
               d.stack = [{ id: '', name: '网盘根目录' }, ...j.chain];
-              if (!j.found) ElMessage.info('原备份目标目录在网盘中已不存在，已定位到最近一级存在的目录');
+              if (!j.found) ElMessage.info('原备份目录在网盘中已不存在，已定位到最近一级存在的目录');
             }
           } catch (e) { /* 解析失败：留在根目录，不影响浏览 */ }
         }
@@ -5434,7 +5494,7 @@ const AppRoot = {
       const kind = sel.is_dir ? '文件夹' : '文件';
       const isTarget = !!(sel.is_dir && this.cfg && (this.cfg.target_dir === sel.id || this.cfg.target_dir === sel.path));
       const tip = `即将从${this.cloudNames[d.cloud]}删除${kind}「${sel.name}」${sel.is_dir ? '及其全部内容' : ''}，删除后无法恢复。确认删除？`
-        + (isTarget ? '\n注意：该文件夹是当前项目的备份目标目录！' : '');
+        + (isTarget ? '\n注意：该文件夹是当前项目的备份目录！' : '');
       try {
         await ElMessageBox.confirm(tip, `删除网盘${kind}`, { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'error' });
       } catch (_) { return; }
@@ -5457,7 +5517,7 @@ const AppRoot = {
       d.visible = false;
       this.checkConsistency(d.cloud, { autoOpenSync: true });  // 选定目标后自动校验；检出不一致 → 自动弹同步文件对话框
     },
-    /* ---------- v1.39.2 同步备份目标目录到其他网盘：先弹勾选对话框，只同步被勾选的网盘 ---------- */
+    /* ---------- v1.39.2 同步备份目录到其他网盘：先弹勾选对话框，只同步被勾选的网盘 ---------- */
     syncTargetTint(c) {
       return ({ baidu: '#4a9eff', quark: '#a78bfa', xunlei: '#ff9f66' })[c] || '#6ab2ff';
     },
@@ -5493,7 +5553,7 @@ const AppRoot = {
       const others = (this.cloudIds || []).filter((c) => c !== cloud);
       if (!others.length) { ElMessage.warning('没有其他网盘可同步'); return; }
       // 与后端同款的快速前置校验：避免逐个网盘调用时重复报同一错误
-      if (!label) { ElMessage.error('当前页签备份目标缺少显示名称，请先重新浏览选择一次备份目标目录'); return; }
+      if (!label) { ElMessage.error('当前页签备份目标缺少显示名称，请先重新浏览选择一次备份目录'); return; }
       if (label === '网盘根目录') { ElMessage.error('备份目标为网盘根目录，无法同步目录结构'); return; }
       // 每次打开都重置为「全部勾选」；源网盘也置位但会被禁用并在确认时严格排除
       const selected = {};
@@ -5560,6 +5620,12 @@ const AppRoot = {
     },
 
     /* ---------- 备份历史：时间范围 + 别名筛选（点查询才应用）+ 分页 + 收藏/别名 ---------- */
+    /* 备份历史抽屉：每网盘卡片底部的链接打开，沿用原有筛选/表格/收藏/还原/删除逻辑 */
+    openBackupHistory(c) {
+      this.activeCloud = c;
+      this.drawerBackupHistory.cloud = c;
+      this.drawerBackupHistory.visible = true;
+    },
     histApplyQuery(c) {
       const d = this.histDraft[c] || {};
       this.histApplied[c] = { start: d.start || null, end: d.end || null, alias: (d.alias || '').trim() };

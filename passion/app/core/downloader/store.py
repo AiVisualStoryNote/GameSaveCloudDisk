@@ -1,21 +1,23 @@
 # -*- coding: utf-8 -*-
-"""项目级下载器数据存取：设置 / 平台凭证（全局加密落盘）/ URL 历史 / 下载记录。
+"""项目级下载器数据存取：设置 / 全局凭证（加密落盘）/ URL 历史 / 下载记录。
 
 目录布局（随 save_proj/ 整体被 .gitignore 忽略，属用户数据）::
 
     save_proj/data/
-        downloader_cookies.bin   # 全局下载器凭证库（Fernet 加密）：{<platform>: {cookies: [记录…]}}
+        downloader_cookies.bin   # 全局凭证库（Fernet 加密）：
+                                 #   {<platform>: {cookies: [记录…]}, "__selected__": {id}}
     save_proj/<项目名>/下载器/<cloud>/
         settings.json      # {sub_dir, skip_existing, cloud_upload, last_platform,
-                           #  credential_ids: {平台: 选用凭证id}, player: 播放器状态}
+                           #  credential_ids: 旧版按平台选用（只读兼容）, player: 播放器状态}
         url_history.json   # [{id, url, created_at}]，上限 500
         records.json       # {version, records: [...]}，上限 500
         thumbnails/        # FFmpeg 抽帧封面（可选存在）
         media_cache/       # 播放器音频/视频转码代理缓存（可选存在）
 
-v1.23 起下载器凭证改为**全局通用**：所有项目 × 所有网盘页签共用一份凭证库；
-每个「项目 × 页签」通过 settings.credential_ids 记录各平台的选用指针，
-未显式选用时默认使用该平台列表中的第一条凭证。
+v1.23 起凭证库全局共用；现行界面不再按平台分页签，选用指针也从
+「项目 × 网盘 × 平台」收敛为**全局唯一一条**（记录在凭证库的 __selected__）。
+旧 settings.credential_ids 保留字段只为兼容存量数据，不再参与生效判定。
+未显式选用时默认使用全局列表中的第一条凭证。
 """
 from __future__ import annotations
 
@@ -194,7 +196,7 @@ def _default_settings() -> dict:
         "skip_existing": False,   # 跳过已有同名文件
         "cloud_upload": False,    # 下载到网盘（每文件下载完成后自动上传）
         "last_platform": "auto",  # 上次平台选项（auto = 自动识别）
-        "credential_ids": {},     # {平台: 选用凭证id}；缺失/失效 = 默认用该平台第一条
+        "credential_ids": {},     # 旧版按平台选用（只读兼容）；现役选用指针在全局凭证库
         "player": None,           # 播放器状态 {sort, order, play_mode, last}；None = 未自定义
     }
 
@@ -261,6 +263,8 @@ def save_settings(project: str, cloud: str, patch: dict) -> dict:
 
 _GLOCK = threading.RLock()          # 全局凭证库锁（跨项目/页签共用）
 _GLOBAL_MIGRATED = False            # 旧分片合并只执行一次
+_SELECTED_KEY = "__selected__"      # 全局唯一选用指针（凭证库内的保留键）
+_GLOBAL_BUCKET = "__global__"       # 新界面新增凭证不再分平台，统一存此桶
 
 
 def global_cookies_file() -> Path:
@@ -271,10 +275,15 @@ def _load_global_db_raw() -> dict:
     data = decrypt_from_file(global_cookies_file(), default=None)
     if not isinstance(data, dict):
         data = {}
-    for p in PLATFORMS:
+    for p in tuple(PLATFORMS) + (_GLOBAL_BUCKET,):
         item = data.setdefault(p, {"cookies": []})
         if not isinstance(item.get("cookies"), list):
             item["cookies"] = []
+    sel = data.get(_SELECTED_KEY)
+    if not isinstance(sel, dict):
+        data[_SELECTED_KEY] = {"id": ""}
+    else:
+        sel["id"] = str(sel.get("id") or "")
     return data
 
 
@@ -345,72 +354,90 @@ def _cookie_view(rec: dict, mask: bool = True) -> dict:
     return out
 
 
-def _effective_selection(db: dict, platform: str, selected: dict) -> Optional[str]:
-    """当前上下文实际生效的凭证 id：显式选用优先，否则默认第一条。"""
-    cid = str(selected.get(platform) or "")
-    cookies = db.get(platform, {}).get("cookies") or []
-    if cid and any(c.get("id") == cid for c in cookies):
-        return cid
-    return cookies[0].get("id") if cookies else None
+def _all_buckets(db: dict):
+    """凭证库中承载记录的桶：旧平台桶 + 新界面统一桶。"""
+    for p in tuple(PLATFORMS) + (_GLOBAL_BUCKET,):
+        item = db.get(p)
+        if isinstance(item, dict):
+            yield p, item
+
+
+def _all_cookie_records(db: dict):
+    """遍历全局凭证库中的全部记录（旧记录保留内部平台，新记录统一无平台）。"""
+    for _bucket, item in _all_buckets(db):
+        for rec in item.get("cookies") or []:
+            if isinstance(rec, dict):
+                yield rec
+
+
+def _global_selected_id(db: dict) -> Optional[str]:
+    """全局唯一生效凭证 id：显式选用优先，无有效指针时回退全局第一条。"""
+    sid = str((db.get(_SELECTED_KEY) or {}).get("id") or "")
+    if sid and any(r.get("id") == sid for r in _all_cookie_records(db)):
+        return sid
+    return next((r.get("id") for r in _all_cookie_records(db) if r.get("id")), None)
 
 
 def list_cookies(project: str, cloud: str) -> dict:
-    """全部四平台凭证（全局列表，掩码）+ 当前项目页签各平台的选用指针。
+    """全部凭证（全局平铺）+ 全局唯一选用指针。
 
-    返回 {"cookies": {平台: {"cookies": [视图…]}}, "selected": {平台: 生效id}}。
+    兼容字段 ``cookies`` / ``selected`` 仍按平台返回，供旧调用方读取；
+    新界面统一使用 ``all_cookies`` / ``selected_global`` / ``selected_name``。
     """
-    selected = (load_settings(project, cloud).get("credential_ids") or {})
     with _GLOCK:
         db = _load_cookie_db()
-        out, sel_out = {}, {}
+        gid = _global_selected_id(db)
+        out, flat = {}, []
+        for rec in _all_cookie_records(db):
+            view = _cookie_view(rec)
+            view["is_current"] = bool(gid) and rec.get("id") == gid
+            flat.append(view)
         for p in PLATFORMS:
-            eff = _effective_selection(db, p, selected)
-            cookies = []
-            for rec in db[p]["cookies"]:
-                view = _cookie_view(rec)
-                view["is_current"] = rec.get("id") == eff
-                cookies.append(view)
-            out[p] = {"cookies": cookies}
-            sel_out[p] = eff
-        return {"cookies": out, "selected": sel_out}
+            out[p] = {"cookies": [dict(v) for v in flat if v.get("platform") == p]}
+        selected_name = next((v["name"] for v in flat if v.get("id") == gid), "")
+        return {
+            "cookies": out,
+            "selected": {p: gid for p in PLATFORMS},
+            "all_cookies": flat,
+            "selected_global": gid,
+            "selected_name": selected_name,
+        }
 
 
-def get_active_cookie(project: str, cloud: str, platform: str) -> Optional[dict]:
-    """当前上下文实际生效的凭证完整记录（含明文字段，仅供下载引擎生成 cookiefile）；无则 None。"""
-    if platform not in PLATFORMS:
-        return None
-    selected = (load_settings(project, cloud).get("credential_ids") or {})
+def get_active_cookie(project: str, cloud: str, platform: str | None = None) -> Optional[dict]:
+    """当前全局选用的凭证完整记录（含明文字段，供下载引擎生成 cookiefile）。
+
+    不再按项目 / 网盘 / 平台分片：用户当前选用哪一条就用哪一条；
+    参数保留只为兼容旧调用方。未选用且库为空时返回 None。
+    """
     with _GLOCK:
         db = _load_cookie_db()
-        eff = _effective_selection(db, platform, selected)
-        if eff:
-            for rec in db[platform]["cookies"]:
-                if rec.get("id") == eff:
-                    return rec
-    return None
+        gid = _global_selected_id(db)
+        if not gid:
+            return None
+        return next((r for r in _all_cookie_records(db) if r.get("id") == gid), None)
 
 
 def get_cookie_full(cookie_id: str) -> Optional[dict]:
     """按 id 取全局凭证完整记录（含明文原文与解析字段，编辑回填/登录态校验用）；无则 None。"""
     with _GLOCK:
         db = _load_cookie_db()
-        for p in PLATFORMS:
-            for rec in db[p]["cookies"]:
-                if rec.get("id") == cookie_id:
-                    return rec
-    return None
+        return next((r for r in _all_cookie_records(db) if r.get("id") == cookie_id), None)
 
 
 def add_cookie(project: str, cloud: str, platform: str, name: str, cookie_text: str) -> dict:
-    if platform not in PLATFORMS:
-        raise DownloaderError(f"不支持的平台：{platform}")
+    # 新界面不再分平台：前端可传空 platform，统一落到 __global__ 桶；
+    # 旧平台值仍按原桶保存，保证存量数据与插件校验逻辑可用。
+    bucket = platform if platform in PLATFORMS else _GLOBAL_BUCKET
+    platform = platform if platform in PLATFORMS else ""
     name = sanitize_name(name, "凭证名称")
     text = (cookie_text or "").strip()
     if not text:
         raise DownloaderError("请粘贴完整的 Cookie 字符串")
     with _GLOCK:
         db = _load_cookie_db()
-        if any(c.get("name") == name for c in db[platform]["cookies"]):
+        # 别名全局唯一（界面已不分平台，重复别名无法区分）
+        if any(r.get("name") == name for r in _all_cookie_records(db)):
             raise DownloaderError(f"已存在同名凭证：{name}")
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         rec = {
@@ -427,7 +454,7 @@ def add_cookie(project: str, cloud: str, platform: str, name: str, cookie_text: 
         from .platforms import missing_required
 
         rec["missing_required"] = missing_required(platform, rec["fields"])
-        db[platform]["cookies"].append(rec)
+        db[bucket]["cookies"].append(rec)
         _save_global_db(db)
         return _cookie_view(rec)
 
@@ -435,13 +462,14 @@ def add_cookie(project: str, cloud: str, platform: str, name: str, cookie_text: 
 def update_cookie(cookie_id: str, name=None, cookie_text=None) -> dict:
     with _GLOCK:
         db = _load_cookie_db()
-        rec = next((c for p in PLATFORMS for c in db[p]["cookies"] if c.get("id") == cookie_id), None)
+        rec = next((r for r in _all_cookie_records(db) if r.get("id") == cookie_id), None)
         if rec is None:
             raise DownloaderError("凭证不存在", status=404, code="NOT_FOUND")
         platform = rec["platform"]
         if isinstance(name, str) and name.strip() and name.strip() != rec.get("name"):
             new_name = sanitize_name(name, "凭证名称")
-            if any(c.get("name") == new_name and c.get("id") != cookie_id for c in db[platform]["cookies"]):
+            if any(r.get("name") == new_name and r.get("id") != cookie_id
+                   for r in _all_cookie_records(db)):
                 raise DownloaderError(f"已存在同名凭证：{new_name}")
             rec["name"] = new_name
         if isinstance(cookie_text, str) and cookie_text.strip():
@@ -460,26 +488,28 @@ def update_cookie(cookie_id: str, name=None, cookie_text=None) -> dict:
 def delete_cookie(cookie_id: str) -> None:
     with _GLOCK:
         db = _load_cookie_db()
-        for p in PLATFORMS:
-            before = len(db[p]["cookies"])
-            db[p]["cookies"] = [c for c in db[p]["cookies"] if c.get("id") != cookie_id]
-            if len(db[p]["cookies"]) != before:
-                _save_global_db(db)
-                return
-        raise DownloaderError("凭证不存在", status=404, code="NOT_FOUND")
+        removed = False
+        for _bucket, item in _all_buckets(db):
+            before = len(item["cookies"])
+            item["cookies"] = [c for c in item["cookies"] if c.get("id") != cookie_id]
+            removed = removed or len(item["cookies"]) != before
+        if not removed:
+            raise DownloaderError("凭证不存在", status=404, code="NOT_FOUND")
+        # 删除当前选用的凭证后清空指针；下次读取会回退到全局第一条。
+        if str((db.get(_SELECTED_KEY) or {}).get("id") or "") == cookie_id:
+            db[_SELECTED_KEY] = {"id": ""}
+        _save_global_db(db)
 
 
 def select_cookie(project: str, cloud: str, cookie_id: str) -> str:
-    """为当前「项目 × 页签」选用某平台凭证，返回所属平台。"""
+    """全局唯一选用某条凭证，返回其内部所属平台（仅供兼容旧调用方展示）。"""
     with _GLOCK:
         db = _load_cookie_db()
-        for p in PLATFORMS:
-            if any(c.get("id") == cookie_id for c in db[p]["cookies"]):
-                save_settings(project, cloud, {"credential_ids": {
-                    **(load_settings(project, cloud).get("credential_ids") or {}),
-                    p: cookie_id,
-                }})
-                return p
+        for rec in _all_cookie_records(db):
+            if rec.get("id") == cookie_id:
+                db[_SELECTED_KEY] = {"id": cookie_id}
+                _save_global_db(db)
+                return str(rec.get("platform") or "")
         raise DownloaderError("凭证不存在", status=404, code="NOT_FOUND")
 
 
@@ -487,15 +517,13 @@ def set_cookie_validate_result(cookie_id: str, ok: bool, uname: str) -> None:
     """回写登录态检测结果（uname / 检测时间；失败时清空 uname）。"""
     with _GLOCK:
         db = _load_cookie_db()
-        for p in PLATFORMS:
-            for c in db[p]["cookies"]:
-                if c.get("id") == cookie_id:
-                    c["uname"] = uname if ok else ""
-                    c["last_validate"] = time.strftime("%Y-%m-%d %H:%M:%S") + (
-                        "（通过）" if ok else "（未通过）"
-                    )
-                    _save_global_db(db)
-                    return
+        rec = next((r for r in _all_cookie_records(db) if r.get("id") == cookie_id), None)
+        if rec is not None:
+            rec["uname"] = uname if ok else ""
+            rec["last_validate"] = time.strftime("%Y-%m-%d %H:%M:%S") + (
+                "（通过）" if ok else "（未通过）"
+            )
+            _save_global_db(db)
 
 
 def cookie_domains() -> dict:

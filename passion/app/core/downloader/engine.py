@@ -197,11 +197,13 @@ class DownloadEngine:
         cloud_upload: bool,
         items: list | None = None,
         concurrency: int = 1,
+        upload_clouds: list | None = None,
     ) -> str:
         """启动下载任务；校验通过返回 job_id，业务冲突抛 ProviderError / 409 由 API 层转换。
 
         items：列表下载勾选模式直接传入待下载项 [{url, title}]（跳过列表解析）；
-        concurrency：并发下载量（1-3，默认 1 = 逐个下载）。
+        concurrency：并发下载量（1-3，默认 1 = 逐个下载）；
+        upload_clouds：开启下载到网盘时的多目标网盘 id；为 None 时回退为当前 cloud（旧行为）。
         """
         data = project_store.load(project)
         sync_path = data.get("sync_path")
@@ -216,10 +218,22 @@ class DownloadEngine:
         # 网盘备份目标目录根，不再拦截「开始下载」。
         sub_dir = str(settings.get("sub_dir") or "").strip().strip("\\/")
 
-        cfg = data["clouds"][cloud]
+        # 目标网盘列表：旧请求不带 upload_clouds 时只上传当前 cloud；
+        # 新界面允许多选，去重后逐个上传，未知 id 直接忽略。
+        targets = []
+        for cid in (upload_clouds or [cloud]):
+            cid = str(cid)
+            if cid in (data.get("clouds") or {}) and cid not in targets:
+                targets.append(cid)
+        if not targets:
+            targets = [cloud]
         if cloud_upload:
-            if cfg.get("target_dir") is None:
-                raise ProviderError("开启「下载到网盘」前，请先在备份目标目录中选择网盘文件夹", "API_ERROR")
+            missing = [cid for cid in targets
+                       if (data["clouds"].get(cid) or {}).get("target_dir") is None]
+            if missing:
+                raise ProviderError(
+                    "开启「下载到网盘」前，请先为所选网盘在「备份目录」中选择文件夹", "API_ERROR"
+                )
 
         if (project, cloud) in self.jobs and self.jobs[(project, cloud)]["status"] == "running":
             raise ProviderError("当前页签已有下载任务进行中", "API_ERROR")
@@ -264,6 +278,7 @@ class DownloadEngine:
             "sub_dir": sub_dir,
             "skip_existing": bool(skip_existing),
             "cloud_upload": bool(cloud_upload),
+            "upload_clouds": list(targets) if cloud_upload else [],
             "list_items": list_items or None,
             "concurrency": concurrency,
             "status": "running",
@@ -304,12 +319,20 @@ class DownloadEngine:
         # 延迟导入备份引擎（备份 engine.py 顶层 import 本模块，避免循环导入）
         from ..engine import engine as backup_engine
 
-        lock = backup_engine.tab_lock(job["project"], job["cloud"])
-        if not lock.acquire(blocking=False):
-            job["status"] = "failed"
-            job["message"] = "该页签已有备份任务进行中，请等待完成后再下载"
-            job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            return
+        # 下载可能上传到多个网盘：按 id 排序一次性非阻塞占用全部相关页签锁，
+        # 避免与另一个多目标任务交叉持锁造成死锁；任一锁被占即直接失败（旧行为等价）。
+        cloud_ids = sorted(set([job["cloud"]] + list(job.get("upload_clouds") or [])))
+        acquired = []
+        for cid in cloud_ids:
+            lock = backup_engine.tab_lock(job["project"], cid)
+            if not lock.acquire(blocking=False):
+                for held in reversed(acquired):
+                    held.release()
+                job["status"] = "failed"
+                job["message"] = "相关网盘已有备份任务进行中，请等待完成后再下载"
+                job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                return
+            acquired.append(lock)
         try:
             self._download_phase(job)
             if job["status"] == "running" and job.get("cloud_upload"):
@@ -328,7 +351,8 @@ class DownloadEngine:
             job["message"] = f"未预期错误：{_friendly_error(e)}"
             self._log(job, traceback.format_exc()[-500:])
         finally:
-            lock.release()
+            for held in reversed(acquired):
+                held.release()
             job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
     def _finalize(self, job: dict):
@@ -535,8 +559,13 @@ class DownloadEngine:
 
     def _make_cookiefile(self, project: str, cloud: str, platform: str | None):
         """生成临时 Netscape cookiefile；无凭证返回 (None, "")。"""
-        record = store.get_active_cookie(project, cloud, platform) if platform in PLATFORMS else None
+        # 凭证已全局唯一选用：不再按 URL 识别出的平台挑凭证，用户选哪条就用哪条。
+        record = store.get_active_cookie(project, cloud, platform)
         if not record or not record.get("fields"):
+            return None, ""
+        rec_platform = str(record.get("platform") or "")
+        domain = COOKIE_DOMAINS.get(rec_platform) or COOKIE_DOMAINS.get(platform or "")
+        if not domain:
             return None, ""
         import tempfile
 
@@ -546,7 +575,7 @@ class DownloadEngine:
         os.close(handle)
         path = Path(temp_name)
         try:
-            write_netscape_cookiefile(path, record["fields"], COOKIE_DOMAINS[platform])
+            write_netscape_cookiefile(path, record["fields"], domain)
         except OSError:
             path.unlink(missing_ok=True)
             raise
@@ -1045,13 +1074,30 @@ class DownloadEngine:
         return handle
 
     def _upload_phase(self, job: dict):
-        project, cloud = job["project"], job["cloud"]
-        data = project_store.load(project)
-        cfg = data["clouds"][cloud]
-        provider = get_provider(cloud, cfg.get("credential_alias"))
+        """一次下载可上传到多个网盘；旧任务只有一个目标时行为与改造前一致。"""
+        targets = job.get("upload_clouds") or [job["cloud"]]
+        data = project_store.load(job["project"])
         sync_root = Path(data["sync_path"])
         base_rel = _rel_dir(job)
-        self._log(job, f"开始上传到{provider.cloud_name}：备份目标目录"
+        completed = [
+            item for item in job["items"]
+            if item["status"] == "completed" and item.get("filename")
+        ]
+        if not completed:
+            job["upload_progress"] = 100.0
+            self._log(job, "没有需要上传的新文件")
+            return
+        job["phase"] = "uploading"
+        job["message"] = "正在上传到网盘…"
+        for target_idx, cloud in enumerate(targets):
+            self._upload_phase_to(job, data, sync_root, base_rel, completed, cloud, target_idx, len(targets))
+        job["upload_progress"] = 100.0
+
+    def _upload_phase_to(self, job: dict, data: dict, sync_root: Path, base_rel: str,
+                         completed: list, cloud: str, target_idx: int, target_count: int):
+        cfg = data["clouds"][cloud]
+        provider = get_provider(cloud, cfg.get("credential_alias"))
+        self._log(job, f"开始上传到{provider.cloud_name}（{target_idx + 1}/{target_count}）：备份目标目录"
                        + (f" / {base_rel}" if base_rel else "（根目录）"))
 
         remote_cache: dict[str, str] = {}
@@ -1071,17 +1117,6 @@ class DownloadEngine:
             preview = "、".join(groups[:6]) + ("…" if len(groups) > 6 else "")
             self._log(job, f"按页签归类上传：{len(groups)} 个子文件夹（{preview}）")
 
-        completed = [
-            item for item in job["items"]
-            if item["status"] == "completed" and item.get("filename")
-        ]
-        if not completed:
-            job["upload_progress"] = 100.0
-            self._log(job, "没有需要上传的新文件")
-            return
-
-        job["phase"] = "uploading"
-        job["message"] = "正在上传到网盘…"
         total = len(completed)
         for idx, item in enumerate(completed):
             self._check_cancel(job)
@@ -1103,9 +1138,13 @@ class DownloadEngine:
             try:
                 provider.upload_file(
                     local_file, remote_dir, item["filename"],
-                    progress=lambda done, t, _i=item["id"]: self._upload_progress(job, total, idx, done, t),
+                    progress=lambda done, t, _i=item["id"]: self._upload_progress(
+                        job, total, idx, done, t, target_idx, target_count,
+                    ),
                 )
-                item["upload_status"] = "completed"
+                # 任一目标失败即整体标记失败，后续成功不得覆盖之前的失败态。
+                if item.get("upload_status") != "failed":
+                    item["upload_status"] = "completed"
                 self._log(job, f"上传完成：{item['filename']}")
             except ProviderError as e:
                 item["upload_status"] = "failed"
@@ -1117,21 +1156,24 @@ class DownloadEngine:
                 item["upload_status"] = "failed"
                 item["upload_error"] = str(e)[:300]
                 self._log(job, f"上传失败：{item['filename']}（{e}）")
-            job["upload_progress"] = round((idx + 1) * 100.0 / total, 1)
+            job["upload_progress"] = round(
+                ((target_idx + (idx + 1) / total) / target_count) * 100.0, 1,
+            )
 
-        # 下载记录 JSON 上传到网盘（下载器区域跨机查看记录的存档）
+        # 每个目标网盘各自记录本项目的下载记录 JSON
         if not job["cancel"]:
-            self._upload_records_file(job, provider, base_remote)
+            self._upload_records_file(job, provider, base_remote, cloud)
 
-    def _upload_progress(self, job: dict, total: int, idx: int, done: int, total_bytes: int):
+    def _upload_progress(self, job: dict, total: int, idx: int, done: int, total_bytes: int,
+                         target_idx: int = 0, target_count: int = 1):
         if total_bytes:
-            frac = (idx + done / total_bytes) / total * 100
-            job["upload_progress"] = round(min(99.9, frac), 1)
+            frac = (idx + done / total_bytes) / total
+            job["upload_progress"] = round(min(99.9, ((target_idx + frac) / target_count) * 100), 1)
 
-    def _upload_records_file(self, job: dict, provider, remote_dir: str):
+    def _upload_records_file(self, job: dict, provider, remote_dir: str, cloud: str | None = None):
         try:
             self._check_cancel(job)
-            local = store._records_file(job["project"], job["cloud"])
+            local = store._records_file(job["project"], cloud or job["cloud"])
             if local.is_file():
                 provider.upload_file(local, remote_dir, "下载记录.json")
                 self._log(job, "下载记录.json 已同步上传到网盘")
